@@ -846,7 +846,7 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
         );
       }
       throw new Error(
-        'AI server endpoint (/api/ai/ma-chat) could not be reached. Run the app with the Node server (npm start or npm run dev) or set VITE_API_BASE_URL.'
+        'AI server endpoint (/api/ai/ma-chat) could not be reached. Deploy with the /api serverless functions (Vercel) or run with the Node server (npm start or npm run dev).'
       );
     }
 
