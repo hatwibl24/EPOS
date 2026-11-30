@@ -1,0 +1,114 @@
+export type WorkerRole = 'Cashier' | 'Supervisor';
+export type WorkerStatus = 'Active' | 'Suspended';
+export type PaymentMethod = 'Cash' | 'Mobile Money';
+
+export interface Branch {
+  id: string;
+  name: string;
+  address: string;
+  phone: string;
+}
+
+export interface Worker {
+  id: string;
+  fullName: string;
+  branchId: string;
+  role: WorkerRole;
+  pin: string;
+  status: WorkerStatus;
+}
+
+export interface ManagerProfile {
+  id: string;
+  fullName: string;
+  contact: string;
+  title: string;
+  pin: string;
+}
+
+export interface AssistantManager {
+  id: string;
+  workerId?: string;
+  fullName: string;
+  contact: string;
+  pin: string;
+  branchId: string;
+}
+
+export interface StoreConfig {
+  storeName: string;
+  location: string;
+  employeeCount: number;
+  estimatedGoodsCount: number;
+  currency: string;
+  dailyTarget?: number;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  category: string;
+  costPrice: number;
+  sellingPrice: number;
+  isQuickPick: boolean;
+  lowStockThreshold: number;
+  stockByBranch: Record<string, number>;
+}
+
+export interface CartItem {
+  id: string;
+  productId: string | null;
+  name: string;
+  unitPrice: number;
+  quantity: number;
+  isUnlisted: boolean;
+}
+
+export interface HeldCart {
+  id: string;
+  branchId: string;
+  cashierName: string;
+  note: string;
+  items: CartItem[];
+  heldAt: string;
+}
+
+export interface SaleItem {
+  productId: string | null;
+  name: string;
+  unitPrice: number;
+  quantity: number;
+  subtotal: number;
+  isUnlisted: boolean;
+}
+
+export interface SaleRecord {
+  id: string;
+  receiptNumber: string;
+  branchId: string;
+  branchName: string;
+  workerId: string;
+  workerName: string;
+  items: SaleItem[];
+  totalAmount: number;
+  paymentMethod: PaymentMethod;
+  mobileMoneyProvider?: string;
+  amountTendered: number;
+  changeDue: number;
+  createdAt: string;
+}
+
+export interface StoreWorkspace {
+  id: string;
+  storeConfig: StoreConfig;
+  manager: ManagerProfile;
+  assistantManagers?: AssistantManager[];
+  branches: Branch[];
+  workers: Worker[];
+  products: Product[];
+  sales: SaleRecord[];
+  heldCarts: HeldCart[];
+  receiptCounter: number;
+}
+
+export type AppScreen = 'signup' | 'lock' | 'worker' | 'assistant' | 'manager';
