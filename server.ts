@@ -2,8 +2,10 @@ import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
-import { FunctionDeclaration, GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
+import type { FunctionDeclaration, GenerateContentParameters, GenerateContentResponse } from '@google/genai';
 
+dotenv.config({ path: '.env.local' });
 dotenv.config();
 
 interface StoreMetricSnapshot {
@@ -35,9 +37,33 @@ interface MaAnalysisRequestBody {
   stores?: StoreMetricSnapshot[];
 }
 
+const PRIMARY_GEMINI_MODEL =
+  process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+const FALLBACK_GEMINI_MODELS = Array.from(
+  new Set([
+    PRIMARY_GEMINI_MODEL,
+    'gemini-4-hydrogen',
+    'gemini-3.1-flash-lite',
+    'gemini-2.5-flash',
+  ])
+);
+
+function getConfiguredApiKey(): string | null {
+  const candidates = [
+    process.env.GEMINI_API_KEY?.trim(),
+    process.env.GOOGLE_API_KEY?.trim(),
+  ];
+  for (const key of candidates) {
+    if (key && key !== 'MY_GEMINI_API_KEY') {
+      return key;
+    }
+  }
+  return null;
+}
+
 function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  const apiKey = getConfiguredApiKey();
+  if (!apiKey) {
     return null;
   }
   return new GoogleGenAI({
@@ -50,9 +76,111 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+function isModelUnavailableError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('404') ||
+    lower.includes('not_found') ||
+    lower.includes('not found') ||
+    lower.includes('is not supported for') ||
+    lower.includes('invalid model') ||
+    lower.includes('unknown model')
+  );
+}
+
+function isTransientError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes('503') ||
+    lower.includes('unavailable') ||
+    lower.includes('econnreset') ||
+    lower.includes('etimedout')
+  );
+}
+
+async function generateWithModelFallback(
+  ai: GoogleGenAI,
+  params: Omit<GenerateContentParameters, 'model'>
+): Promise<GenerateContentResponse> {
+  let lastError: unknown = null;
+
+  for (const model of FALLBACK_GEMINI_MODELS) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        return await ai.models.generateContent({
+          ...params,
+          model,
+        });
+      } catch (err) {
+        lastError = err;
+        if (isModelUnavailableError(err)) {
+          break;
+        }
+        if (isTransientError(err) && attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          continue;
+        }
+        throw err;
+      }
+    }
+  }
+
+  throw lastError ?? new Error('Failed to generate response from Gemini.');
+}
+
+function formatGeminiError(err: unknown, fallbackMessage: string): {
+  status: number;
+  error: string;
+} {
+  const message = err instanceof Error ? err.message : fallbackMessage;
+  const lower = message.toLowerCase();
+
+  if (
+    lower.includes('403') ||
+    lower.includes('permission_denied') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('api key not valid')
+  ) {
+    return {
+      status: 403,
+      error:
+        'Gemini API key was rejected. Check GEMINI_API_KEY in your .env file or server environment variables.',
+    };
+  }
+  if (lower.includes('429') || lower.includes('resource_exhausted')) {
+    return {
+      status: 429,
+      error: 'Gemini API rate limit reached. Please try again shortly.',
+    };
+  }
+  return { status: 500, error: message };
+}
+
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+
+  const allowedOrigin = process.env.CORS_ORIGIN?.trim() || '*';
+  app.use('/api', (req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      aiConfigured: Boolean(getConfiguredApiKey()),
+      model: PRIMARY_GEMINI_MODEL,
+    });
+  });
 
   app.post('/api/ai/ma-overview', async (req, res) => {
     const body = (req.body ?? {}) as MaAnalysisRequestBody;
@@ -67,7 +195,7 @@ async function startServer() {
     if (!ai) {
       res.status(400).json({
         error:
-          'Gemini API key is not configured. Check GEMINI_API_KEY in Settings > Secrets.',
+          'Gemini API key is not configured. Set GEMINI_API_KEY in your .env file or server environment variables.',
       });
       return;
     }
@@ -86,8 +214,7 @@ async function startServer() {
     ].join('\n');
 
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateWithModelFallback(ai, {
         contents: promptText,
         config: {
           systemInstruction:
@@ -145,22 +272,11 @@ async function startServer() {
       const parsed = JSON.parse(rawText);
       res.json(parsed);
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Failed to generate AI overview.';
-      const status =
-        message.includes('403') || message.includes('PERMISSION_DENIED')
-          ? 403
-          : message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
-          ? 429
-          : 500;
-      res.status(status).json({
-        error:
-          status === 403
-            ? 'Gemini API permission denied. Please verify GEMINI_API_KEY in Settings > Secrets.'
-            : status === 429
-            ? 'Gemini API rate limit reached. Please try again shortly.'
-            : message,
-      });
+      const formatted = formatGeminiError(
+        err,
+        'Failed to generate AI overview.'
+      );
+      res.status(formatted.status).json({ error: formatted.error });
     }
   });
 
@@ -377,7 +493,7 @@ async function startServer() {
     if (!ai) {
       res.status(400).json({
         error:
-          'Gemini API key is not configured. Check GEMINI_API_KEY in Settings > Secrets.',
+          'Gemini API key is not configured. Set GEMINI_API_KEY in your .env file or server environment variables.',
       });
       return;
     }
@@ -444,11 +560,8 @@ async function startServer() {
     ].join('\n');
 
     try {
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: requestContents as Parameters<
-          typeof ai.models.generateContent
-        >[0]['contents'],
+      const response = await generateWithModelFallback(ai, {
+        contents: requestContents as GenerateContentParameters['contents'],
         config: {
           systemInstruction,
           tools: [{ functionDeclarations: managerTools }],
@@ -475,41 +588,45 @@ async function startServer() {
 
       res.json({ type: 'message', reply });
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Failed to reach AI advisor.';
-      const status =
-        message.includes('403') || message.includes('PERMISSION_DENIED')
-          ? 403
-          : message.includes('429') || message.includes('RESOURCE_EXHAUSTED')
-          ? 429
-          : 500;
-      res.status(status).json({
-        error:
-          status === 403
-            ? 'Gemini API permission denied. Please verify GEMINI_API_KEY in Settings > Secrets.'
-            : status === 429
-            ? 'Gemini API rate limit reached. Please try again shortly.'
-            : message,
-      });
+      const formatted = formatGeminiError(err, 'Failed to reach AI advisor.');
+      res.status(formatted.status).json({ error: formatted.error });
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
-    const distDir = path.resolve(process.cwd(), 'dist');
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  const distDir = path.resolve(process.cwd(), 'dist');
+  const isProdMode =
+    process.env.NODE_ENV === 'production' ||
+    process.env.npm_lifecycle_event === 'start';
+
+  let servedWithVite = false;
+  if (!isProdMode) {
+    try {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+      servedWithVite = true;
+    } catch {
+      servedWithVite = false;
+    }
+  }
+
+  if (!servedWithVite) {
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
         res.sendFile(indexFile);
       } else {
-        res.status(404).send('Build output not found.');
+        res
+          .status(404)
+          .send('Build output not found. Run "npm run build" before starting.');
       }
     });
   }

@@ -817,6 +817,38 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
     }
   };
 
+  const apiBaseUrl = (
+    (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? ''
+  )
+    .trim()
+    .replace(/\/+$/, '');
+
+  const callAiChatEndpoint = async (payload: Record<string, unknown>) => {
+    const res = await fetch(`${apiBaseUrl}/api/ai/ma-chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+
+    const contentType = res.headers.get('content-type') || '';
+    if (!contentType.includes('application/json')) {
+      throw new Error(
+        'AI server endpoint (/api/ai/ma-chat) could not be reached. Run the app with the Node server (npm start or npm run dev) or set VITE_API_BASE_URL.'
+      );
+    }
+
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data?.error || 'Unable to get AI response.');
+    }
+    return data as {
+      type: 'tool_calls' | 'message';
+      functionCalls?: GeminiFunctionCall[];
+      modelContent?: unknown;
+      reply?: string;
+    };
+  };
+
   const sendMessage = async (overrideText?: string) => {
     const text = (overrideText ?? input).trim();
     if (!text || isLoading) return;
@@ -838,70 +870,65 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
     setIsLoading(true);
 
     try {
-      const firstRes = await fetch('/api/ai/ma-chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          managerName,
-          message: text,
-          history: priorHistory,
-          storeContext: fullStoreContext,
-        }),
+      let currentResponse = await callAiChatEndpoint({
+        managerName,
+        message: text,
+        history: priorHistory,
+        storeContext: fullStoreContext,
       });
-
-      const firstData = await firstRes.json();
-      if (!firstRes.ok) {
-        throw new Error(firstData?.error || 'Unable to get AI response.');
-      }
 
       let finalReply = '';
       const executedActions: string[] = [];
 
-      if (firstData.type === 'tool_calls' && Array.isArray(firstData.functionCalls)) {
-        const functionResponseParts = (
-          firstData.functionCalls as GeminiFunctionCall[]
-        ).map((fc) => {
-          const outcome = executeSingleTool(fc);
-          if (outcome.actionLabel) {
-            executedActions.push(outcome.actionLabel);
+      const conversationContents: unknown[] = [
+        ...priorHistory.map((m) => ({
+          role: m.role,
+          parts: [{ text: m.text }],
+        })),
+        { role: 'user', parts: [{ text }] },
+      ];
+
+      let rounds = 0;
+      while (
+        currentResponse.type === 'tool_calls' &&
+        Array.isArray(currentResponse.functionCalls) &&
+        rounds < 3
+      ) {
+        rounds += 1;
+        const functionResponseParts = currentResponse.functionCalls.map(
+          (fc) => {
+            const outcome = executeSingleTool(fc);
+            if (outcome.actionLabel) {
+              executedActions.push(outcome.actionLabel);
+            }
+            return {
+              functionResponse: {
+                ...(fc.id ? { id: fc.id } : {}),
+                name: fc.name,
+                response: outcome.result,
+              },
+            };
           }
-          return {
-            functionResponse: {
-              id: fc.id,
-              name: fc.name,
-              response: outcome.result,
-            },
-          };
-        });
+        );
 
-        const followUpContents = [
-          ...priorHistory.map((m) => ({
-            role: m.role,
-            parts: [{ text: m.text }],
-          })),
-          { role: 'user', parts: [{ text }] },
-          ...(firstData.modelContent ? [firstData.modelContent] : []),
-          { role: 'user', parts: functionResponseParts },
-        ];
-
-        const secondRes = await fetch('/api/ai/ma-chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            managerName,
-            contents: followUpContents,
-            storeContext: fullStoreContext,
-          }),
-        });
-
-        const secondData = await secondRes.json();
-        if (!secondRes.ok) {
-          throw new Error(secondData?.error || 'Unable to finish AI task.');
+        if (currentResponse.modelContent) {
+          conversationContents.push(currentResponse.modelContent);
         }
+        conversationContents.push({
+          role: 'user',
+          parts: functionResponseParts,
+        });
 
-        finalReply = (secondData.reply ?? '').trim();
-      } else {
-        finalReply = (firstData.reply ?? '').trim();
+        currentResponse = await callAiChatEndpoint({
+          managerName,
+          contents: conversationContents,
+          storeContext: fullStoreContext,
+        });
+      }
+
+      finalReply = (currentResponse.reply ?? '').trim();
+      if (!finalReply && executedActions.length > 0) {
+        finalReply = `Done: ${executedActions.join(', ')}.`;
       }
 
       const replyId = `model-${Date.now()}`;
