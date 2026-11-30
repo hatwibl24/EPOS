@@ -825,14 +825,26 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
     .replace(/\/+$/, '');
 
   const callAiChatEndpoint = async (payload: Record<string, unknown>) => {
-    const res = await fetch(`${apiBaseUrl}/api/ai/ma-chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${apiBaseUrl}/api/ai/ma-chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      throw new Error(
+        'Could not reach the AI server (/api/ai/ma-chat). Ensure the Node server is running or set VITE_API_BASE_URL.'
+      );
+    }
 
     const contentType = res.headers.get('content-type') || '';
     if (!contentType.includes('application/json')) {
+      if (res.status >= 500) {
+        throw new Error(
+          'AI server is temporarily busy or restarting. Please try again in a moment.'
+        );
+      }
       throw new Error(
         'AI server endpoint (/api/ai/ma-chat) could not be reached. Run the app with the Node server (npm start or npm run dev) or set VITE_API_BASE_URL.'
       );

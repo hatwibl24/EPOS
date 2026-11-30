@@ -118,9 +118,12 @@ async function generateWithModelFallback(
         if (isModelUnavailableError(err)) {
           break;
         }
-        if (isTransientError(err) && attempt === 0) {
-          await new Promise((resolve) => setTimeout(resolve, 600));
-          continue;
+        if (isTransientError(err)) {
+          if (attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+            continue;
+          }
+          break;
         }
         throw err;
       }

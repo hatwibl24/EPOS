@@ -8,13 +8,32 @@
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   }
 
+  html {
+    touch-action: manipulation;
+    overscroll-behavior-x: none;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #000000;
     color: #F5F5F7;
+    touch-action: manipulation;
+    overscroll-behavior-x: none;
     -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  a,
+  [role="button"],
+  input,
+  select,
+  textarea,
+  label {
+    touch-action: manipulation;
   }
 
   #root {
@@ -27,6 +46,14 @@
 
   .font-mono {
     font-family: var(--font-mono);
+  }
+}
+
+@media (max-width: 767px) {
+  input:not(.text-lg):not(.text-xl):not(.text-2xl):not(.text-3xl),
+  select,
+  textarea {
+    font-size: 16px !important;
   }
 }
 
