@@ -3337,6 +3337,14 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       <FloatingManagerAiChat
         managerName={activePersonName}
         stores={managerOwnedStores}
+        activeStoreId={activeStoreId}
+        onAddWorker={onAddWorker}
+        onUpdateWorker={onUpdateWorker}
+        onAddProduct={onAddProduct}
+        onUpdateProduct={onUpdateProduct}
+        onRestockProduct={onRestockProduct}
+        onUpdateStoreTarget={onUpdateStoreTarget}
+        onAssignAssistantManagers={onAssignAssistantManagers}
       />
     </div>
   );
