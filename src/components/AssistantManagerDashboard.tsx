@@ -18,6 +18,7 @@ import {
   isSameDay,
 } from '../utils/format';
 import { ReceiptModal } from './ReceiptModal';
+import { BrandMark } from './BrandMark';
 
 type AssistantDashboardTab = 'progress' | 'inventory' | 'sales';
 
@@ -291,9 +292,10 @@ export const AssistantManagerDashboard: React.FC<
     <div className="min-h-screen bg-black text-[#F5F5F7] flex flex-col">
       {/* Unified Header */}
       <header className="border-b border-white/[0.08] bg-black/90 backdrop-blur-xl sticky top-0 z-30 shrink-0">
-        <div className="w-full px-6 h-12 flex items-center justify-between gap-4">
+        <div className="w-full px-4 sm:px-6 h-12 flex items-center justify-between gap-3 sm:gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap shrink-0">
+            <span className="inline-flex items-center gap-2 text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap shrink-0">
+              <BrandMark className="h-4 w-4 text-white shrink-0" />
               Point of Sale
             </span>
             <span className="text-white/20 hidden sm:inline" aria-hidden="true">
@@ -308,12 +310,16 @@ export const AssistantManagerDashboard: React.FC<
             </span>
           </div>
 
-          {headerCenter}
+          {headerCenter && (
+            <div className="hidden sm:flex items-center justify-center shrink-0">
+              {headerCenter}
+            </div>
+          )}
 
           <button
             type="button"
             onClick={onSignOut}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
           >
             <LogOut className="h-3.5 w-3.5" />
             Sign Out
@@ -321,14 +327,26 @@ export const AssistantManagerDashboard: React.FC<
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1280px] w-full mx-auto px-6 py-8 space-y-8">
+      {/* Mobile Context & Checkout/Dashboard Switcher */}
+      <div className="sm:hidden border-b border-white/[0.08] bg-[#080809] px-4 py-2 space-y-2 shrink-0">
+        <p className="text-xs text-[#86868B] truncate">
+          <span className="text-white font-medium">{branch.name}</span>
+          <span className="mx-1.5" aria-hidden="true">
+            ·
+          </span>
+          {assistant.fullName} (Assistant Mgr)
+        </p>
+        {headerCenter}
+      </div>
+
+      <main className="flex-1 max-w-[1280px] w-full mx-auto px-3.5 sm:px-6 py-4 sm:py-8 space-y-5 sm:space-y-8">
         {/* Store Header + Simple Dashboard Sub-Tabs */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
           <div>
-            <h1 className="text-2xl sm:text-3xl font-display font-semibold tracking-[-0.025em] text-white">
+            <h1 className="text-xl sm:text-3xl font-display font-semibold tracking-[-0.025em] text-white">
               {branch.name}
             </h1>
-            <p className="text-xs text-[#86868B] mt-1">
+            <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5 sm:mt-1">
               {branch.address} <span aria-hidden="true">·</span> Store
               Progress, Inventory & Sales <span aria-hidden="true">·</span>{' '}
               {currency}
@@ -337,7 +355,7 @@ export const AssistantManagerDashboard: React.FC<
 
           <nav
             aria-label="Assistant manager dashboard sections"
-            className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.06] self-start sm:self-auto"
+            className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.06] w-full sm:w-auto overflow-x-auto no-scrollbar"
           >
             {(
               [
@@ -352,7 +370,7 @@ export const AssistantManagerDashboard: React.FC<
                   key={tab.id}
                   type="button"
                   onClick={() => setActiveTab(tab.id)}
-                  className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`flex-1 sm:flex-initial rounded-lg px-3.5 py-2 sm:py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     active
                       ? 'bg-[#2C2C2E] text-white'
                       : 'text-[#86868B] hover:text-white'
@@ -367,17 +385,17 @@ export const AssistantManagerDashboard: React.FC<
 
         {/* TAB 1: STORE PROGRESS */}
         {activeTab === 'progress' && (
-          <div className="space-y-8">
-            {/* 4 Clean Summary KPIs */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-                <p className="text-xs font-medium text-[#86868B]">
+          <div className="space-y-5 sm:space-y-8">
+            {/* 4 Clean Summary KPIs — 2x2 side-by-side on mobile */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+              <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
+                <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
                   Today&apos;s Revenue
                 </p>
-                <p className="text-2xl font-display font-semibold text-white tabular-nums mt-2">
+                <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
                   {formatCurrency(todaysRevenue, currency)}
                 </p>
-                <p className="text-xs text-[#86868B] tabular-nums mt-1.5">
+                <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
                   Cash {formatCurrency(todaysCash, currency)} · MoMo{' '}
                   {formatCurrency(todaysMomo, currency)}
                 </p>
@@ -386,18 +404,18 @@ export const AssistantManagerDashboard: React.FC<
               <button
                 type="button"
                 onClick={() => setActiveTab('sales')}
-                className="text-left rounded-2xl border border-white/[0.08] bg-[#141416] p-5 hover:bg-[#1C1C1E] hover:border-white/[0.16] transition-colors"
+                className="text-left rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5 hover:bg-[#1C1C1E] hover:border-white/[0.16] transition-colors"
               >
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-medium text-[#86868B]">
+                <div className="flex items-center justify-between gap-1">
+                  <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
                     Sales Today
                   </p>
-                  <ChevronRight className="h-4 w-4 text-[#6E6E73]" />
+                  <ChevronRight className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#6E6E73] shrink-0" />
                 </div>
-                <p className="text-2xl font-display font-semibold text-white tabular-nums mt-2">
+                <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2">
                   {todaysSales.length}
                 </p>
-                <p className="text-xs text-[#86868B] tabular-nums mt-1.5">
+                <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
                   {todaysUnitsSold} items sold today
                 </p>
               </button>
@@ -410,53 +428,53 @@ export const AssistantManagerDashboard: React.FC<
                   );
                   setActiveTab('inventory');
                 }}
-                className="text-left rounded-2xl border border-white/[0.08] bg-[#141416] p-5 hover:bg-[#1C1C1E] hover:border-white/[0.16] transition-colors"
+                className="text-left rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5 hover:bg-[#1C1C1E] hover:border-white/[0.16] transition-colors"
               >
-                <div className="flex items-center justify-between">
-                  <p className="text-xs font-medium text-[#86868B]">
+                <div className="flex items-center justify-between gap-1">
+                  <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
                     Store Inventory
                   </p>
-                  <ChevronRight className="h-4 w-4 text-[#6E6E73]" />
+                  <ChevronRight className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#6E6E73] shrink-0" />
                 </div>
-                <p className="text-2xl font-display font-semibold text-white tabular-nums mt-2">
+                <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
                   {totalStockUnits} units
                 </p>
                 <p
-                  className={`text-xs mt-1.5 tabular-nums ${
+                  className={`text-[10px] sm:text-xs mt-1 sm:mt-1.5 tabular-nums truncate ${
                     lowStockProducts.length > 0
                       ? 'text-[#FF9F0A]'
                       : 'text-[#30D158]'
                   }`}
                 >
                   {lowStockProducts.length > 0
-                    ? `${lowStockProducts.length} low-stock alerts`
-                    : 'All stock levels healthy'}
+                    ? `${lowStockProducts.length} low-stock`
+                    : 'All stock healthy'}
                 </p>
               </button>
 
-              <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-                <p className="text-xs font-medium text-[#86868B]">
+              <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
+                <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
                   Sales From Staff
                 </p>
-                <p className="text-2xl font-display font-semibold text-white tabular-nums mt-2">
+                <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2">
                   {activeSellersToday.length} / {staffProgress.length}
                 </p>
-                <p className="text-xs text-[#86868B] mt-1.5 truncate">
+                <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 truncate">
                   {activeSellersToday[0]
                     ? `Top: ${activeSellersToday[0].workerName}`
-                    : 'No sales recorded today yet'}
+                    : 'No sales yet'}
                 </p>
               </div>
             </div>
 
             {/* Sales From Who (Worker Attribution Breakdown) */}
             <section className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
-              <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
+              <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
                 <div>
                   <h2 className="text-sm font-display font-semibold text-white">
                     Sales by Staff (From Who)
                   </h2>
-                  <p className="text-xs text-[#86868B] mt-0.5">
+                  <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
                     Revenue and receipts handled by each team member today
                   </p>
                 </div>
@@ -472,7 +490,43 @@ export const AssistantManagerDashboard: React.FC<
                 </button>
               </div>
 
-              <div className="overflow-x-auto">
+              {/* Mobile Compact 2-Column Staff Cards */}
+              <div className="sm:hidden p-3">
+                {staffProgress.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-[#86868B]">
+                    No staff activity recorded at {branch.name} today.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2.5">
+                    {staffProgress.map((sp) => (
+                      <button
+                        key={sp.workerId}
+                        type="button"
+                        onClick={() => inspectWorkerSales(sp.workerId)}
+                        className="text-left rounded-xl border border-white/[0.06] bg-black/30 p-3 hover:bg-white/[0.04] transition-colors space-y-1.5"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-white truncate">
+                            {sp.workerName}
+                          </p>
+                          <p className="text-[10px] text-[#86868B] truncate">
+                            {sp.roleLabel}
+                          </p>
+                        </div>
+                        <p className="font-mono text-sm font-semibold text-[#30D158] tabular-nums truncate">
+                          {formatCurrency(sp.totalRevenue, currency)}
+                        </p>
+                        <p className="text-[10px] text-[#86868B] tabular-nums">
+                          {sp.receiptCount} {sp.receiptCount === 1 ? 'sale' : 'sales'} · {sp.unitsSold} items
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Tablet & Desktop Table */}
+              <div className="hidden sm:block overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
@@ -543,45 +597,45 @@ export const AssistantManagerDashboard: React.FC<
               </div>
             </section>
 
-            {/* What Sold Today + Low-Stock Alerts */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {/* What Sold Today + Low-Stock Alerts — side-by-side even on phones */}
+            <div className="grid grid-cols-2 gap-2.5 sm:gap-6">
               {/* Top Sold Items Today */}
-              <section className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
-                <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between">
-                  <div>
-                    <h2 className="text-sm font-display font-semibold text-white">
+              <section className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
+                <div className="px-3 sm:px-6 py-3 sm:py-4 border-b border-white/[0.06] flex items-center justify-between gap-1">
+                  <div className="min-w-0">
+                    <h2 className="text-xs sm:text-sm font-display font-semibold text-white truncate">
                       Items Sold Today
                     </h2>
-                    <p className="text-xs text-[#86868B] mt-0.5">
-                      Top products moving at {branch.name}
+                    <p className="text-[10px] sm:text-xs text-[#86868B] mt-0.5 truncate">
+                      Moving at {branch.name}
                     </p>
                   </div>
-                  <span className="text-xs text-[#86868B] tabular-nums">
-                    {topItemsToday.length} items
+                  <span className="text-[10px] sm:text-xs text-[#86868B] tabular-nums shrink-0">
+                    {topItemsToday.length}
                   </span>
                 </div>
 
                 {topItemsToday.length === 0 ? (
-                  <div className="px-6 py-10 text-center text-xs text-[#86868B]">
-                    No items sold yet today.
+                  <div className="px-3 sm:px-6 py-6 sm:py-10 text-center text-[11px] sm:text-xs text-[#86868B]">
+                    No items sold yet.
                   </div>
                 ) : (
                   <div className="divide-y divide-white/[0.06]">
                     {topItemsToday.slice(0, 6).map((item) => (
                       <div
                         key={item.name}
-                        className="px-6 py-3 flex items-center justify-between gap-4 text-sm"
+                        className="px-3 sm:px-6 py-2 sm:py-3 flex items-center justify-between gap-1.5 text-[11px] sm:text-sm"
                       >
                         <div className="min-w-0">
                           <p className="font-medium text-white truncate">
                             {item.name}
                           </p>
-                          <p className="text-xs text-[#86868B] tabular-nums">
+                          <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums">
                             {item.quantity}{' '}
-                            {item.quantity === 1 ? 'unit' : 'units'} sold
+                            {item.quantity === 1 ? 'unit' : 'units'}
                           </p>
                         </div>
-                        <span className="font-mono text-sm font-medium text-white tabular-nums shrink-0">
+                        <span className="font-mono text-[11px] sm:text-sm font-medium text-white tabular-nums shrink-0">
                           {formatCurrency(item.revenue, currency)}
                         </span>
                       </div>
@@ -591,14 +645,14 @@ export const AssistantManagerDashboard: React.FC<
               </section>
 
               {/* Low-Stock Alerts */}
-              <section className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
-                <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between">
-                  <div>
-                    <h2 className="text-sm font-display font-semibold text-white">
-                      Low-Stock Alerts
+              <section className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
+                <div className="px-3 sm:px-6 py-3 sm:py-4 border-b border-white/[0.06] flex items-center justify-between gap-1">
+                  <div className="min-w-0">
+                    <h2 className="text-xs sm:text-sm font-display font-semibold text-white truncate">
+                      Low Stock
                     </h2>
-                    <p className="text-xs text-[#86868B] mt-0.5">
-                      Items needing attention at {branch.name}
+                    <p className="text-[10px] sm:text-xs text-[#86868B] mt-0.5 truncate">
+                      Needs attention
                     </p>
                   </div>
                   <button
@@ -607,15 +661,15 @@ export const AssistantManagerDashboard: React.FC<
                       setInventoryFilter('all');
                       setActiveTab('inventory');
                     }}
-                    className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
+                    className="text-[10px] sm:text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] shrink-0"
                   >
-                    Full Inventory
+                    Stock
                   </button>
                 </div>
 
                 {lowStockProducts.length === 0 ? (
-                  <div className="px-6 py-10 text-center text-xs text-[#30D158]">
-                    All products are above their low-stock thresholds.
+                  <div className="px-3 sm:px-6 py-6 sm:py-10 text-center text-[11px] sm:text-xs text-[#30D158]">
+                    All stock healthy.
                   </div>
                 ) : (
                   <div className="divide-y divide-white/[0.06]">
@@ -625,22 +679,22 @@ export const AssistantManagerDashboard: React.FC<
                       return (
                         <div
                           key={product.id}
-                          className="px-6 py-3 flex items-center justify-between gap-4 text-sm"
+                          className="px-3 sm:px-6 py-2 sm:py-3 flex items-center justify-between gap-1.5 text-[11px] sm:text-sm"
                         >
                           <div className="min-w-0">
                             <p className="font-medium text-white truncate">
                               {product.name}
                             </p>
-                            <p className="text-xs text-[#86868B]">
+                            <p className="text-[10px] sm:text-xs text-[#86868B] truncate">
                               {product.category}
                             </p>
                           </div>
                           <span
-                            className={`font-mono text-xs font-semibold tabular-nums shrink-0 ${
+                            className={`font-mono text-[10px] sm:text-xs font-semibold tabular-nums shrink-0 ${
                               isOut ? 'text-[#FF453A]' : 'text-[#FF9F0A]'
                             }`}
                           >
-                            {isOut ? 'Out of stock' : `${stock} left`}
+                            {isOut ? 'Out' : `${stock} left`}
                           </span>
                         </div>
                       );
@@ -725,17 +779,17 @@ export const AssistantManagerDashboard: React.FC<
 
         {/* TAB 2: INVENTORY */}
         {activeTab === 'inventory' && (
-          <section className="space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-3 flex-1">
-                <div className="relative flex-1 min-w-[220px] max-w-md">
-                  <Search className="h-4 w-4 text-[#86868B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <section className="space-y-4 sm:space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3 flex-1">
+                <div className="relative flex-1 min-w-[180px] max-w-md">
+                  <Search className="h-4 w-4 text-[#86868B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={inventorySearch}
                     onChange={(e) => setInventorySearch(e.target.value)}
                     placeholder="Search item or category..."
-                    className="w-full rounded-xl bg-[#141416] border border-white/[0.08] pl-10 pr-3.5 py-2 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full rounded-xl bg-[#141416] border border-white/[0.08] pl-9 pr-3 py-2 text-xs sm:text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
 
@@ -743,7 +797,7 @@ export const AssistantManagerDashboard: React.FC<
                   <button
                     type="button"
                     onClick={() => setInventoryFilter('all')}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                    className={`rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors ${
                       inventoryFilter === 'all'
                         ? 'bg-[#2C2C2E] text-white'
                         : 'text-[#86868B] hover:text-white'
@@ -754,13 +808,13 @@ export const AssistantManagerDashboard: React.FC<
                   <button
                     type="button"
                     onClick={() => setInventoryFilter('low')}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+                    className={`rounded-lg px-2.5 sm:px-3 py-1.5 text-xs font-medium transition-colors ${
                       inventoryFilter === 'low'
                         ? 'bg-[#2C2C2E] text-white'
                         : 'text-[#86868B] hover:text-white'
                     }`}
                   >
-                    Low Stock ({lowStockProducts.length})
+                    Low ({lowStockProducts.length})
                   </button>
                 </div>
               </div>
@@ -773,7 +827,71 @@ export const AssistantManagerDashboard: React.FC<
               </div>
             </div>
 
-            <div className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
+            {/* Compact 2-Column Inventory Cards on Phones */}
+            <div className="md:hidden">
+              {filteredProducts.length === 0 ? (
+                <div className="rounded-2xl border border-white/[0.08] bg-[#141416] py-10 px-4 text-center text-xs text-[#86868B]">
+                  No inventory items match your filter.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  {filteredProducts.map((product) => {
+                    const stock = product.stockByBranch[branch.id] ?? 0;
+                    const isOut = stock <= 0;
+                    const isLow =
+                      stock > 0 && stock <= product.lowStockThreshold;
+                    return (
+                      <div
+                        key={product.id}
+                        className="rounded-xl border border-white/[0.08] bg-[#141416] p-3 flex flex-col justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white truncate">
+                            {product.name}
+                          </p>
+                          <p className="text-[10px] text-[#86868B] truncate">
+                            {product.category}
+                          </p>
+                        </div>
+
+                        <div className="flex items-baseline justify-between gap-1">
+                          <span className="font-mono text-xs font-semibold text-white tabular-nums truncate">
+                            {formatCurrency(product.sellingPrice, currency)}
+                          </span>
+                          <span
+                            className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                              isOut
+                                ? 'text-[#FF453A]'
+                                : isLow
+                                ? 'text-[#FF9F0A]'
+                                : 'text-[#30D158]'
+                            }`}
+                          >
+                            {stock} left
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-1.5 border-t border-white/[0.06] text-[10px] text-[#86868B]">
+                          <span>
+                            {isOut
+                              ? 'Out of stock'
+                              : isLow
+                              ? 'Low stock'
+                              : 'In stock'}
+                          </span>
+                          <span className="font-mono text-[#A1A1A6] tabular-nums">
+                            {formatCurrency(stock * product.sellingPrice, currency)}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Desktop & Tablet Inventory Table */}
+            <div className="hidden md:block rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -855,17 +973,17 @@ export const AssistantManagerDashboard: React.FC<
 
         {/* TAB 3: SALES & FROM WHO */}
         {activeTab === 'sales' && (
-          <section className="space-y-5">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1">
-                <div className="relative">
-                  <Search className="h-4 w-4 text-[#86868B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <section className="space-y-4 sm:space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-3 flex-1">
+                <div className="relative col-span-2 sm:col-span-1">
+                  <Search className="h-4 w-4 text-[#86868B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={salesSearch}
                     onChange={(e) => setSalesSearch(e.target.value)}
                     placeholder="Receipt #, item, or staff..."
-                    className="w-full rounded-xl bg-[#141416] border border-white/[0.08] pl-10 pr-3 py-2 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full rounded-xl bg-[#141416] border border-white/[0.08] pl-9 pr-3 py-2 text-xs sm:text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
 
@@ -873,9 +991,9 @@ export const AssistantManagerDashboard: React.FC<
                   aria-label="Filter sales by staff member"
                   value={salesWorkerFilter}
                   onChange={(e) => setSalesWorkerFilter(e.target.value)}
-                  className="rounded-xl bg-[#141416] border border-white/[0.08] px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                  className="rounded-xl bg-[#141416] border border-white/[0.08] px-3 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-[#0A84FF]"
                 >
-                  <option value="all">All Staff (From Who)</option>
+                  <option value="all">All Staff</option>
                   {salesSellerOptions.map((seller) => (
                     <option key={seller.id} value={seller.id}>
                       {seller.name}
@@ -887,9 +1005,9 @@ export const AssistantManagerDashboard: React.FC<
                   aria-label="Filter sales by payment method"
                   value={salesPaymentFilter}
                   onChange={(e) => setSalesPaymentFilter(e.target.value)}
-                  className="rounded-xl bg-[#141416] border border-white/[0.08] px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                  className="rounded-xl bg-[#141416] border border-white/[0.08] px-3 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-[#0A84FF]"
                 >
-                  <option value="all">All Payment Methods</option>
+                  <option value="all">All Payments</option>
                   <option value="Cash">Cash</option>
                   <option value="Mobile Money">Mobile Money</option>
                 </select>
@@ -903,7 +1021,59 @@ export const AssistantManagerDashboard: React.FC<
               </div>
             </div>
 
-            <div className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
+            {/* Compact 2-Column Receipt Cards on Phones */}
+            <div className="md:hidden">
+              {filteredSales.length === 0 ? (
+                <div className="rounded-2xl border border-white/[0.08] bg-[#141416] py-10 px-4 text-center text-xs text-[#86868B]">
+                  No sales match those filters.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  {filteredSales.map((sale) => (
+                    <button
+                      key={sale.id}
+                      type="button"
+                      onClick={() => setSelectedReceipt(sale)}
+                      className="text-left rounded-xl border border-white/[0.08] bg-[#141416] p-3 hover:bg-[#1C1C1E] transition-colors flex flex-col justify-between gap-2"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-mono text-[11px] font-medium text-[#0A84FF] tabular-nums truncate">
+                          {sale.receiptNumber}
+                        </span>
+                        <span className="text-[10px] text-[#86868B] tabular-nums shrink-0">
+                          {formatTime(sale.createdAt)}
+                        </span>
+                      </div>
+
+                      <p className="font-mono text-sm font-semibold text-white tabular-nums truncate">
+                        {formatCurrency(sale.totalAmount, currency)}
+                      </p>
+
+                      <p className="text-[11px] text-[#A1A1A6] truncate">
+                        {sale.items
+                          .map((i) => `${i.name} ×${i.quantity}`)
+                          .join(', ')}
+                      </p>
+
+                      <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-white/[0.06] text-[10px] text-[#86868B]">
+                        <span className="truncate text-white font-medium">
+                          {sale.workerName}
+                        </span>
+                        <span className="shrink-0">
+                          {sale.paymentMethod === 'Mobile Money' &&
+                          sale.mobileMoneyProvider
+                            ? sale.mobileMoneyProvider.replace(' Money', '')
+                            : sale.paymentMethod}
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Desktop & Tablet Sales Table */}
+            <div className="hidden md:block rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>

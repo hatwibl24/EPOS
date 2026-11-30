@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { AssistantManager, Branch, StoreWorkspace, Worker } from '../types/pos';
 import { PinModal } from './PinModal';
+import { BrandMark } from './BrandMark';
 
 type LoginRoleTab = 'worker' | 'manager';
 
@@ -156,7 +157,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     const branchWorkers = matchedStore.workers.filter(
       (w) => w.branchId === matchedBranch.id
     );
-    if (branchWorkers.length === 0) {
+    const branchAssistants = (matchedStore.assistantManagers ?? []).filter(
+      (am) => !am.branchId || am.branchId === matchedBranch.id
+    );
+    if (branchWorkers.length === 0 && branchAssistants.length === 0) {
       setWorkerError('No workers are registered at this shop yet.');
       return;
     }
@@ -169,15 +173,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     <div className="min-h-screen bg-black text-[#F5F5F7] flex flex-col">
       {/* Minimal Header */}
       <header className="border-b border-white/[0.08] bg-black/80 backdrop-blur-xl">
-        <div className="max-w-5xl mx-auto px-6 h-14 flex items-center justify-between gap-6">
-          <span className="text-sm font-display font-semibold tracking-tight text-white">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+          <span className="inline-flex items-center gap-2 text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap">
+            <BrandMark className="h-4 w-4 text-white shrink-0" />
             Point of Sale
           </span>
 
           <button
             type="button"
             onClick={onGoToSignup}
-            className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap"
+            className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap py-2"
           >
             Register Store
           </button>
@@ -185,9 +190,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       </header>
 
       {/* Main Centered Sign In */}
-      <main className="flex-1 flex items-center justify-center px-6 py-12">
+      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-8 sm:py-12">
         <div className="w-full max-w-md">
-          <div className="text-center mb-8">
+          <div className="text-center mb-6 sm:mb-8">
             <h1 className="text-3xl sm:text-4xl font-display font-semibold tracking-[-0.03em] text-white">
               Sign in
             </h1>
@@ -198,7 +203,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </p>
           </div>
 
-          <div className="rounded-3xl border border-white/[0.08] bg-[#141416] p-6 sm:p-7 space-y-6">
+          <div className="rounded-3xl border border-white/[0.08] bg-[#141416] p-5 sm:p-7 space-y-6">
             {/* Worker | Manager Segmented Toggle */}
             <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/[0.06]">
               <button
@@ -395,19 +400,39 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             (w) => w.branchId === branch.id && w.pin === enteredPin
           );
 
-          if (!worker) {
-            return { ok: false, error: 'Invalid worker PIN for this shop.' };
-          }
-          if (worker.status === 'Suspended') {
-            return {
-              ok: false,
-              error: 'Account suspended. Contact your manager.',
-            };
+          if (worker) {
+            if (worker.status === 'Suspended') {
+              return {
+                ok: false,
+                error: 'Account suspended. Contact your manager.',
+              };
+            }
+            setPendingWorkerShop(null);
+            onUnlockWorker(store.id, worker, branch.id);
+            return { ok: true };
           }
 
-          setPendingWorkerShop(null);
-          onUnlockWorker(store.id, worker, branch.id);
-          return { ok: true };
+          // Also allow Assistant Managers assigned to this branch to sign in via Worker PIN
+          const matchedAssistant = (store.assistantManagers ?? []).find(
+            (am) =>
+              (!am.branchId || am.branchId === branch.id) &&
+              am.pin === enteredPin
+          );
+          if (matchedAssistant) {
+            const assistantAsWorker: Worker = {
+              id: matchedAssistant.workerId ?? matchedAssistant.id,
+              fullName: matchedAssistant.fullName,
+              branchId: branch.id,
+              role: 'Supervisor',
+              pin: matchedAssistant.pin,
+              status: 'Active',
+            };
+            setPendingWorkerShop(null);
+            onUnlockWorker(store.id, assistantAsWorker, branch.id);
+            return { ok: true };
+          }
+
+          return { ok: false, error: 'Invalid worker PIN for this shop.' };
         }}
         onClose={() => setPendingWorkerShop(null)}
       />

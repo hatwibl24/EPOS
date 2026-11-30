@@ -310,7 +310,8 @@ export default function App() {
       matchedStore?.assistantManagers?.find(
         (am) =>
           (am.workerId && am.workerId === worker.id) ||
-          (am.branchId === branchId &&
+          am.id === worker.id ||
+          ((!am.branchId || am.branchId === branchId) &&
             am.pin === worker.pin &&
             am.fullName.trim().toLowerCase() ===
               worker.fullName.trim().toLowerCase())
@@ -790,14 +791,14 @@ export default function App() {
       <div
         role="tablist"
         aria-label="Assistant manager pages"
-        className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.06]"
+        className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.06] w-full sm:w-auto"
       >
         <button
           type="button"
           role="tab"
           aria-selected={assistantPage === 'checkout'}
           onClick={() => setAssistantPage('checkout')}
-          className={`rounded-lg px-3.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+          className={`flex-1 sm:flex-initial rounded-lg px-3.5 py-1.5 sm:py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
             assistantPage === 'checkout'
               ? 'bg-[#2C2C2E] text-white'
               : 'text-[#86868B] hover:text-white'
@@ -810,7 +811,7 @@ export default function App() {
           role="tab"
           aria-selected={assistantPage === 'dashboard'}
           onClick={() => setAssistantPage('dashboard')}
-          className={`rounded-lg px-3.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+          className={`flex-1 sm:flex-initial rounded-lg px-3.5 py-1.5 sm:py-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
             assistantPage === 'dashboard'
               ? 'bg-[#2C2C2E] text-white'
               : 'text-[#86868B] hover:text-white'

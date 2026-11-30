@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { ArrowUp, Check, Loader2, Minus, RotateCcw, X } from 'lucide-react';
 import {
   Product,
@@ -970,7 +971,7 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
   const firstName = managerName.trim().split(/\s+/)[0] || managerName;
 
   if (!isOpen) {
-    return (
+    const floatingTrigger = (
       <button
         type="button"
         onClick={() => {
@@ -979,16 +980,19 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
         }}
         aria-label="Open AI Management Assistant"
         title="AI Management"
-        className="fixed bottom-5 right-5 z-40 h-12 w-12 rounded-full border border-white/[0.14] bg-[#1C1C1E]/95 backdrop-blur-xl text-white shadow-[0_8px_30px_rgba(0,0,0,0.65)] hover:bg-[#252528] hover:border-white/[0.26] hover:scale-[1.03] active:scale-[0.98] transition-all flex items-center justify-center"
+        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 sm:bottom-5 sm:right-5 z-[60] h-12 w-12 rounded-full border border-white/[0.14] bg-[#1C1C1E]/95 backdrop-blur-xl text-white shadow-[0_8px_30px_rgba(0,0,0,0.65)] hover:bg-[#252528] hover:border-white/[0.26] hover:scale-[1.03] active:scale-[0.98] transition-[background-color,border-color,transform] duration-150 flex items-center justify-center touch-manipulation [transform:translate3d(0,0,0)]"
       >
         <AiManagementIcon className="h-5 w-5" />
       </button>
     );
+    return typeof document !== 'undefined'
+      ? createPortal(floatingTrigger, document.body)
+      : floatingTrigger;
   }
 
   if (isMinimized) {
-    return (
-      <div className="fixed bottom-0 right-5 z-50 w-72 rounded-t-xl border border-b-0 border-white/[0.12] bg-[#1C1C1E] shadow-2xl flex items-center justify-between px-4 py-2.5">
+    const minimizedBar = (
+      <div className="fixed bottom-[env(safe-area-inset-bottom,0px)] right-4 sm:right-5 z-[60] w-72 rounded-t-xl border border-b-0 border-white/[0.12] bg-[#1C1C1E] shadow-2xl flex items-center justify-between px-4 py-2.5 [transform:translate3d(0,0,0)]">
         <button
           type="button"
           onClick={() => setIsMinimized(false)}
@@ -1007,13 +1011,16 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
         </button>
       </div>
     );
+    return typeof document !== 'undefined'
+      ? createPortal(minimizedBar, document.body)
+      : minimizedBar;
   }
 
-  return (
+  const chatWindow = (
     <div
       role="dialog"
       aria-label="AI Management Assistant"
-      className="fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-50 w-[min(430px,calc(100vw-2rem))] h-[520px] max-h-[calc(100vh-2.5rem)] rounded-2xl border border-white/[0.12] bg-[#141416] shadow-[0_20px_60px_rgba(0,0,0,0.85)] flex flex-col overflow-hidden"
+      className="fixed bottom-[max(0.75rem,env(safe-area-inset-bottom))] left-3 right-3 sm:left-auto sm:bottom-5 sm:right-5 z-[70] sm:w-[430px] h-[min(520px,80dvh)] rounded-2xl border border-white/[0.12] bg-[#141416] shadow-[0_20px_60px_rgba(0,0,0,0.85)] flex flex-col overflow-hidden [transform:translate3d(0,0,0)]"
     >
       {/* Gmail Compose-style Top Bar */}
       <div className="h-11 px-4 border-b border-white/[0.08] bg-[#1C1C1E] flex items-center justify-between shrink-0">
@@ -1211,4 +1218,8 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
       )}
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(chatWindow, document.body)
+    : chatWindow;
 };

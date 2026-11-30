@@ -22,6 +22,7 @@ import {
 import { ReceiptModal } from './ReceiptModal';
 import { ManagementAnalysisTab } from './ManagementAnalysisTab';
 import { FloatingManagerAiChat } from './FloatingManagerAiChat';
+import { BrandMark } from './BrandMark';
 
 type ManagerTab = 'overview' | 'inventory' | 'team' | 'sales' | 'ma';
 type OverviewCardDetail = 'revenue' | 'transactions' | 'lowStock' | 'staff' | null;
@@ -934,9 +935,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     <div className="min-h-screen bg-black text-[#F5F5F7] flex flex-col">
       {/* Clean Apple Top Navigation */}
       <header className="border-b border-white/[0.08] bg-black/80 backdrop-blur-xl sticky top-0 z-30">
-        <div className="max-w-[1280px] mx-auto px-6 h-14 flex items-center justify-between gap-6">
+        <div className="max-w-[1280px] mx-auto px-4 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-4 sm:gap-6">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap">
+            <span className="inline-flex items-center gap-2 text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap shrink-0">
+              <BrandMark className="h-4 w-4 text-white shrink-0" />
               Point of Sale
             </span>
             <span className="text-white/20 hidden sm:inline" aria-hidden="true">
@@ -950,7 +952,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
           <nav
             aria-label="Manager sections"
-            className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.06]"
+            className="hidden md:flex items-center gap-1 p-1 rounded-xl bg-white/[0.06]"
           >
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
@@ -974,34 +976,64 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           <button
             type="button"
             onClick={onExitToTerminal}
-            className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap shrink-0"
+            className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap shrink-0 py-2"
           >
             Sign Out
           </button>
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1280px] w-full mx-auto px-6 py-10 space-y-10">
+      {/* Mobile & Portrait Tablet Navigation Strip */}
+      <div className="md:hidden border-b border-white/[0.08] bg-[#080809] px-4 py-2 space-y-2">
+        <p className="sm:hidden text-xs text-[#86868B] truncate">
+          {activePersonName}
+          {assistantManager ? ' (Assistant Manager)' : ''}
+        </p>
+        <nav
+          aria-label="Manager sections mobile"
+          className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.06] overflow-x-auto no-scrollbar"
+        >
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`flex-1 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  active
+                    ? 'bg-[#2C2C2E] text-white'
+                    : 'text-[#86868B] hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </nav>
+      </div>
+
+      <main className="flex-1 max-w-[1280px] w-full mx-auto px-3.5 sm:px-6 py-5 sm:py-10 space-y-6 sm:space-y-10">
         {/* TAB 1: OVERVIEW */}
         {activeTab === 'overview' && (
           <>
             <section>
               {/* Header with Bold Register New Store CTA */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 mb-5 sm:mb-8">
                 <div>
-                  <h1 className="text-3xl sm:text-4xl font-display font-semibold tracking-[-0.025em] text-white">
+                  <h1 className="text-2xl sm:text-4xl font-display font-semibold tracking-[-0.025em] text-white">
                     {managerBranch.name}
                   </h1>
-                  <p className="text-xs text-[#86868B] mt-1.5">
+                  <p className="text-[11px] sm:text-xs text-[#86868B] mt-1">
                     {managerBranch.address} <span aria-hidden="true">·</span>{' '}
-                    {storeConfig.employeeCount} registered staff{' '}
+                    {storeConfig.employeeCount} staff{' '}
                     <span aria-hidden="true">·</span> Est.{' '}
                     {storeConfig.estimatedGoodsCount} goods{' '}
                     <span aria-hidden="true">·</span> {storeConfig.currency}
                   </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
                   {!assistantManager && managerOwnedStores.length > 1 && (
                     <select
                       aria-label="Switch store"
@@ -1010,7 +1042,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                         setSelectedOverviewDetail(null);
                         onSelectOwnedStore(e.target.value);
                       }}
-                      className="rounded-xl bg-[#141416] border border-white/[0.12] px-3.5 py-2.5 text-xs font-medium text-white focus:outline-none focus:border-[#0A84FF]"
+                      className="rounded-xl bg-[#141416] border border-white/[0.12] px-3 py-2 sm:px-3.5 sm:py-2.5 text-xs font-medium text-white focus:outline-none focus:border-[#0A84FF]"
                     >
                       {managerOwnedStores.map((st) => (
                         <option key={st.id} value={st.id}>
@@ -1024,91 +1056,96 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     <button
                       type="button"
                       onClick={onRegisterNewStore}
-                      className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-sm font-bold text-black hover:bg-neutral-200 transition-colors shadow-sm whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl bg-white px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs sm:text-sm font-bold text-black hover:bg-neutral-200 transition-colors shadow-sm whitespace-nowrap"
                     >
-                      <Plus className="h-4 w-4 stroke-[2.5]" />
+                      <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4 stroke-[2.5]" />
                       Register New Store
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* 4 Clickable Summary Cards */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {/* 4 Clickable Summary Cards — 2x2 side-by-side on mobile, 4-col on desktop */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
                 <button
                   type="button"
                   onClick={() => toggleDetail('revenue')}
-                  className={`text-left rounded-2xl border p-6 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] ${
+                  className={`text-left rounded-xl sm:rounded-2xl border p-3.5 sm:p-6 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] ${
                     selectedOverviewDetail === 'revenue'
                       ? 'bg-[#1C1C1E] border-[#0A84FF]'
                       : 'bg-[#141416] border-white/[0.08] hover:bg-[#1C1C1E] hover:border-white/[0.18]'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-medium text-[#86868B]">Today's Revenue</p>
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
+                      Today's Revenue
+                    </p>
                     <ChevronRight
-                      className={`h-4 w-4 transition-transform ${
+                      className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 transition-transform ${
                         selectedOverviewDetail === 'revenue'
                           ? 'rotate-90 text-[#0A84FF]'
                           : 'text-[#6E6E73]'
                       }`}
                     />
                   </div>
-                  <p className="text-2xl font-display font-semibold text-white tabular-nums mt-2">
+                  <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
                     {formatCurrency(branchTodaysRevenue, storeConfig.currency)}
                   </p>
-                  <p className="text-xs text-[#86868B] mt-1.5">
-                    Click to inspect items & workers
+                  <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 truncate">
+                    Tap for items &amp; workers
                   </p>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => toggleDetail('transactions')}
-                  className={`text-left rounded-2xl border p-6 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] ${
+                  className={`text-left rounded-xl sm:rounded-2xl border p-3.5 sm:p-6 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] ${
                     selectedOverviewDetail === 'transactions'
                       ? 'bg-[#1C1C1E] border-[#0A84FF]'
                       : 'bg-[#141416] border-white/[0.08] hover:bg-[#1C1C1E] hover:border-white/[0.18]'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-medium text-[#86868B]">Transactions</p>
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
+                      Transactions
+                    </p>
                     <ChevronRight
-                      className={`h-4 w-4 transition-transform ${
+                      className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 transition-transform ${
                         selectedOverviewDetail === 'transactions'
                           ? 'rotate-90 text-[#0A84FF]'
                           : 'text-[#6E6E73]'
                       }`}
                     />
                   </div>
-                  <p className="text-2xl font-display font-semibold text-white tabular-nums mt-2">
+                  <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2">
                     {branchTodaysSales.length}
                   </p>
-                  <p className="text-xs text-[#86868B] mt-1.5 tabular-nums">
+                  <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 tabular-nums truncate">
                     Avg{' '}
                     {formatCurrency(
                       branchTodaysSales.length > 0
                         ? branchTodaysRevenue / branchTodaysSales.length
                         : 0,
                       storeConfig.currency
-                    )}{' '}
-                    · Click for receipts
+                    )}
                   </p>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => toggleDetail('lowStock')}
-                  className={`text-left rounded-2xl border p-6 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] ${
+                  className={`text-left rounded-xl sm:rounded-2xl border p-3.5 sm:p-6 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] ${
                     selectedOverviewDetail === 'lowStock'
                       ? 'bg-[#1C1C1E] border-[#0A84FF]'
                       : 'bg-[#141416] border-white/[0.08] hover:bg-[#1C1C1E] hover:border-white/[0.18]'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-medium text-[#86868B]">Low-Stock Alerts</p>
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
+                      Low-Stock Alerts
+                    </p>
                     <ChevronRight
-                      className={`h-4 w-4 transition-transform ${
+                      className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 transition-transform ${
                         selectedOverviewDetail === 'lowStock'
                           ? 'rotate-90 text-[#0A84FF]'
                           : 'text-[#6E6E73]'
@@ -1116,7 +1153,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     />
                   </div>
                   <p
-                    className={`text-2xl font-display font-semibold tabular-nums mt-2 ${
+                    className={`text-base sm:text-2xl font-display font-semibold tabular-nums mt-1.5 sm:mt-2 ${
                       branchLowStockAlerts.length > 0
                         ? 'text-[#FF9F0A]'
                         : 'text-[#30D158]'
@@ -1124,37 +1161,39 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   >
                     {branchLowStockAlerts.length}
                   </p>
-                  <p className="text-xs text-[#86868B] mt-1.5">
+                  <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 truncate">
                     {branchLowStockAlerts.length > 0
-                      ? 'Click to view & restock'
-                      : 'All items well stocked'}
+                      ? 'Tap to restock'
+                      : 'All stocked'}
                   </p>
                 </button>
 
                 <button
                   type="button"
                   onClick={() => toggleDetail('staff')}
-                  className={`text-left rounded-2xl border p-6 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] ${
+                  className={`text-left rounded-xl sm:rounded-2xl border p-3.5 sm:p-6 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] ${
                     selectedOverviewDetail === 'staff'
                       ? 'bg-[#1C1C1E] border-[#0A84FF]'
                       : 'bg-[#141416] border-white/[0.08] hover:bg-[#1C1C1E] hover:border-white/[0.18]'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-medium text-[#86868B]">Active Staff</p>
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
+                      Active Staff
+                    </p>
                     <ChevronRight
-                      className={`h-4 w-4 transition-transform ${
+                      className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 transition-transform ${
                         selectedOverviewDetail === 'staff'
                           ? 'rotate-90 text-[#0A84FF]'
                           : 'text-[#6E6E73]'
                       }`}
                     />
                   </div>
-                  <p className="text-2xl font-display font-semibold text-white tabular-nums mt-2">
+                  <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2">
                     {activeBranchWorkerCount} / {branchWorkers.length}
                   </p>
-                  <p className="text-xs text-[#86868B] mt-1.5">
-                    Click to view staff
+                  <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 truncate">
+                    Tap to manage staff
                   </p>
                 </button>
               </div>
@@ -1162,43 +1201,42 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               {/* Drill-Down Detail Panel */}
               {selectedOverviewDetail === 'revenue' && (
                 <div className="mt-4 rounded-2xl border border-white/[0.1] bg-[#141416] overflow-hidden">
-                  <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
-                    <div>
-                      <h2 className="text-base font-display font-semibold text-white">
-                        Today's Revenue Breakdown —{' '}
+                  <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <h2 className="text-sm sm:text-base font-display font-semibold text-white truncate">
+                        Today's Revenue —{' '}
                         {formatCurrency(branchTodaysRevenue, storeConfig.currency)}
                       </h2>
-                      <p className="text-xs text-[#86868B] mt-0.5">
-                        What was sold, money made, and which worker completed each sale at{' '}
-                        {managerBranch.name}
+                      <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
+                        Items sold and staff attribution at {managerBranch.name}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => setSelectedOverviewDetail(null)}
                       aria-label="Close revenue details"
-                      className="rounded-full p-1.5 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
+                      className="rounded-full p-1.5 text-[#86868B] hover:bg-white/[0.08] hover:text-white shrink-0"
                     >
                       <X className="h-4 w-4" />
                     </button>
                   </div>
 
                   {revenueByWorker.length > 0 && (
-                    <div className="px-6 py-4 border-b border-white/[0.06] grid grid-cols-1 sm:grid-cols-3 gap-3 bg-black/30">
+                    <div className="px-3.5 sm:px-6 py-3 sm:py-4 border-b border-white/[0.06] grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-3 bg-black/30">
                       {revenueByWorker.map((w) => (
                         <div
                           key={w.workerId}
-                          className="rounded-xl border border-white/[0.06] bg-[#141416] px-4 py-3 flex items-center justify-between gap-3"
+                          className="rounded-xl border border-white/[0.06] bg-[#141416] px-3 py-2.5 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3"
                         >
-                          <div>
-                            <p className="text-xs font-medium text-white">
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-white truncate">
                               {w.workerName}
                             </p>
-                            <p className="text-[11px] text-[#86868B] tabular-nums">
+                            <p className="text-[10px] sm:text-[11px] text-[#86868B] tabular-nums">
                               {w.txCount} {w.txCount === 1 ? 'sale' : 'sales'}
                             </p>
                           </div>
-                          <span className="font-mono text-sm font-semibold text-[#30D158] tabular-nums">
+                          <span className="font-mono text-xs sm:text-sm font-semibold text-[#30D158] tabular-nums">
                             {formatCurrency(w.revenue, storeConfig.currency)}
                           </span>
                         </div>
@@ -1517,9 +1555,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             </section>
 
             {/* Sales for the Branch in which the Manager belongs — Clickable Store Sales Summary */}
-            <section className="space-y-4">
+            <section className="space-y-3 sm:space-y-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-lg font-display font-semibold tracking-tight text-white">
+                <h2 className="text-base sm:text-lg font-display font-semibold tracking-tight text-white">
                   Store Sales Summary
                 </h2>
                 <span className="text-xs text-[#86868B]">
@@ -1531,11 +1569,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowBranchSaleSummary((prev) => !prev)}
-                  className="w-full text-left p-6 hover:bg-white/[0.02] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  className="w-full text-left p-4 sm:p-6 hover:bg-white/[0.02] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4"
                 >
                   <div>
                     <div className="flex items-center gap-2">
-                      <h3 className="text-base font-medium text-white">
+                      <h3 className="text-sm sm:text-base font-medium text-white">
                         {branchSalesSummary.branch.name}
                       </h3>
                       <ChevronRight
@@ -1544,12 +1582,12 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                         }`}
                       />
                     </div>
-                    <p className="text-xs text-[#86868B] mt-0.5">
+                    <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
                       {branchSalesSummary.branch.address}
                       {branchSalesSummary.assignedAssistant && (
                         <>
                           {' '}
-                          <span aria-hidden="true">·</span> Assistant Manager:{' '}
+                          <span aria-hidden="true">·</span> Assistant:{' '}
                           <span className="text-[#F5F5F7]">
                             {branchSalesSummary.assignedAssistant.fullName}
                           </span>
@@ -1558,41 +1596,39 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </p>
                   </div>
 
-                  <div className="sm:text-right">
-                    <span className="font-display text-2xl sm:text-3xl font-semibold text-white tabular-nums block">
+                  <div className="flex items-baseline justify-between sm:block sm:text-right">
+                    <span className="font-display text-xl sm:text-3xl font-semibold text-white tabular-nums block">
                       {formatCurrency(
                         branchSalesSummary.revenue,
                         storeConfig.currency
                       )}
                     </span>
-                    <span className="text-xs text-[#86868B] tabular-nums mt-0.5 block">
+                    <span className="text-[11px] sm:text-xs text-[#86868B] tabular-nums sm:mt-0.5 block">
                       {branchSalesSummary.count}{' '}
                       {branchSalesSummary.count === 1 ? 'sale' : 'sales'} today ·{' '}
-                      {showBranchSaleSummary
-                        ? 'Click to hide summary'
-                        : 'Click to view store sale summary'}
+                      {showBranchSaleSummary ? 'Hide' : 'View details'}
                     </span>
                   </div>
                 </button>
 
                 {showBranchSaleSummary && (
-                  <div className="border-t border-white/[0.08] bg-black/30 p-6 space-y-6">
+                  <div className="border-t border-white/[0.08] bg-black/30 p-3.5 sm:p-6 space-y-4 sm:space-y-6">
                     {/* Payment & Basket Metrics */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3.5">
-                        <span className="text-[#86868B] block">Cash</span>
-                        <span className="font-mono text-sm font-medium text-white tabular-nums mt-1 block">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4 text-xs">
+                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
+                        <span className="text-[11px] sm:text-xs text-[#86868B] block">Cash</span>
+                        <span className="font-mono text-xs sm:text-sm font-medium text-white tabular-nums mt-1 block truncate">
                           {formatCurrency(
                             branchSalesSummary.cashTotal,
                             storeConfig.currency
                           )}
                         </span>
                       </div>
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3.5">
-                        <span className="text-[#86868B] block">
+                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
+                        <span className="text-[11px] sm:text-xs text-[#86868B] block">
                           Mobile Money
                         </span>
-                        <span className="font-mono text-sm font-medium text-white tabular-nums mt-1 block">
+                        <span className="font-mono text-xs sm:text-sm font-medium text-white tabular-nums mt-1 block truncate">
                           {formatCurrency(
                             branchSalesSummary.momoTotal,
                             storeConfig.currency
@@ -1600,59 +1636,59 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                         </span>
                         {(branchSalesSummary.mtnTotal > 0 ||
                           branchSalesSummary.airtelTotal > 0) && (
-                          <span className="text-[11px] text-[#6E6E73] tabular-nums mt-0.5 block">
+                          <span className="text-[10px] sm:text-[11px] text-[#6E6E73] tabular-nums mt-0.5 block truncate">
                             MTN {formatCurrency(branchSalesSummary.mtnTotal, storeConfig.currency)} · Airtel{' '}
                             {formatCurrency(branchSalesSummary.airtelTotal, storeConfig.currency)}
                           </span>
                         )}
                       </div>
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3.5">
-                        <span className="text-[#86868B] block">
+                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
+                        <span className="text-[11px] sm:text-xs text-[#86868B] block">
                           Avg Basket
                         </span>
-                        <span className="font-mono text-sm font-medium text-white tabular-nums mt-1 block">
+                        <span className="font-mono text-xs sm:text-sm font-medium text-white tabular-nums mt-1 block truncate">
                           {formatCurrency(
                             branchSalesSummary.avgBasket,
                             storeConfig.currency
                           )}
                         </span>
                       </div>
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3.5">
-                        <span className="text-[#86868B] block">
+                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
+                        <span className="text-[11px] sm:text-xs text-[#86868B] block">
                           Units Sold Today
                         </span>
-                        <span className="font-mono text-sm font-medium text-white tabular-nums mt-1 block">
+                        <span className="font-mono text-xs sm:text-sm font-medium text-white tabular-nums mt-1 block">
                           {branchSalesSummary.unitsSold}
                         </span>
                       </div>
                     </div>
 
-                    {/* Top Sold Items + Staff Contribution */}
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-4 space-y-3">
-                        <h4 className="text-xs font-medium text-[#86868B]">
-                          Top Items Sold Today
+                    {/* Top Sold Items + Staff Contribution — side-by-side even on mobile */}
+                    <div className="grid grid-cols-2 gap-2.5 sm:gap-5">
+                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-4 space-y-2 sm:space-y-3">
+                        <h4 className="text-[11px] sm:text-xs font-medium text-[#86868B]">
+                          Top Items Today
                         </h4>
                         {branchSalesSummary.topItems.length === 0 ? (
-                          <p className="text-xs text-[#6E6E73]">
-                            No items sold today yet.
+                          <p className="text-[11px] sm:text-xs text-[#6E6E73]">
+                            No items sold today.
                           </p>
                         ) : (
                           <div className="divide-y divide-white/[0.06]">
                             {branchSalesSummary.topItems.map((item) => (
                               <div
                                 key={item.name}
-                                className="py-2 flex items-center justify-between text-xs"
+                                className="py-1.5 sm:py-2 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs"
                               >
-                                <div>
-                                  <span className="text-white font-medium">
+                                <div className="min-w-0">
+                                  <span className="text-white font-medium truncate block">
                                     {item.name}
                                   </span>
-                                  <span className="text-[#86868B] ml-2 tabular-nums">
+                                  <span className="text-[10px] sm:text-[11px] text-[#86868B] tabular-nums">
                                     ×{item.quantity}
                                   </span>
                                 </div>
-                                <span className="font-mono text-white tabular-nums">
+                                <span className="font-mono text-white tabular-nums shrink-0">
                                   {formatCurrency(
                                     item.revenue,
                                     storeConfig.currency
@@ -1664,40 +1700,40 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                         )}
                       </div>
 
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-4 space-y-3">
-                        <div className="flex items-center justify-between">
-                          <h4 className="text-xs font-medium text-[#86868B]">
-                            Sales by Staff Today
+                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-4 space-y-2 sm:space-y-3">
+                        <div className="flex items-center justify-between gap-1">
+                          <h4 className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
+                            Staff Sales
                           </h4>
                           <button
                             type="button"
                             onClick={() => setActiveTab('sales')}
-                            className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
+                            className="text-[11px] sm:text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] shrink-0"
                           >
-                            View Full Sales
+                            All
                           </button>
                         </div>
                         {revenueByWorker.length === 0 ? (
-                          <p className="text-xs text-[#6E6E73]">
-                            No staff sales recorded today.
+                          <p className="text-[11px] sm:text-xs text-[#6E6E73]">
+                            No staff sales today.
                           </p>
                         ) : (
                           <div className="divide-y divide-white/[0.06]">
                             {revenueByWorker.map((rw) => (
                               <div
                                 key={rw.workerId}
-                                className="py-2 flex items-center justify-between text-xs"
+                                className="py-1.5 sm:py-2 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs"
                               >
-                                <div>
-                                  <span className="text-white font-medium">
+                                <div className="min-w-0">
+                                  <span className="text-white font-medium truncate block">
                                     {rw.workerName}
                                   </span>
-                                  <span className="text-[#86868B] ml-2 tabular-nums">
+                                  <span className="text-[10px] sm:text-[11px] text-[#86868B] tabular-nums">
                                     {rw.txCount}{' '}
                                     {rw.txCount === 1 ? 'sale' : 'sales'}
                                   </span>
                                 </div>
-                                <span className="font-mono text-[#30D158] tabular-nums">
+                                <span className="font-mono text-[#30D158] tabular-nums shrink-0">
                                   {formatCurrency(
                                     rw.revenue,
                                     storeConfig.currency
@@ -1716,18 +1752,18 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
             {/* Multi-Store Overview Comparison (only when primary manager owns 2+ stores) */}
             {multiStoreOverview && (
-              <section className="space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2">
+              <section className="space-y-3 sm:space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1.5 sm:gap-2">
                   <div>
-                    <h2 className="text-lg font-display font-semibold tracking-tight text-white">
+                    <h2 className="text-base sm:text-lg font-display font-semibold tracking-tight text-white">
                       Multi-Store Comparison
                     </h2>
-                    <p className="text-xs text-[#86868B] mt-0.5">
+                    <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
                       Side-by-side overview across all {multiStoreOverview.rows.length} stores
                     </p>
                   </div>
-                  <div className="text-xs text-[#86868B] tabular-nums">
-                    Combined today:{' '}
+                  <div className="text-[11px] sm:text-xs text-[#86868B] tabular-nums">
+                    Combined:{' '}
                     <span className="font-mono text-white font-semibold">
                       {formatCurrency(
                         multiStoreOverview.combinedRevenue,
@@ -1741,24 +1777,25 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {/* Compact side-by-side 2-column grid even on mobile phones */}
+                <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
                   {multiStoreOverview.rows.map((row) => {
                     const isCurrent = row.storeId === activeStoreId;
                     return (
                       <div
                         key={row.storeId}
-                        className={`rounded-2xl border p-6 space-y-4 transition-colors ${
+                        className={`rounded-xl sm:rounded-2xl border p-3.5 sm:p-6 space-y-2.5 sm:space-y-4 transition-colors ${
                           isCurrent
                             ? 'bg-[#1C1C1E] border-white/[0.16]'
                             : 'bg-[#141416] border-white/[0.08]'
                         }`}
                       >
-                        <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-start justify-between gap-1.5 sm:gap-3">
                           <div className="min-w-0">
-                            <h3 className="text-base font-medium text-white truncate">
+                            <h3 className="text-xs sm:text-base font-medium text-white truncate">
                               {row.storeName}
                             </h3>
-                            <p className="text-xs text-[#86868B] mt-0.5 truncate">
+                            <p className="text-[10px] sm:text-xs text-[#86868B] mt-0.5 truncate">
                               {row.location}
                             </p>
                           </div>
@@ -1769,28 +1806,28 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                 setSelectedOverviewDetail(null);
                                 onSelectOwnedStore(row.storeId);
                               }}
-                              className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] whitespace-nowrap shrink-0"
+                              className="text-[11px] sm:text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] whitespace-nowrap shrink-0"
                             >
-                              Focus Store
+                              Focus
                             </button>
                           ) : (
-                            <span className="text-[11px] font-medium text-[#A1A1A6] whitespace-nowrap shrink-0">
+                            <span className="text-[10px] sm:text-[11px] font-medium text-[#A1A1A6] whitespace-nowrap shrink-0">
                               Viewing
                             </span>
                           )}
                         </div>
 
-                        <div className="flex items-baseline justify-between">
-                          <span className="font-display text-2xl font-semibold text-white tabular-nums">
+                        <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-0.5">
+                          <span className="font-display text-base sm:text-2xl font-semibold text-white tabular-nums truncate">
                             {formatCurrency(row.revenue, row.currency)}
                           </span>
-                          <span className="text-xs text-[#86868B] tabular-nums">
+                          <span className="text-[10px] sm:text-xs text-[#86868B] tabular-nums">
                             {row.txCount} {row.txCount === 1 ? 'sale' : 'sales'}
                           </span>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-3 pt-3 border-t border-white/[0.06] text-xs">
-                          <div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-2 gap-y-1.5 sm:gap-3 pt-2.5 sm:pt-3 border-t border-white/[0.06] text-[10px] sm:text-xs">
+                          <div className="col-span-2 sm:col-span-1 min-w-0">
                             <span className="text-[#86868B] block">Assistant Mgr</span>
                             <span
                               className={`mt-0.5 block truncate font-medium ${
@@ -1813,7 +1850,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                             </span>
                           </div>
                           <div>
-                            <span className="text-[#86868B] block">Active Staff</span>
+                            <span className="text-[#86868B] block">Staff</span>
                             <span className="font-mono text-white tabular-nums mt-0.5 block">
                               {row.activeWorkers}
                             </span>
@@ -1830,42 +1867,164 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
         {/* TAB 2: INVENTORY (Dynamically 1 column if 1 store, or N columns if N stores) */}
         {activeTab === 'inventory' && (
-          <section className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <section className="space-y-4 sm:space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
               <div>
-                <h1 className="text-3xl font-display font-semibold tracking-[-0.025em] text-white">
+                <h1 className="text-2xl sm:text-3xl font-display font-semibold tracking-[-0.025em] text-white">
                   Inventory
                 </h1>
                 {isMultiStore && (
-                  <p className="text-xs text-[#86868B] mt-1">
+                  <p className="text-xs text-[#86868B] mt-0.5 sm:mt-1">
                     Comparing stock across {comparisonScopes.length} stores
                   </p>
                 )}
               </div>
 
-              <div className="flex items-center gap-3">
-                <div className="relative">
-                  <Search className="h-4 w-4 text-[#86868B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <div className="flex items-center gap-2 sm:gap-3">
+                <div className="relative flex-1 sm:flex-initial">
+                  <Search className="h-4 w-4 text-[#86868B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={inventorySearch}
                     onChange={(e) => setInventorySearch(e.target.value)}
                     placeholder="Search products..."
-                    className="rounded-xl bg-[#141416] border border-white/[0.08] pl-10 pr-4 py-2 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full sm:w-56 rounded-xl bg-[#141416] border border-white/[0.08] pl-9 pr-3 py-2 text-xs sm:text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
 
                 <button
                   type="button"
                   onClick={handleOpenAddProductModal}
-                  className="rounded-xl bg-[#0A84FF] px-4 py-2 text-sm font-medium text-white hover:bg-[#0077ED] transition-colors whitespace-nowrap shrink-0"
+                  className="rounded-xl bg-[#0A84FF] px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-[#0077ED] transition-colors whitespace-nowrap shrink-0"
                 >
                   + Add Product
                 </button>
               </div>
             </div>
 
-            <div className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
+            {/* Compact 2-column Inventory Cards on Phone */}
+            <div className="md:hidden">
+              {filteredProducts.length === 0 ? (
+                <div className="rounded-2xl border border-white/[0.08] bg-[#141416] py-10 px-4 text-center text-xs text-[#86868B]">
+                  {unifiedProducts.length === 0
+                    ? 'No products added yet.'
+                    : `No products match "${inventorySearch}"`}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  {filteredProducts.map((product) => {
+                    const marginPct = calculateMarginPercent(
+                      product.costPrice,
+                      product.sellingPrice
+                    );
+
+                    return (
+                      <div
+                        key={product.id}
+                        className="rounded-xl border border-white/[0.08] bg-[#141416] p-3 flex flex-col justify-between gap-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-1.5">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-white truncate">
+                              {product.name}
+                            </p>
+                            <p className="text-[10px] text-[#86868B] truncate">
+                              {product.category}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateProduct(product.id, {
+                                isQuickPick: !product.isQuickPick,
+                              })
+                            }
+                            aria-label={`Toggle Quick Pick for ${product.name}`}
+                            className={`p-1 rounded-md shrink-0 ${
+                              product.isQuickPick
+                                ? 'text-[#0A84FF] bg-[#0A84FF]/15'
+                                : 'text-[#6E6E73] hover:text-white'
+                            }`}
+                          >
+                            <Star
+                              className={`h-3 w-3 ${
+                                product.isQuickPick ? 'fill-[#0A84FF]' : ''
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        <div className="flex items-baseline justify-between gap-1">
+                          <span className="font-mono text-xs font-semibold text-white tabular-nums truncate">
+                            {formatCurrency(product.sellingPrice, storeConfig.currency)}
+                          </span>
+                          <span className="font-mono text-[10px] text-[#30D158] tabular-nums shrink-0">
+                            {marginPct.toFixed(0)}%
+                          </span>
+                        </div>
+
+                        <div className="space-y-1 pt-1.5 border-t border-white/[0.06] text-[10px]">
+                          {comparisonScopes.map((sc) => {
+                            const qty = getProductStockInScope(product, sc);
+                            const isLow = qty <= product.lowStockThreshold;
+                            return (
+                              <div
+                                key={sc.key}
+                                className="flex items-center justify-between gap-1"
+                              >
+                                <span className="text-[#86868B] truncate">
+                                  {isMultiStore ? sc.label : 'Stock'}
+                                </span>
+                                <span
+                                  className={`font-mono font-semibold tabular-nums shrink-0 ${
+                                    qty <= 0
+                                      ? 'text-[#FF453A]'
+                                      : isLow
+                                      ? 'text-[#FF9F0A]'
+                                      : 'text-[#F5F5F7]'
+                                  }`}
+                                >
+                                  {qty}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-white/[0.06] text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditPriceTarget(product);
+                              setEditCostPrice(String(product.costPrice));
+                              setEditSellingPrice(String(product.sellingPrice));
+                            }}
+                            className="font-medium text-[#A1A1A6] hover:text-white"
+                          >
+                            Price
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRestockTarget({
+                                product,
+                                scopeKey: `${activeStoreId}:${managerBranch.id}`,
+                              })
+                            }
+                            className="font-semibold text-[#0A84FF] hover:text-[#409CFF]"
+                          >
+                            + Restock
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Desktop & Tablet Inventory Table */}
+            <div className="hidden md:block rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -2233,162 +2392,301 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </form>
               </div>
 
-              {/* Workers Table */}
-              <div className="xl:col-span-8 rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
-                        <th className="py-3.5 px-6">Worker</th>
-                        {isMultiStore && <th className="py-3.5 px-3">Store</th>}
-                        <th className="py-3.5 px-3">PIN</th>
-                        <th className="py-3.5 px-3">Status</th>
-                        <th className="py-3.5 px-6 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-white/[0.06] text-sm">
-                      {scopedWorkers.length === 0 ? (
-                        <tr>
-                          <td
-                            colSpan={isMultiStore ? 5 : 4}
-                            className="py-12 text-center text-[#86868B]"
-                          >
-                            No workers added yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        scopedWorkers.map(({ worker: w, storeId, storeLabel }) => {
-                          const isRevealed = Boolean(revealedPins[w.id]);
-                          const isActive = w.status === 'Active';
-                          const storeObj = managerOwnedStores.find(
-                            (s) => s.id === storeId
-                          );
-                          const storeAssistant =
-                            storeObj?.assistantManagers?.[0] ??
-                            (storeId === activeStoreId
-                              ? assistantManagers[0]
-                              : undefined);
-                          const isAssignedAssistant = Boolean(
-                            storeAssistant &&
-                              (storeAssistant.workerId === w.id ||
-                                (storeAssistant.branchId === w.branchId &&
-                                  storeAssistant.pin === w.pin &&
-                                  storeAssistant.fullName
-                                    .trim()
-                                    .toLowerCase() ===
-                                    w.fullName.trim().toLowerCase()))
-                          );
+              {/* Workers List — Compact 2-col Cards on Phone, Table on Tablet/Desktop */}
+              <div className="xl:col-span-8">
+                <div className="md:hidden">
+                  {scopedWorkers.length === 0 ? (
+                    <div className="rounded-2xl border border-white/[0.08] bg-[#141416] py-10 px-4 text-center text-xs text-[#86868B]">
+                      No workers added yet.
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-2.5">
+                      {scopedWorkers.map(({ worker: w, storeId, storeLabel }) => {
+                        const isRevealed = Boolean(revealedPins[w.id]);
+                        const isActive = w.status === 'Active';
+                        const storeObj = managerOwnedStores.find(
+                          (s) => s.id === storeId
+                        );
+                        const storeAssistant =
+                          storeObj?.assistantManagers?.[0] ??
+                          (storeId === activeStoreId
+                            ? assistantManagers[0]
+                            : undefined);
+                        const isAssignedAssistant = Boolean(
+                          storeAssistant &&
+                            (storeAssistant.workerId === w.id ||
+                              (storeAssistant.branchId === w.branchId &&
+                                storeAssistant.pin === w.pin &&
+                                storeAssistant.fullName
+                                  .trim()
+                                  .toLowerCase() ===
+                                  w.fullName.trim().toLowerCase()))
+                        );
 
-                          return (
-                            <tr key={w.id} className="hover:bg-white/[0.02]">
-                              <td className="py-3.5 px-6">
-                                <div className="font-medium text-white">{w.fullName}</div>
-                                <div className="text-xs text-[#86868B] flex items-center gap-1.5">
-                                  <span>{w.role}</span>
-                                  {isAssignedAssistant && (
-                                    <span className="text-[#0A84FF] font-medium">
-                                      · Assistant Manager
-                                    </span>
-                                  )}
-                                </div>
-                              </td>
+                        return (
+                          <div
+                            key={w.id}
+                            className="rounded-xl border border-white/[0.08] bg-[#141416] p-3 flex flex-col justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-white truncate">
+                                {w.fullName}
+                              </p>
+                              <p className="text-[10px] text-[#86868B] truncate">
+                                {w.role}
+                                {isAssignedAssistant ? ' · Asst Mgr' : ''}
+                              </p>
                               {isMultiStore && (
-                                <td className="py-3.5 px-3 text-xs text-[#A1A1A6]">
+                                <p className="text-[10px] text-[#A1A1A6] truncate">
                                   {storeLabel}
-                                </td>
+                                </p>
                               )}
-                              <td className="py-3.5 px-3">
+                            </div>
+
+                            <div className="flex items-center justify-between gap-1 text-[10px]">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setRevealedPins((prev) => ({
+                                    ...prev,
+                                    [w.id]: !prev[w.id],
+                                  }))
+                                }
+                                className="inline-flex items-center gap-1 font-mono text-[#A1A1A6] hover:text-white"
+                              >
+                                <span className="tabular-nums">
+                                  PIN: {isRevealed ? w.pin : '••••'}
+                                </span>
+                                {isRevealed ? (
+                                  <EyeOff className="h-3 w-3" />
+                                ) : (
+                                  <Eye className="h-3 w-3" />
+                                )}
+                              </button>
+                              <span
+                                className={`font-medium ${
+                                  isActive ? 'text-[#30D158]' : 'text-[#FF453A]'
+                                }`}
+                              >
+                                {w.status}
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-white/[0.06] text-[10px]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setResetPinWorker({ worker: w, storeId });
+                                  setNewWorkerPin('');
+                                  setResetPinError('');
+                                }}
+                                className="font-medium text-[#A1A1A6] hover:text-white"
+                              >
+                                PIN
+                              </button>
+                              {!assistantManager && !isAssignedAssistant && (
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setRevealedPins((prev) => ({
-                                      ...prev,
-                                      [w.id]: !prev[w.id],
-                                    }))
-                                  }
-                                  className="inline-flex items-center gap-1.5 font-mono text-xs text-[#A1A1A6] hover:text-white"
+                                  onClick={() => {
+                                    const slug = w.fullName
+                                      .trim()
+                                      .toLowerCase()
+                                      .replace(/\s+/g, '.');
+                                    onAssignAssistantManagers([
+                                      {
+                                        storeId,
+                                        branchId: w.branchId,
+                                        workerId: w.id,
+                                        fullName: w.fullName,
+                                        contact: `${slug}@store.com`,
+                                        pin: w.pin,
+                                      },
+                                    ]);
+                                  }}
+                                  className="font-medium text-[#0A84FF]"
                                 >
-                                  <span className="tabular-nums">
-                                    {isRevealed ? w.pin : '••••'}
-                                  </span>
-                                  {isRevealed ? (
-                                    <EyeOff className="h-3.5 w-3.5 text-[#86868B]" />
-                                  ) : (
-                                    <Eye className="h-3.5 w-3.5 text-[#86868B]" />
-                                  )}
+                                  Make Asst
                                 </button>
-                              </td>
-                              <td className="py-3.5 px-3">
-                                <span
-                                  className={`text-xs font-medium ${
-                                    isActive ? 'text-[#30D158]' : 'text-[#FF453A]'
-                                  }`}
-                                >
-                                  {w.status}
-                                </span>
-                              </td>
-                              <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                                <div className="inline-flex items-center gap-4">
-                                  {!assistantManager && !isAssignedAssistant && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        const slug = w.fullName
-                                          .trim()
-                                          .toLowerCase()
-                                          .replace(/\s+/g, '.');
-                                        onAssignAssistantManagers([
-                                          {
-                                            storeId,
-                                            branchId: w.branchId,
-                                            workerId: w.id,
-                                            fullName: w.fullName,
-                                            contact: `${slug}@store.com`,
-                                            pin: w.pin,
-                                          },
-                                        ]);
-                                      }}
-                                      className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
-                                    >
-                                      Make Assistant
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setResetPinWorker({ worker: w, storeId });
-                                      setNewWorkerPin('');
-                                      setResetPinError('');
-                                    }}
-                                    className="text-xs font-medium text-[#A1A1A6] hover:text-white"
-                                  >
-                                    Reset PIN
-                                  </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateWorker(
+                                    w.id,
+                                    { status: isActive ? 'Suspended' : 'Active' },
+                                    storeId
+                                  )
+                                }
+                                className={`font-medium ${
+                                  isActive ? 'text-[#FF453A]' : 'text-[#30D158]'
+                                }`}
+                              >
+                                {isActive ? 'Suspend' : 'Activate'}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="hidden md:block rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
+                          <th className="py-3.5 px-6">Worker</th>
+                          {isMultiStore && <th className="py-3.5 px-3">Store</th>}
+                          <th className="py-3.5 px-3">PIN</th>
+                          <th className="py-3.5 px-3">Status</th>
+                          <th className="py-3.5 px-6 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-white/[0.06] text-sm">
+                        {scopedWorkers.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={isMultiStore ? 5 : 4}
+                              className="py-12 text-center text-[#86868B]"
+                            >
+                              No workers added yet.
+                            </td>
+                          </tr>
+                        ) : (
+                          scopedWorkers.map(({ worker: w, storeId, storeLabel }) => {
+                            const isRevealed = Boolean(revealedPins[w.id]);
+                            const isActive = w.status === 'Active';
+                            const storeObj = managerOwnedStores.find(
+                              (s) => s.id === storeId
+                            );
+                            const storeAssistant =
+                              storeObj?.assistantManagers?.[0] ??
+                              (storeId === activeStoreId
+                                ? assistantManagers[0]
+                                : undefined);
+                            const isAssignedAssistant = Boolean(
+                              storeAssistant &&
+                                (storeAssistant.workerId === w.id ||
+                                  (storeAssistant.branchId === w.branchId &&
+                                    storeAssistant.pin === w.pin &&
+                                    storeAssistant.fullName
+                                      .trim()
+                                      .toLowerCase() ===
+                                      w.fullName.trim().toLowerCase()))
+                            );
+
+                            return (
+                              <tr key={w.id} className="hover:bg-white/[0.02]">
+                                <td className="py-3.5 px-6">
+                                  <div className="font-medium text-white">{w.fullName}</div>
+                                  <div className="text-xs text-[#86868B] flex items-center gap-1.5">
+                                    <span>{w.role}</span>
+                                    {isAssignedAssistant && (
+                                      <span className="text-[#0A84FF] font-medium">
+                                        · Assistant Manager
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                {isMultiStore && (
+                                  <td className="py-3.5 px-3 text-xs text-[#A1A1A6]">
+                                    {storeLabel}
+                                  </td>
+                                )}
+                                <td className="py-3.5 px-3">
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      onUpdateWorker(
-                                        w.id,
-                                        { status: isActive ? 'Suspended' : 'Active' },
-                                        storeId
-                                      )
+                                      setRevealedPins((prev) => ({
+                                        ...prev,
+                                        [w.id]: !prev[w.id],
+                                      }))
                                     }
+                                    className="inline-flex items-center gap-1.5 font-mono text-xs text-[#A1A1A6] hover:text-white"
+                                  >
+                                    <span className="tabular-nums">
+                                      {isRevealed ? w.pin : '••••'}
+                                    </span>
+                                    {isRevealed ? (
+                                      <EyeOff className="h-3.5 w-3.5 text-[#86868B]" />
+                                    ) : (
+                                      <Eye className="h-3.5 w-3.5 text-[#86868B]" />
+                                    )}
+                                  </button>
+                                </td>
+                                <td className="py-3.5 px-3">
+                                  <span
                                     className={`text-xs font-medium ${
-                                      isActive
-                                        ? 'text-[#FF453A] hover:text-[#FF6961]'
-                                        : 'text-[#30D158] hover:text-[#5DE37D]'
+                                      isActive ? 'text-[#30D158]' : 'text-[#FF453A]'
                                     }`}
                                   >
-                                    {isActive ? 'Suspend' : 'Activate'}
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })
-                      )}
-                    </tbody>
-                  </table>
+                                    {w.status}
+                                  </span>
+                                </td>
+                                <td className="py-3.5 px-6 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-4">
+                                    {!assistantManager && !isAssignedAssistant && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const slug = w.fullName
+                                            .trim()
+                                            .toLowerCase()
+                                            .replace(/\s+/g, '.');
+                                          onAssignAssistantManagers([
+                                            {
+                                              storeId,
+                                              branchId: w.branchId,
+                                              workerId: w.id,
+                                              fullName: w.fullName,
+                                              contact: `${slug}@store.com`,
+                                              pin: w.pin,
+                                            },
+                                          ]);
+                                        }}
+                                        className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
+                                      >
+                                        Make Assistant
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setResetPinWorker({ worker: w, storeId });
+                                        setNewWorkerPin('');
+                                        setResetPinError('');
+                                      }}
+                                      className="text-xs font-medium text-[#A1A1A6] hover:text-white"
+                                    >
+                                      Reset PIN
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onUpdateWorker(
+                                          w.id,
+                                          { status: isActive ? 'Suspended' : 'Active' },
+                                          storeId
+                                        )
+                                      }
+                                      className={`text-xs font-medium ${
+                                        isActive
+                                          ? 'text-[#FF453A] hover:text-[#FF6961]'
+                                          : 'text-[#30D158] hover:text-[#5DE37D]'
+                                      }`}
+                                    >
+                                      {isActive ? 'Suspend' : 'Activate'}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             </div>
@@ -2397,14 +2695,14 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
         {/* TAB 4: SALES HISTORY (Dynamically hides store filter/column when only 1 store exists) */}
         {activeTab === 'sales' && (
-          <section className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2">
+          <section className="space-y-4 sm:space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1.5 sm:gap-2">
               <div>
-                <h1 className="text-3xl font-display font-semibold tracking-[-0.025em] text-white">
+                <h1 className="text-2xl sm:text-3xl font-display font-semibold tracking-[-0.025em] text-white">
                   Sales History
                 </h1>
                 {isMultiStore && (
-                  <p className="text-xs text-[#86868B] mt-1">
+                  <p className="text-xs text-[#86868B] mt-0.5 sm:mt-1">
                     Comparing sales across {comparisonScopes.length} stores
                   </p>
                 )}
@@ -2418,18 +2716,18 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             </div>
 
             <div
-              className={`grid grid-cols-1 sm:grid-cols-2 ${
+              className={`grid grid-cols-2 ${
                 isMultiStore ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
-              } gap-3`}
+              } gap-2 sm:gap-3`}
             >
-              <div className="relative">
-                <Search className="h-4 w-4 text-[#86868B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <div className={`relative ${isMultiStore ? 'col-span-2 lg:col-span-1' : 'col-span-2 sm:col-span-1'}`}>
+                <Search className="h-4 w-4 text-[#86868B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={salesSearch}
                   onChange={(e) => setSalesSearch(e.target.value)}
                   placeholder="Receipt # or item..."
-                  className="w-full rounded-xl bg-[#141416] border border-white/[0.08] pl-10 pr-3 py-2 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                  className="w-full rounded-xl bg-[#141416] border border-white/[0.08] pl-9 pr-3 py-2 text-xs sm:text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                 />
               </div>
 
@@ -2438,7 +2736,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   aria-label="Filter by store"
                   value={salesScopeFilter}
                   onChange={(e) => setSalesScopeFilter(e.target.value)}
-                  className="rounded-xl bg-[#141416] border border-white/[0.08] px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                  className="rounded-xl bg-[#141416] border border-white/[0.08] px-3 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-[#0A84FF]"
                 >
                   <option value="all">All Stores ({comparisonScopes.length})</option>
                   {comparisonScopes.map((sc) => (
@@ -2453,9 +2751,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 aria-label="Filter by payment method"
                 value={salesPaymentFilter}
                 onChange={(e) => setSalesPaymentFilter(e.target.value)}
-                className="rounded-xl bg-[#141416] border border-white/[0.08] px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                className="rounded-xl bg-[#141416] border border-white/[0.08] px-3 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-[#0A84FF]"
               >
-                <option value="all">All Payment Methods</option>
+                <option value="all">All Payments</option>
                 {(['Cash', 'Mobile Money'] as PaymentMethod[]).map((pm) => (
                   <option key={pm} value={pm}>
                     {pm}
@@ -2467,7 +2765,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 aria-label="Filter by worker"
                 value={salesWorkerFilter}
                 onChange={(e) => setSalesWorkerFilter(e.target.value)}
-                className="rounded-xl bg-[#141416] border border-white/[0.08] px-3.5 py-2 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                className={`rounded-xl bg-[#141416] border border-white/[0.08] px-3 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-[#0A84FF] ${
+                  isMultiStore ? 'col-span-2 lg:col-span-1' : ''
+                }`}
               >
                 <option value="all">All Cashiers</option>
                 {uniqueWorkerNamesInSales.map((name) => (
@@ -2478,7 +2778,65 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               </select>
             </div>
 
-            <div className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
+            {/* Compact 2-Column Receipt Cards on Phones */}
+            <div className="md:hidden">
+              {filteredSales.length === 0 ? (
+                <div className="rounded-2xl border border-white/[0.08] bg-[#141416] py-10 px-4 text-center text-xs text-[#86868B]">
+                  No receipts match the selected filters
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2.5">
+                  {filteredSales.map(({ sale, storeLabel }) => {
+                    const totalQty = sale.items.reduce(
+                      (sum, i) => sum + i.quantity,
+                      0
+                    );
+                    return (
+                      <button
+                        key={sale.id}
+                        type="button"
+                        onClick={() => setSelectedReceipt(sale)}
+                        className="text-left rounded-xl border border-white/[0.08] bg-[#141416] p-3 hover:bg-[#1C1C1E] transition-colors flex flex-col justify-between gap-2"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-mono text-[11px] font-medium text-[#0A84FF] tabular-nums truncate">
+                            {sale.receiptNumber}
+                          </span>
+                          <span className="text-[10px] text-[#86868B] tabular-nums shrink-0">
+                            {formatTime(sale.createdAt)}
+                          </span>
+                        </div>
+
+                        <p className="font-mono text-sm font-semibold text-white tabular-nums truncate">
+                          {formatCurrency(sale.totalAmount, storeConfig.currency)}
+                        </p>
+
+                        <p className="text-[11px] text-[#A1A1A6] truncate">
+                          {totalQty} {totalQty === 1 ? 'item' : 'items'} ·{' '}
+                          {sale.items.map((i) => i.name).join(', ')}
+                        </p>
+
+                        <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-white/[0.06] text-[10px] text-[#86868B]">
+                          <span className="truncate">
+                            {sale.workerName}
+                            {isMultiStore ? ` · ${storeLabel}` : ''}
+                          </span>
+                          <span className="shrink-0 text-[#F5F5F7]">
+                            {sale.paymentMethod === 'Mobile Money' &&
+                            sale.mobileMoneyProvider
+                              ? sale.mobileMoneyProvider.replace(' Money', '')
+                              : sale.paymentMethod}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Desktop & Tablet Sales Table */}
+            <div className="hidden md:block rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -2613,8 +2971,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           aria-modal="true"
           aria-labelledby="add-product-title"
         >
-          <div className="w-full max-w-lg rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08]">
+          <div className="w-full max-w-lg max-h-[90dvh] flex flex-col rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
               <h2 id="add-product-title" className="text-base font-semibold text-white">
                 Add Product
               </h2>
@@ -2630,7 +2988,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleAddProductSubmit} className="p-6 space-y-4">
+            <form onSubmit={handleAddProductSubmit} className="p-5 sm:p-6 space-y-4 overflow-y-auto">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label
@@ -2666,7 +3024,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label
                     htmlFor="prod-cost"

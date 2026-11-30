@@ -111,7 +111,7 @@ export const PinModal: React.FC<PinModalProps> = ({
       aria-modal="true"
       aria-labelledby="pin-modal-title"
     >
-      <div className="w-full max-w-[340px] rounded-3xl bg-[#1C1C1E]/95 border border-white/[0.1] shadow-2xl overflow-hidden">
+      <div className="w-full max-w-[340px] max-h-[92dvh] overflow-y-auto rounded-3xl bg-[#1C1C1E]/95 border border-white/[0.1] shadow-2xl">
         <div className="flex items-start justify-between px-6 pt-6 pb-2">
           <div>
             <h2

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ManagerProfile, StoreWorkspace } from '../types/pos';
+import { BrandMark } from './BrandMark';
 
 export interface AssistantManagerAssignment {
   storeId: string; // 'NEW_STORE' for the store being created
@@ -252,8 +253,9 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     <div className="min-h-screen bg-black text-[#F5F5F7] flex flex-col">
       {/* Minimal Header */}
       <header className="border-b border-white/[0.08] bg-black/80 backdrop-blur-xl">
-        <div className="max-w-5xl mx-auto px-6 h-14 flex items-center justify-between gap-6">
-          <span className="text-sm font-display font-semibold tracking-tight text-white">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+          <span className="inline-flex items-center gap-2 text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap">
+            <BrandMark className="h-4 w-4 text-white shrink-0" />
             Point of Sale
           </span>
 
@@ -261,7 +263,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
             <button
               type="button"
               onClick={onCancelToDashboard}
-              className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap"
+              className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap py-2"
             >
               Back to Dashboard
             </button>
@@ -269,7 +271,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
             <button
               type="button"
               onClick={onGoToSignIn}
-              className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap"
+              className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap py-2"
             >
               Sign In
             </button>
@@ -278,9 +280,9 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       </header>
 
       {/* Main Registration Form */}
-      <main className="flex-1 flex items-center justify-center px-6 py-12">
+      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-8 sm:py-12">
         <div className="w-full max-w-2xl">
-          <div className="text-center mb-8">
+          <div className="text-center mb-6 sm:mb-8">
             <h1 className="text-3xl sm:text-4xl font-display font-semibold tracking-[-0.03em] text-white">
               {isAddingStoreByManager ? 'Register new store' : 'Register your store'}
             </h1>
@@ -293,7 +295,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
           <form
             onSubmit={handleSubmit}
-            className="rounded-3xl border border-white/[0.08] bg-[#141416] p-6 sm:p-8 space-y-6"
+            className="rounded-3xl border border-white/[0.08] bg-[#141416] p-5 sm:p-8 space-y-6"
           >
             {/* Manager Details */}
             <div className="space-y-4">

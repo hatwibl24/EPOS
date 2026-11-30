@@ -489,10 +489,10 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
     const branchForModal = auditedStore.branches[0];
 
     return (
-      <section className="space-y-8">
+      <section className="space-y-5 sm:space-y-8">
         {/* Audit Page Top Navigation */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="space-y-2">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
+          <div className="space-y-1.5 sm:space-y-2">
             <button
               type="button"
               onClick={() => setAuditStoreId(null)}
@@ -502,18 +502,18 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
               Back to M&amp;A
             </button>
             <div>
-              <h1 className="text-2xl sm:text-3xl font-display font-semibold tracking-[-0.025em] text-white">
+              <h1 className="text-xl sm:text-3xl font-display font-semibold tracking-[-0.025em] text-white">
                 {auditedStore.storeConfig.storeName} — Full Audit
               </h1>
-              <p className="text-xs text-[#86868B] mt-1">
+              <p className="text-[11px] sm:text-xs text-[#86868B] mt-1">
                 {auditedStore.storeConfig.location}{' '}
-                <span aria-hidden="true">·</span> Complete cash drawer,
-                receipts, staff accountability, and inventory audit
+                <span aria-hidden="true">·</span> Cash drawer,
+                receipts, staff accountability &amp; inventory audit
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 self-start lg:self-auto">
             {isMultiStore && (
               <select
                 aria-label="Switch store to audit"
@@ -556,21 +556,21 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
           </div>
         </div>
 
-        {/* Audit Status Banner + Key Audit Totals */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#86868B]">
+        {/* Audit Status Banner + Key Audit Totals — 2x2 side-by-side on mobile */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+          <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
                 Books Verification
               </span>
               {auditDetails.booksBalanced ? (
-                <CheckCircle2 className="h-4 w-4 text-[#30D158]" />
+                <CheckCircle2 className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#30D158] shrink-0" />
               ) : (
-                <AlertTriangle className="h-4 w-4 text-[#FF453A]" />
+                <AlertTriangle className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-[#FF453A] shrink-0" />
               )}
             </div>
             <p
-              className={`text-xl font-display font-semibold mt-2 ${
+              className={`text-base sm:text-xl font-display font-semibold mt-1.5 sm:mt-2 ${
                 auditDetails.booksBalanced
                   ? 'text-[#30D158]'
                   : 'text-[#FF453A]'
@@ -580,49 +580,49 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
                 ? 'Balanced'
                 : `${auditDetails.mismatchCount} Mismatch`}
             </p>
-            <p className="text-xs text-[#86868B] tabular-nums mt-1.5">
+            <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
               {auditDetails.periodSalesCount}{' '}
               {auditDetails.periodSalesCount === 1 ? 'receipt' : 'receipts'}{' '}
               checked
             </p>
           </div>
 
-          <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-            <span className="text-xs font-medium text-[#86868B]">
-              Cash Expected in Drawer
+          <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
+            <span className="text-[11px] sm:text-xs font-medium text-[#86868B] block truncate">
+              Cash in Drawer
             </span>
-            <p className="text-xl font-display font-semibold text-white tabular-nums mt-2">
+            <p className="text-base sm:text-xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
               {formatCurrency(auditDetails.cashSalesTotal, auditDetails.currency)}
             </p>
-            <p className="text-xs text-[#86868B] tabular-nums mt-1.5">
+            <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
               In: {formatCurrency(auditDetails.cashTenderedSum, auditDetails.currency)}{' '}
-              · Change:{' '}
+              · Chg:{' '}
               {formatCurrency(auditDetails.changeGivenSum, auditDetails.currency)}
             </p>
           </div>
 
-          <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-            <span className="text-xs font-medium text-[#86868B]">
-              Mobile Money Verified
+          <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
+            <span className="text-[11px] sm:text-xs font-medium text-[#86868B] block truncate">
+              Mobile Money
             </span>
-            <p className="text-xl font-display font-semibold text-white tabular-nums mt-2">
+            <p className="text-base sm:text-xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
               {formatCurrency(auditDetails.momoTotal, auditDetails.currency)}
             </p>
-            <p className="text-xs text-[#86868B] tabular-nums mt-1.5">
+            <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
               MTN {formatCurrency(auditDetails.mtnTotal, auditDetails.currency)}{' '}
               · Airtel{' '}
               {formatCurrency(auditDetails.airtelTotal, auditDetails.currency)}
             </p>
           </div>
 
-          <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-            <span className="text-xs font-medium text-[#86868B]">
-              Gross Profit ({auditPeriod === 'today' ? 'Today' : 'All Time'})
+          <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
+            <span className="text-[11px] sm:text-xs font-medium text-[#86868B] block truncate">
+              Gross Profit ({auditPeriod === 'today' ? 'Today' : 'All'})
             </span>
-            <p className="text-xl font-display font-semibold text-[#30D158] tabular-nums mt-2">
+            <p className="text-base sm:text-xl font-display font-semibold text-[#30D158] tabular-nums mt-1.5 sm:mt-2 truncate">
               {formatCurrency(auditDetails.grossProfit, auditDetails.currency)}
             </p>
-            <p className="text-xs text-[#86868B] tabular-nums mt-1.5">
+            <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
               Sales {formatCurrency(auditDetails.totalRevenue, auditDetails.currency)}{' '}
               · Cost{' '}
               {formatCurrency(auditDetails.totalCostOfGoods, auditDetails.currency)}
@@ -1013,14 +1013,14 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
   const singleStoreName = stores[0]?.storeConfig.storeName ?? 'your store';
 
   return (
-    <section className="space-y-7">
+    <section className="space-y-5 sm:space-y-7">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-4">
         <div>
-          <h1 className="text-3xl font-display font-semibold tracking-[-0.025em] text-white">
+          <h1 className="text-2xl sm:text-3xl font-display font-semibold tracking-[-0.025em] text-white">
             M&amp;A — Management &amp; Analysis
           </h1>
-          <p className="text-xs text-[#86868B] mt-1">
+          <p className="text-[11px] sm:text-xs text-[#86868B] mt-1">
             {isMultiStore
               ? `Performance analysis, books verification, and store audits across ${stores.length} stores`
               : `Performance analysis, books verification, and full store audit for ${singleStoreName}`}
@@ -1028,7 +1028,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         </div>
 
         {isMultiStore && summaryMetrics.topStore && (
-          <div className="text-xs text-[#86868B] tabular-nums">
+          <div className="text-[11px] sm:text-xs text-[#86868B] tabular-nums">
             Leading today:{' '}
             <span className="text-white font-medium">
               {summaryMetrics.topStore.storeName}
@@ -1044,28 +1044,28 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         )}
       </div>
 
-      {/* Summary KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-          <p className="text-xs font-medium text-[#86868B]">
-            {isMultiStore ? 'Combined Revenue Today' : "Today's Revenue"}
+      {/* Summary KPIs — 2x2 side-by-side on mobile, 4-col on PC */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+        <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
+            {isMultiStore ? 'Revenue Today' : "Today's Revenue"}
           </p>
-          <p className="text-2xl font-display font-semibold text-white tabular-nums mt-2">
+          <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
             {formatCurrency(summaryMetrics.todayRevenue, defaultCurrency)}
           </p>
-          <p className="text-xs text-[#86868B] tabular-nums mt-1.5">
+          <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
             {summaryMetrics.totalSalesCount}{' '}
             {summaryMetrics.totalSalesCount === 1 ? 'sale' : 'sales'}
-            {isMultiStore ? ` across ${stores.length} stores` : ' today'}
+            {isMultiStore ? ` · ${stores.length} stores` : ' today'}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-          <p className="text-xs font-medium text-[#86868B]">
+        <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
             Cash &amp; Books Audit
           </p>
           <p
-            className={`text-2xl font-display font-semibold tabular-nums mt-2 ${
+            className={`text-base sm:text-2xl font-display font-semibold tabular-nums mt-1.5 sm:mt-2 ${
               summaryMetrics.mismatchCount === 0
                 ? 'text-[#30D158]'
                 : 'text-[#FF453A]'
@@ -1075,33 +1075,33 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
               ? 'Balanced'
               : `${summaryMetrics.mismatchCount} Issues`}
           </p>
-          <p className="text-xs text-[#86868B] tabular-nums mt-1.5">
-            Cash drawer today:{' '}
+          <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
+            Cash:{' '}
             {formatCurrency(summaryMetrics.cashToday, defaultCurrency)}
           </p>
         </div>
 
-        <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-          <p className="text-xs font-medium text-[#86868B]">
-            Est. Gross Profit (All-Time)
+        <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
+            Est. Gross Profit
           </p>
-          <p className="text-2xl font-display font-semibold text-[#30D158] tabular-nums mt-2">
+          <p className="text-base sm:text-2xl font-display font-semibold text-[#30D158] tabular-nums mt-1.5 sm:mt-2 truncate">
             {formatCurrency(summaryMetrics.estimatedProfit, defaultCurrency)}
           </p>
-          <p className="text-xs text-[#86868B] tabular-nums mt-1.5">
-            {summaryMetrics.marginPct}% average gross margin
+          <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
+            {summaryMetrics.marginPct}% avg margin
           </p>
         </div>
 
-        <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5">
-          <p className="text-xs font-medium text-[#86868B]">
-            Retail Inventory Value
+        <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
+          <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
+            Inventory Value
           </p>
-          <p className="text-2xl font-display font-semibold text-white tabular-nums mt-2">
+          <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
             {formatCurrency(summaryMetrics.stockValueRetail, defaultCurrency)}
           </p>
           <p
-            className={`text-xs tabular-nums mt-1.5 ${
+            className={`text-[10px] sm:text-xs tabular-nums mt-1 sm:mt-1.5 truncate ${
               summaryMetrics.lowStockCount > 0
                 ? 'text-[#FF9F0A]'
                 : 'text-[#30D158]'
@@ -1114,20 +1114,86 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
 
       {/* Compact Store Performance & Audits Card */}
       <section className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
-        <div className="px-5 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2">
+        <div className="px-4 sm:px-5 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-display font-semibold text-white">
               {isMultiStore ? 'Store Performance & Audits' : 'Store Audit'}
             </h2>
             <p className="text-[11px] text-[#86868B]">
               {isMultiStore
-                ? 'Click Audit on any store to inspect cash, receipts, staff, and inventory'
-                : `Open full audit for ${singleStoreName} to check cash columns, receipts, staff, and inventory`}
+                ? 'Tap Audit on any store to inspect cash, receipts, staff & stock'
+                : `Open full audit for ${singleStoreName} to check cash columns & stock`}
             </p>
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Mobile Compact Side-by-Side Store Audit Cards */}
+        <div
+          className={`md:hidden grid ${
+            isMultiStore ? 'grid-cols-2' : 'grid-cols-1'
+          } gap-2.5 p-3`}
+        >
+          {storeRows.map((row) => (
+            <div
+              key={row.storeId}
+              className="rounded-xl border border-white/[0.08] bg-black/30 p-3 flex flex-col justify-between gap-2.5"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-white truncate">
+                  {row.storeName}
+                </p>
+                <p className="text-[10px] text-[#86868B] truncate">
+                  {row.location}
+                </p>
+              </div>
+
+              <div>
+                <p className="font-mono text-sm font-semibold text-white tabular-nums truncate">
+                  {formatCurrency(row.todayRevenue, row.currency)}
+                </p>
+                <p className="text-[10px] text-[#86868B] tabular-nums">
+                  {row.todaySalesCount}{' '}
+                  {row.todaySalesCount === 1 ? 'sale' : 'sales'} today
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-white/[0.06] text-[10px]">
+                <div className="min-w-0">
+                  <span className="text-[#86868B] block">Profit</span>
+                  <span className="font-mono text-[#30D158] tabular-nums truncate block">
+                    {formatCurrency(row.estimatedProfit, row.currency)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#86868B] block">Books</span>
+                  <span
+                    className={`font-medium ${
+                      row.booksBalanced ? 'text-[#30D158]' : 'text-[#FF453A]'
+                    }`}
+                  >
+                    {row.booksBalanced ? 'Balanced' : 'Check'}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAuditPeriod('today');
+                  setAuditPaymentFilter('all');
+                  setAuditStoreId(row.storeId);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0A84FF] px-3 py-2 text-xs font-semibold text-white hover:bg-[#0077ED] transition-colors"
+              >
+                <ClipboardCheck className="h-3.5 w-3.5" />
+                Audit
+              </button>
+            </div>
+          ))}
+        </div>
+
+        {/* Desktop & Tablet Store Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-white/[0.06] text-[11px] font-medium text-[#86868B]">
@@ -1217,70 +1283,70 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         </div>
       </section>
 
-      {/* Payment Mix, Category Breakdown & Staff Sales Contribution */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <section className="rounded-2xl border border-white/[0.08] bg-[#141416] p-6 space-y-4">
+      {/* Payment Mix, Category Breakdown & Staff Sales Contribution — compact side-by-side on mobile */}
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-6">
+        <section className="col-span-2 lg:col-span-1 rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-6 space-y-2.5 sm:space-y-4">
           <div>
-            <h2 className="text-sm font-display font-semibold text-white">
+            <h2 className="text-xs sm:text-sm font-display font-semibold text-white">
               Payment Channels Today
             </h2>
-            <p className="text-xs text-[#86868B] mt-0.5">
+            <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
               {isMultiStore
                 ? 'Cash vs mobile money across all stores'
                 : `Cash vs mobile money at ${singleStoreName}`}
             </p>
           </div>
-          <div className="space-y-3 pt-1">
-            <div className="rounded-xl border border-white/[0.06] bg-black/40 px-4 py-3 flex items-center justify-between">
-              <span className="text-xs text-[#86868B]">Cash</span>
-              <span className="font-mono text-sm font-semibold text-white tabular-nums">
+          <div className="grid grid-cols-3 lg:grid-cols-1 gap-2 sm:gap-3 pt-0.5">
+            <div className="rounded-xl border border-white/[0.06] bg-black/40 p-2.5 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-0.5">
+              <span className="text-[10px] sm:text-xs text-[#86868B]">Cash</span>
+              <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums truncate">
                 {formatCurrency(paymentBreakdown.cash, defaultCurrency)}
               </span>
             </div>
-            <div className="rounded-xl border border-white/[0.06] bg-black/40 px-4 py-3 flex items-center justify-between">
-              <span className="text-xs text-[#86868B]">MTN MoMo</span>
-              <span className="font-mono text-sm font-semibold text-white tabular-nums">
+            <div className="rounded-xl border border-white/[0.06] bg-black/40 p-2.5 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-0.5">
+              <span className="text-[10px] sm:text-xs text-[#86868B]">MTN MoMo</span>
+              <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums truncate">
                 {formatCurrency(paymentBreakdown.mtn, defaultCurrency)}
               </span>
             </div>
-            <div className="rounded-xl border border-white/[0.06] bg-black/40 px-4 py-3 flex items-center justify-between">
-              <span className="text-xs text-[#86868B]">Airtel Money</span>
-              <span className="font-mono text-sm font-semibold text-white tabular-nums">
+            <div className="rounded-xl border border-white/[0.06] bg-black/40 p-2.5 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-0.5">
+              <span className="text-[10px] sm:text-xs text-[#86868B]">Airtel</span>
+              <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums truncate">
                 {formatCurrency(paymentBreakdown.airtel, defaultCurrency)}
               </span>
             </div>
           </div>
         </section>
 
-        <section className="rounded-2xl border border-white/[0.08] bg-[#141416] p-6 space-y-4">
+        <section className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-6 space-y-2.5 sm:space-y-4">
           <div>
-            <h2 className="text-sm font-display font-semibold text-white">
-              {isMultiStore ? 'Top Categories (All Stores)' : 'Top Categories'}
+            <h2 className="text-xs sm:text-sm font-display font-semibold text-white truncate">
+              {isMultiStore ? 'Top Categories' : 'Top Categories'}
             </h2>
-            <p className="text-xs text-[#86868B] mt-0.5">
-              Revenue contribution by category
+            <p className="text-[10px] sm:text-xs text-[#86868B] mt-0.5 truncate">
+              Revenue by category
             </p>
           </div>
           {categoryBreakdown.length === 0 ? (
-            <p className="text-xs text-[#86868B] py-4">
-              No sales recorded yet to analyze categories.
+            <p className="text-[11px] sm:text-xs text-[#86868B] py-3">
+              No sales yet.
             </p>
           ) : (
             <div className="divide-y divide-white/[0.06]">
               {categoryBreakdown.map((cat) => (
                 <div
                   key={cat.category}
-                  className="py-2.5 flex items-center justify-between text-xs"
+                  className="py-2 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs"
                 >
-                  <div>
-                    <span className="font-medium text-white">
+                  <div className="min-w-0">
+                    <span className="font-medium text-white truncate block">
                       {cat.category}
                     </span>
-                    <span className="text-[#86868B] ml-2 tabular-nums">
+                    <span className="text-[10px] sm:text-[11px] text-[#86868B] tabular-nums">
                       {cat.units} units
                     </span>
                   </div>
-                  <span className="font-mono font-medium text-white tabular-nums">
+                  <span className="font-mono font-medium text-white tabular-nums shrink-0">
                     {formatCurrency(cat.revenue, defaultCurrency)}
                   </span>
                 </div>
@@ -1289,33 +1355,33 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
           )}
         </section>
 
-        <section className="rounded-2xl border border-white/[0.08] bg-[#141416] p-6 space-y-4">
+        <section className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-6 space-y-2.5 sm:space-y-4">
           <div>
-            <h2 className="text-sm font-display font-semibold text-white">
-              Staff Performance Today
+            <h2 className="text-xs sm:text-sm font-display font-semibold text-white truncate">
+              Staff Performance
             </h2>
-            <p className="text-xs text-[#86868B] mt-0.5">
+            <p className="text-[10px] sm:text-xs text-[#86868B] mt-0.5 truncate">
               {isMultiStore
-                ? 'Top cashiers across all stores'
-                : `Sales brought in by staff at ${singleStoreName}`}
+                ? 'Top cashiers today'
+                : `Today at ${singleStoreName}`}
             </p>
           </div>
           {staffPerformanceToday.length === 0 ? (
-            <p className="text-xs text-[#86868B] py-4">
-              No staff sales recorded today yet.
+            <p className="text-[11px] sm:text-xs text-[#86868B] py-3">
+              No staff sales today.
             </p>
           ) : (
             <div className="divide-y divide-white/[0.06]">
               {staffPerformanceToday.slice(0, 6).map((sp) => (
                 <div
                   key={sp.key}
-                  className="py-2.5 flex items-center justify-between text-xs gap-3"
+                  className="py-2 flex items-center justify-between text-[11px] sm:text-xs gap-1.5"
                 >
                   <div className="min-w-0">
                     <span className="font-medium text-white block truncate">
                       {sp.name}
                     </span>
-                    <span className="text-[#86868B] tabular-nums">
+                    <span className="text-[10px] sm:text-[11px] text-[#86868B] tabular-nums truncate block">
                       {sp.sales} {sp.sales === 1 ? 'sale' : 'sales'}
                       {isMultiStore ? ` · ${sp.storeName}` : ''}
                     </span>
