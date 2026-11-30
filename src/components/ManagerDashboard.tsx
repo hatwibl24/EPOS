@@ -2564,7 +2564,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           <ManagementAnalysisTab
             stores={managerOwnedStores}
             defaultCurrency={storeConfig.currency}
-            onUpdateStoreTarget={onUpdateStoreTarget}
           />
         )}
 
