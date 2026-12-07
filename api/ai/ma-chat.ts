@@ -430,6 +430,34 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     ];
   }
 
+  const stripSensitiveFields = (value: unknown): unknown => {
+    if (Array.isArray(value)) {
+      return value.map((item) => stripSensitiveFields(item));
+    }
+    if (value && typeof value === 'object') {
+      const cleaned: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        const lower = k.toLowerCase();
+        if (
+          lower === 'pin' ||
+          lower === 'pinhash' ||
+          lower === 'pin_hash' ||
+          lower === 'password' ||
+          lower === 'passwordhash' ||
+          lower === 'secret' ||
+          lower === 'token'
+        ) {
+          continue;
+        }
+        cleaned[k] = stripSensitiveFields(v);
+      }
+      return cleaned;
+    }
+    return value;
+  };
+
+  const sanitizedStoreContext = stripSensitiveFields(body.storeContext ?? {});
+
   const systemInstruction = [
     `You are a friendly, smart shop assistant helping ${
       body.managerName || 'the manager'
@@ -455,7 +483,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     '- After calling a tool, confirm clearly in 1-2 simple sentences what you did with the exact details.',
     '',
     'LIVE BUSINESS DATA (JSON):',
-    JSON.stringify(body.storeContext ?? {}),
+    JSON.stringify(sanitizedStoreContext),
   ].join('\n');
 
   try {

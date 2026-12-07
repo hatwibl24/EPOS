@@ -868,7 +868,6 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     if (!candidate) return;
 
     const customContact = (assistantContactByStep[target.key] ?? '').trim();
-    const slug = candidate.fullName.toLowerCase().replace(/\s+/g, '.');
 
     const newAssignment: AssistantManagerAssignment = {
       storeId: target.storeId,
@@ -879,7 +878,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       mode: 'existing_worker',
       ...(target.storeId !== 'NEW_STORE' ? { workerId: candidate.id } : {}),
       fullName: candidate.fullName,
-      contact: customContact || `${slug}@store.com`,
+      contact: customContact,
       pin: candidate.pin,
     };
 
@@ -1241,7 +1240,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                     value={managerPhone}
                     disabled={isAddingStoreByManager}
                     onChange={(e) => setManagerPhone(e.target.value)}
-                    placeholder="+256 700 412 800"
+                    placeholder="Phone number"
                     className={inputClass}
                   />
                 </div>
@@ -1912,8 +1911,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                         {candidate.fullName}
                       </p>
                       <p className="text-[11px] text-[#9CA3AF]">
-                        {candidate.role} · PIN{' '}
-                        <span className="font-mono text-white">{candidate.pin}</span>
+                        {candidate.role}
                       </p>
                     </div>
 

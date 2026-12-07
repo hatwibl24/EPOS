@@ -1,9 +1,30 @@
 export function formatCurrency(amount: number, currency: string = 'UGX'): string {
-  return `${currency} ${Math.round(amount).toLocaleString('en-US')}`;
+  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  return `${currency} ${safe.toLocaleString('en-US')}`;
+}
+
+export function sanitizeCurrencyDigits(raw: string): string {
+  return raw.replace(/\D/g, '').replace(/^0+(?=\d)/, '');
+}
+
+export function formatCurrencyDigits(digits: string): string {
+  const cleaned = sanitizeCurrencyDigits(digits);
+  if (!cleaned) return '';
+  const num = Number.parseInt(cleaned, 10);
+  if (!Number.isFinite(num)) return '';
+  return num.toLocaleString('en-US');
+}
+
+export function parseCurrencyInput(raw: string): number {
+  const cleaned = raw.replace(/[^\d]/g, '');
+  if (!cleaned) return 0;
+  const parsed = Number.parseInt(cleaned, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
 }
 
 export function formatTime(isoString: string): string {
   const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '—';
   return date.toLocaleTimeString('en-US', {
     hour: '2-digit',
     minute: '2-digit',
@@ -13,6 +34,7 @@ export function formatTime(isoString: string): string {
 
 export function formatDateTime(isoString: string): string {
   const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '—';
   return date.toLocaleString('en-US', {
     month: 'short',
     day: 'numeric',
@@ -29,6 +51,7 @@ export function calculateMarginPercent(costPrice: number, sellingPrice: number):
 
 export function isSameDay(isoA: string, dateB: Date = new Date()): boolean {
   const d = new Date(isoA);
+  if (Number.isNaN(d.getTime())) return false;
   return (
     d.getFullYear() === dateB.getFullYear() &&
     d.getMonth() === dateB.getMonth() &&

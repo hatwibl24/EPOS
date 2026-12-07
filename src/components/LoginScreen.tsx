@@ -9,7 +9,6 @@ type LoginRoleTab = 'worker' | 'manager';
 interface LoginScreenProps {
   stores: StoreWorkspace[];
   initialTab?: LoginRoleTab;
-  hintStoreId?: string | null;
   onUnlockWorker: (storeId: string, worker: Worker, branchId: string) => void;
   onUnlockManager: (
     storeId: string,
@@ -33,13 +32,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [mgrShopName, setMgrShopName] = useState('');
   const [mgrError, setMgrError] = useState('');
   const [pendingManagerMatch, setPendingManagerMatch] = useState<{
-    store: StoreWorkspace;
+    storeId: string;
     branch: Branch;
     fullName: string;
     roleLabel: string;
-    pin: string;
-    assistantManager: AssistantManager | null;
-    hidePinHint?: boolean;
+    assistantManagerId: string | null;
   } | null>(null);
 
   // Worker login inputs (Shop Name + Location -> Worker PIN lookup)
@@ -57,12 +54,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [googleError, setGoogleError] = useState('');
   const [googleStoreChoices, setGoogleStoreChoices] = useState<
     {
-      store: StoreWorkspace;
+      storeId: string;
+      storeName: string;
       branch: Branch;
       fullName: string;
       roleLabel: string;
-      pin: string;
-      assistantManager: AssistantManager | null;
+      assistantManagerId: string | null;
     }[]
   >([]);
 
@@ -107,12 +104,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
 
     const matches: {
-      store: StoreWorkspace;
+      storeId: string;
+      storeName: string;
       branch: Branch;
       fullName: string;
       roleLabel: string;
-      pin: string;
-      assistantManager: AssistantManager | null;
+      assistantManagerId: string | null;
     }[] = [];
 
     for (const store of stores) {
@@ -120,12 +117,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         const defaultBranch = store.branches[0];
         if (defaultBranch) {
           matches.push({
-            store,
+            storeId: store.id,
+            storeName: store.storeConfig.storeName,
             branch: defaultBranch,
             fullName: store.manager.fullName,
             roleLabel: 'Manager',
-            pin: store.manager.pin,
-            assistantManager: null,
+            assistantManagerId: null,
           });
         }
       }
@@ -137,12 +134,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             store.branches[0];
           if (assignedBranch) {
             matches.push({
-              store,
+              storeId: store.id,
+              storeName: store.storeConfig.storeName,
               branch: assignedBranch,
               fullName: assistant.fullName,
               roleLabel: 'Assistant Manager',
-              pin: assistant.pin,
-              assistantManager: assistant,
+              assistantManagerId: assistant.id,
             });
           }
         }
@@ -157,10 +154,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     setGoogleError('');
     if (matches.length === 1) {
+      const m = matches[0];
       setShowGoogleModal(false);
       setPendingManagerMatch({
-        ...matches[0],
-        hidePinHint: true,
+        storeId: m.storeId,
+        branch: m.branch,
+        fullName: m.fullName,
+        roleLabel: m.roleLabel,
+        assistantManagerId: m.assistantManagerId,
       });
       return;
     }
@@ -193,12 +194,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         if (matchedBranch) {
           setMgrError('');
           setPendingManagerMatch({
-            store,
+            storeId: store.id,
             branch: matchedBranch,
             fullName: store.manager.fullName,
             roleLabel: 'Manager',
-            pin: store.manager.pin,
-            assistantManager: null,
+            assistantManagerId: null,
           });
           return;
         }
@@ -218,12 +218,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         ) {
           setMgrError('');
           setPendingManagerMatch({
-            store,
+            storeId: store.id,
             branch: assignedBranch,
             fullName: assistant.fullName,
             roleLabel: 'Assistant Manager',
-            pin: assistant.pin,
-            assistantManager: assistant,
+            assistantManagerId: assistant.id,
           });
           return;
         }
@@ -518,20 +517,23 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <div className="space-y-2 max-h-56 overflow-y-auto">
                   {googleStoreChoices.map((choice) => (
                     <button
-                      key={`${choice.store.id}-${choice.branch.id}`}
+                      key={`${choice.storeId}-${choice.branch.id}`}
                       type="button"
                       onClick={() => {
                         setShowGoogleModal(false);
                         setPendingManagerMatch({
-                          ...choice,
-                          hidePinHint: true,
+                          storeId: choice.storeId,
+                          branch: choice.branch,
+                          fullName: choice.fullName,
+                          roleLabel: choice.roleLabel,
+                          assistantManagerId: choice.assistantManagerId,
                         });
                       }}
                       className="w-full text-left rounded-xl bg-[#1E1E1E] hover:bg-[#252528] border border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors"
                     >
                       <div className="min-w-0">
                         <p className="text-sm font-semibold text-white truncate">
-                          {choice.store.storeConfig.storeName}
+                          {choice.storeName}
                         </p>
                         <p className="text-[11px] text-[#9CA3AF] truncate">
                           {choice.roleLabel} · {choice.branch.address}
@@ -635,18 +637,31 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             ? `${pendingManagerMatch.roleLabel} · ${pendingManagerMatch.branch.name}`
             : ''
         }
-        expectedPin={pendingManagerMatch?.pin ?? ''}
-        demoPinHint={
-          pendingManagerMatch && !pendingManagerMatch.hidePinHint
-            ? pendingManagerMatch.pin
-            : undefined
-        }
-        onSuccess={() => {
-          if (pendingManagerMatch) {
-            const { store, branch, assistantManager } = pendingManagerMatch;
+        onValidatePin={(enteredPin) => {
+          if (!pendingManagerMatch) return { ok: false, error: 'Account not selected.' };
+          const targetStore = stores.find((s) => s.id === pendingManagerMatch.storeId);
+          if (!targetStore) return { ok: false, error: 'Store not found.' };
+
+          if (pendingManagerMatch.assistantManagerId) {
+            const matchedAsst = (targetStore.assistantManagers ?? []).find(
+              (am) => am.id === pendingManagerMatch.assistantManagerId
+            );
+            if (!matchedAsst || matchedAsst.pin !== enteredPin) {
+              return { ok: false, error: 'Incorrect PIN' };
+            }
+            const branchId = pendingManagerMatch.branch.id;
             setPendingManagerMatch(null);
-            onUnlockManager(store.id, branch.id, assistantManager);
+            onUnlockManager(targetStore.id, branchId, matchedAsst);
+            return { ok: true };
           }
+
+          if (targetStore.manager.pin !== enteredPin) {
+            return { ok: false, error: 'Incorrect PIN' };
+          }
+          const branchId = pendingManagerMatch.branch.id;
+          setPendingManagerMatch(null);
+          onUnlockManager(targetStore.id, branchId, null);
+          return { ok: true };
         }}
         onClose={() => setPendingManagerMatch(null)}
       />

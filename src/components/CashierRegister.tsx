@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AssistantManager,
   Branch,
   CartItem,
   HeldCart,
@@ -19,13 +20,27 @@ import {
   SaleRecord,
   Worker,
 } from '../types/pos';
-import { formatCurrency, formatTime, isSameDay } from '../utils/format';
+import {
+  formatCurrency,
+  formatCurrencyDigits,
+  formatTime,
+  isSameDay,
+  parseCurrencyInput,
+  sanitizeCurrencyDigits,
+} from '../utils/format';
+import {
+  createUniqueId,
+  isSaleAttributedToWorker,
+  sortSalesNewestFirst,
+  validateCartStockForBranch,
+} from '../utils/posStoreHelpers';
 import { ReceiptModal } from './ReceiptModal';
 import { BrandMark } from './BrandMark';
 
 interface CashierRegisterProps {
   branch: Branch;
   worker: Worker;
+  assistantManagers?: AssistantManager[];
   products: Product[];
   heldCarts: HeldCart[];
   sales: SaleRecord[];
@@ -97,6 +112,7 @@ const AirtelLogo: React.FC = () => (
 export const CashierRegister: React.FC<CashierRegisterProps> = ({
   branch,
   worker,
+  assistantManagers = [],
   products,
   heldCarts,
   sales,
@@ -244,13 +260,20 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
 
   const shiftSales = useMemo(
     () =>
-      sales.filter(
-        (s) =>
-          s.branchId === branch.id &&
-          s.workerId === worker.id &&
-          isSameDay(s.createdAt)
+      sortSalesNewestFirst(
+        sales.filter(
+          (s) =>
+            s.branchId === branch.id &&
+            isSaleAttributedToWorker(s, worker, assistantManagers) &&
+            isSameDay(s.createdAt)
+        )
       ),
-    [sales, branch.id, worker.id]
+    [sales, branch.id, worker, assistantManagers]
+  );
+
+  const quickPickProducts = useMemo(
+    () => products.filter((p) => p.isQuickPick),
+    [products]
   );
 
   const shiftStats = useMemo(() => {
@@ -297,15 +320,15 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
       ? cardAmountStr
       : creditAmountStr;
 
-  const parsedAmountPaid = useMemo(() => {
-    const num = Number(activeAmountStr);
-    return Number.isFinite(num) && num >= 0 ? num : 0;
-  }, [activeAmountStr]);
+  const parsedAmountPaid = useMemo(
+    () => parseCurrencyInput(activeAmountStr),
+    [activeAmountStr]
+  );
 
   const balanceDelta = parsedAmountPaid - grandTotal;
   const isAmountShort = cart.length > 0 && parsedAmountPaid < grandTotal;
 
-  const canCompleteSale = cart.length > 0 && parsedAmountPaid >= grandTotal;
+  const canCompleteSale = cart.length > 0 && grandTotal > 0 && parsedAmountPaid >= grandTotal;
 
   const getAvailableStock = (productId: string | null): number | null => {
     if (!productId) return null;
@@ -343,7 +366,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
       return [
         ...prev,
         {
-          id: `cart-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          id: createUniqueId('cart'),
           productId: product.id,
           name: product.name,
           unitPrice: product.sellingPrice,
@@ -444,14 +467,25 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   };
 
   const handleDirectQtyBlur = (item: CartItem) => {
+    const draft = qtyDrafts[item.id];
     setQtyDrafts((prev) => {
       const next = { ...prev };
       delete next[item.id];
       return next;
     });
-    if (item.quantity < 1) {
+    const availableStock = getAvailableStock(item.productId);
+    if (availableStock !== null && availableStock <= 0) {
+      setStockNotice(`${item.name} is out of stock.`);
+      setCart((prev) => prev.filter((c) => c.id !== item.id));
+      return;
+    }
+    if (draft === '0' || item.quantity < 1) {
       setCart((prev) =>
         prev.map((c) => (c.id === item.id ? { ...c, quantity: 1 } : c))
+      );
+    } else if (availableStock !== null && item.quantity > availableStock) {
+      setCart((prev) =>
+        prev.map((c) => (c.id === item.id ? { ...c, quantity: availableStock } : c))
       );
     }
   };
@@ -537,6 +571,8 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
     setQtyDrafts({});
     setCashTenderedStr('');
     setMomoAmountSentStr('');
+    setCardAmountStr('');
+    setCreditAmountStr('');
     setHoldNote('');
     setShowHoldModal(false);
     searchInputRef.current?.focus();
@@ -580,27 +616,39 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
 
   const handleCompleteSaleClick = () => {
     if (!canCompleteSale) return;
+    const stockCheck = validateCartStockForBranch(cart, products, branch.id);
+    if (!stockCheck.ok) {
+      setStockNotice(stockCheck.error);
+      return;
+    }
+
     const tendered = parsedAmountPaid;
     const change = Math.max(0, tendered - grandTotal);
 
-    const sale = onCompleteSale({
-      items: cart,
-      paymentMethod,
-      mobileMoneyProvider:
-        paymentMethod === 'Mobile Money' ? momoProviderPreset : undefined,
-      amountTendered: tendered,
-      changeDue: change,
-    });
+    try {
+      const sale = onCompleteSale({
+        items: cart,
+        paymentMethod,
+        mobileMoneyProvider:
+          paymentMethod === 'Mobile Money' ? momoProviderPreset : undefined,
+        amountTendered: tendered,
+        changeDue: change,
+      });
 
-    setCart([]);
-    setQtyDrafts({});
-    setCashTenderedStr('');
-    setMomoAmountSentStr('');
-    setCardAmountStr('');
-    setCreditAmountStr('');
-    setPaymentMethod(availablePaymentMethods[0] ?? 'Cash');
-    setShowMobileCheckoutSheet(false);
-    setCompletedReceipt(sale);
+      setCart([]);
+      setQtyDrafts({});
+      setCashTenderedStr('');
+      setMomoAmountSentStr('');
+      setCardAmountStr('');
+      setCreditAmountStr('');
+      setPaymentMethod(availablePaymentMethods[0] ?? 'Cash');
+      setShowMobileCheckoutSheet(false);
+      setCompletedReceipt(sale);
+    } catch (err) {
+      setStockNotice(
+        err instanceof Error ? err.message : 'Could not complete sale.'
+      );
+    }
   };
 
   return (
@@ -802,6 +850,59 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                 </div>
               )}
 
+              {/* Quick Picks Strip (Synced live with branch stock) */}
+              {quickPickProducts.length > 0 && (
+                <section
+                  aria-label="Quick picks"
+                  className="px-4 sm:px-6 pb-3"
+                >
+                  <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                    <span className="text-[11px] font-medium text-[#86868B] whitespace-nowrap shrink-0">
+                      Quick Picks:
+                    </span>
+                    {quickPickProducts.map((product) => {
+                      const branchStock = product.stockByBranch[branch.id] ?? 0;
+                      const inCartQty =
+                        cart.find((item) => item.productId === product.id)?.quantity ?? 0;
+                      const remaining = Math.max(0, branchStock - inCartQty);
+                      const disabled = remaining <= 0;
+
+                      return (
+                        <button
+                          key={product.id}
+                          type="button"
+                          disabled={disabled}
+                          onClick={() => addProductToCart(product)}
+                          className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors whitespace-nowrap shrink-0 ${
+                            disabled
+                              ? 'border-white/[0.04] bg-[#0C0C0E] text-[#6E6E73] cursor-not-allowed'
+                              : 'border-white/[0.08] bg-[#111113] text-[#F5F5F7] hover:bg-[#1C1C1E] hover:border-white/[0.18] active:scale-[0.98]'
+                          }`}
+                        >
+                          <span className="font-medium truncate max-w-[140px]">
+                            {product.name}
+                          </span>
+                          <span className="font-mono text-[#A1A1A6] tabular-nums">
+                            {formatCurrency(product.sellingPrice, currency)}
+                          </span>
+                          <span
+                            className={`text-[10px] font-mono tabular-nums ${
+                              remaining <= 0
+                                ? 'text-[#FF453A]'
+                                : remaining <= product.lowStockThreshold
+                                ? 'text-[#FF9F0A]'
+                                : 'text-[#30D158]'
+                            }`}
+                          >
+                            {remaining <= 0 ? '0 left' : `${remaining}`}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
               {/* Held Carts Strip */}
               {branchHeldCarts.length > 0 && (
                 <section
@@ -891,6 +992,8 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                           setQtyDrafts({});
                           setCashTenderedStr('');
                           setMomoAmountSentStr('');
+                          setCardAmountStr('');
+                          setCreditAmountStr('');
                           if (typeof window !== 'undefined' && window.innerWidth >= 1024) {
                             searchInputRef.current?.focus();
                           }
@@ -1180,25 +1283,38 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                       htmlFor="cash-tendered-input"
                       className="text-xs font-medium text-[#86868B]"
                     >
-                      Amount Given
+                      Amount Given ({currency})
                     </label>
-                    {cashTenderedStr && (
-                      <button
-                        type="button"
-                        onClick={() => setCashTenderedStr('')}
-                        className="text-xs text-[#86868B] hover:text-white transition-colors"
-                      >
-                        Clear
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2.5">
+                      {grandTotal > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setCashTenderedStr(String(grandTotal))}
+                          className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors"
+                        >
+                          Exact
+                        </button>
+                      )}
+                      {cashTenderedStr && (
+                        <button
+                          type="button"
+                          onClick={() => setCashTenderedStr('')}
+                          className="text-xs text-[#86868B] hover:text-white transition-colors"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
                   </div>
 
                   <input
                     id="cash-tendered-input"
-                    type="number"
-                    min={0}
-                    value={cashTenderedStr}
-                    onChange={(e) => setCashTenderedStr(e.target.value)}
+                    type="text"
+                    inputMode="numeric"
+                    value={formatCurrencyDigits(cashTenderedStr)}
+                    onChange={(e) =>
+                      setCashTenderedStr(sanitizeCurrencyDigits(e.target.value))
+                    }
                     placeholder="0"
                     className="w-full rounded-xl bg-black border border-white/[0.1] px-3.5 py-2 text-lg font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF] transition-colors"
                   />
@@ -1249,22 +1365,35 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                       >
                         Money Sent ({currency})
                       </label>
-                      {momoAmountSentStr && (
-                        <button
-                          type="button"
-                          onClick={() => setMomoAmountSentStr('')}
-                          className="text-xs text-[#86868B] hover:text-white transition-colors"
-                        >
-                          Clear
-                        </button>
-                      )}
+                      <div className="flex items-center gap-2.5">
+                        {grandTotal > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setMomoAmountSentStr(String(grandTotal))}
+                            className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors"
+                          >
+                            Exact
+                          </button>
+                        )}
+                        {momoAmountSentStr && (
+                          <button
+                            type="button"
+                            onClick={() => setMomoAmountSentStr('')}
+                            className="text-xs text-[#86868B] hover:text-white transition-colors"
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <input
                       id="momo-amount-input"
-                      type="number"
-                      min={0}
-                      value={momoAmountSentStr}
-                      onChange={(e) => setMomoAmountSentStr(e.target.value)}
+                      type="text"
+                      inputMode="numeric"
+                      value={formatCurrencyDigits(momoAmountSentStr)}
+                      onChange={(e) =>
+                        setMomoAmountSentStr(sanitizeCurrencyDigits(e.target.value))
+                      }
                       placeholder="0"
                       className="w-full rounded-xl bg-black border border-white/[0.1] px-3.5 py-2 text-lg font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF] transition-colors"
                     />
@@ -1302,10 +1431,12 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                   </div>
                   <input
                     id="card-amount-input"
-                    type="number"
-                    min={0}
-                    value={cardAmountStr}
-                    onChange={(e) => setCardAmountStr(e.target.value)}
+                    type="text"
+                    inputMode="numeric"
+                    value={formatCurrencyDigits(cardAmountStr)}
+                    onChange={(e) =>
+                      setCardAmountStr(sanitizeCurrencyDigits(e.target.value))
+                    }
                     placeholder="0"
                     className="w-full rounded-xl bg-black border border-white/[0.1] px-3.5 py-2 text-lg font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF] transition-colors"
                   />
@@ -1342,10 +1473,12 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                   </div>
                   <input
                     id="credit-amount-input"
-                    type="number"
-                    min={0}
-                    value={creditAmountStr}
-                    onChange={(e) => setCreditAmountStr(e.target.value)}
+                    type="text"
+                    inputMode="numeric"
+                    value={formatCurrencyDigits(creditAmountStr)}
+                    onChange={(e) =>
+                      setCreditAmountStr(sanitizeCurrencyDigits(e.target.value))
+                    }
                     placeholder="0"
                     className="w-full rounded-xl bg-black border border-white/[0.1] px-3.5 py-2 text-lg font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF] transition-colors"
                   />
@@ -1593,11 +1726,12 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                       </div>
                       <input
                         id="mobile-cash-tendered"
-                        type="number"
+                        type="text"
                         inputMode="numeric"
-                        min={0}
-                        value={cashTenderedStr}
-                        onChange={(e) => setCashTenderedStr(e.target.value)}
+                        value={formatCurrencyDigits(cashTenderedStr)}
+                        onChange={(e) =>
+                          setCashTenderedStr(sanitizeCurrencyDigits(e.target.value))
+                        }
                         placeholder="0"
                         className="w-full min-h-[48px] rounded-xl bg-black border border-white/[0.12] px-4 py-2.5 text-xl font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF]"
                       />
@@ -1671,11 +1805,12 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                         </div>
                         <input
                           id="mobile-momo-amount"
-                          type="number"
+                          type="text"
                           inputMode="numeric"
-                          min={0}
-                          value={momoAmountSentStr}
-                          onChange={(e) => setMomoAmountSentStr(e.target.value)}
+                          value={formatCurrencyDigits(momoAmountSentStr)}
+                          onChange={(e) =>
+                            setMomoAmountSentStr(sanitizeCurrencyDigits(e.target.value))
+                          }
                           placeholder="0"
                           className="w-full min-h-[48px] rounded-xl bg-black border border-white/[0.12] px-4 py-2.5 text-xl font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF]"
                         />
@@ -1711,11 +1846,12 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                       </div>
                       <input
                         id="mobile-card-amount"
-                        type="number"
+                        type="text"
                         inputMode="numeric"
-                        min={0}
-                        value={cardAmountStr}
-                        onChange={(e) => setCardAmountStr(e.target.value)}
+                        value={formatCurrencyDigits(cardAmountStr)}
+                        onChange={(e) =>
+                          setCardAmountStr(sanitizeCurrencyDigits(e.target.value))
+                        }
                         placeholder="0"
                         className="w-full min-h-[48px] rounded-xl bg-black border border-white/[0.12] px-4 py-2.5 text-xl font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF]"
                       />
@@ -1750,11 +1886,12 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                       </div>
                       <input
                         id="mobile-credit-amount"
-                        type="number"
+                        type="text"
                         inputMode="numeric"
-                        min={0}
-                        value={creditAmountStr}
-                        onChange={(e) => setCreditAmountStr(e.target.value)}
+                        value={formatCurrencyDigits(creditAmountStr)}
+                        onChange={(e) =>
+                          setCreditAmountStr(sanitizeCurrencyDigits(e.target.value))
+                        }
                         placeholder="0"
                         className="w-full min-h-[48px] rounded-xl bg-black border border-white/[0.12] px-4 py-2.5 text-xl font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF]"
                       />

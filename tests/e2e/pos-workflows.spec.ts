@@ -1,0 +1,790 @@
+import { expect, test, type Page } from '@playwright/test';
+
+interface StoreSeedConfig {
+  managerName: string;
+  managerEmail: string;
+  managerPhone: string;
+  managerPin: string;
+  storeName: string;
+  location: string;
+  weeklyTarget?: string;
+  workers: Array<{ name: string; pin: string }>;
+  extraBranch?: {
+    name: string;
+    location: string;
+    workers: Array<{ name: string; pin: string }>;
+  };
+  assignAssistantName?: string;
+  assistantContact?: string;
+}
+
+async function attachErrorListeners(page: Page, errors: string[]) {
+  page.on('pageerror', (err) => {
+    errors.push(`pageerror: ${err.message}`);
+  });
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      errors.push(`console.error: ${msg.text()}`);
+    }
+  });
+}
+
+async function startFreshApp(page: Page) {
+  await page.goto('/');
+  await page.evaluate(() => {
+    localStorage.clear();
+  });
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
+}
+
+async function registerStoreViaUI(page: Page, cfg: StoreSeedConfig) {
+  // Phase 1: Manager Details
+  await page.locator('#mgr-name').fill(cfg.managerName);
+  await page.locator('#mgr-email').fill(cfg.managerEmail);
+  await page.locator('#mgr-phone').fill(cfg.managerPhone);
+  await page.locator('#mgr-pin').fill(cfg.managerPin);
+  await page.getByRole('button', { name: 'Continue' }).click();
+
+  // Phase 2: Store Information
+  await expect(page.getByRole('heading', { name: 'Store information' })).toBeVisible();
+  await page.locator('#unit-primary-name').fill(cfg.storeName);
+  await page.locator('#unit-primary-location').fill(cfg.location);
+  await page.locator('#unit-primary-emp').fill(String(cfg.workers.length));
+  await page.locator('#unit-primary-goods').fill('40');
+  if (cfg.weeklyTarget) {
+    await page.locator('#unit-primary-target').fill(cfg.weeklyTarget);
+  }
+
+  if (cfg.extraBranch) {
+    await page.getByRole('button', { name: 'Add branch' }).click();
+    const nameInputs = page.locator('input[id$="-name"]');
+    const locationInputs = page.locator('input[id$="-location"]');
+    const empInputs = page.locator('input[id$="-emp"]');
+    const goodsInputs = page.locator('input[id$="-goods"]');
+    await nameInputs.nth(1).fill(cfg.extraBranch.name);
+    await locationInputs.nth(1).fill(cfg.extraBranch.location);
+    await empInputs.nth(1).fill(String(cfg.extraBranch.workers.length));
+    await goodsInputs.nth(1).fill('25');
+  }
+
+  await page.getByRole('button', { name: 'Continue' }).click();
+
+  // Phase 3: Checkout & launch setup
+  await expect(page.getByRole('heading', { name: 'Checkout & launch setup' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cash', exact: true }).click();
+  await page.getByRole('button', { name: 'MTN MoMo', exact: true }).click();
+  if (cfg.extraBranch) {
+    await page.getByRole('button', { name: 'Apply to all branches' }).click();
+  }
+  await page.getByRole('button', { name: 'Continue' }).click();
+
+  // Phase 4: Verify email OTP (3 - 3)
+  await expect(page.getByRole('heading', { name: 'Verify email' })).toBeVisible();
+  await page.getByRole('button', { name: 'Send code' }).click();
+
+  const codeBanner = page.locator('text=/\\d{3}-\\d{3}/').first();
+  await expect(codeBanner).toBeVisible();
+  const codeText = (await codeBanner.innerText()).trim();
+  const match = codeText.match(/(\d{3})-(\d{3})/);
+  if (!match) {
+    throw new Error(`Could not extract 6-digit OTP from "${codeText}"`);
+  }
+  const sixDigits = `${match[1]}${match[2]}`;
+  for (let i = 0; i < 6; i++) {
+    await page.getByLabel(`Verification digit ${i + 1}`).fill(sixDigits[i]);
+  }
+
+  const totalWorkers = cfg.workers.length + (cfg.extraBranch?.workers.length ?? 0);
+  if (totalWorkers === 0) {
+    await page.getByRole('button', { name: 'Verify & Open Dashboard' }).click();
+    await expect(page.getByRole('heading', { name: cfg.storeName, level: 1 })).toBeVisible();
+    return;
+  }
+
+  await page.getByRole('button', { name: 'Verify', exact: true }).click();
+
+  // Phase 5: Staff setup
+  await expect(page.getByRole('heading', { name: 'Lastly, your staff' })).toBeVisible();
+  for (let i = 0; i < cfg.workers.length; i++) {
+    await page.getByLabel(`${cfg.storeName} cashier ${i + 1} full name`).fill(cfg.workers[i].name);
+    await page.getByLabel(`${cfg.storeName} cashier ${i + 1} 4-digit PIN`).fill(cfg.workers[i].pin);
+  }
+  if (cfg.extraBranch) {
+    for (let i = 0; i < cfg.extraBranch.workers.length; i++) {
+      await page
+        .getByLabel(`${cfg.extraBranch.name} cashier ${i + 1} full name`)
+        .fill(cfg.extraBranch.workers[i].name);
+      await page
+        .getByLabel(`${cfg.extraBranch.name} cashier ${i + 1} 4-digit PIN`)
+        .fill(cfg.extraBranch.workers[i].pin);
+    }
+  }
+  await page.getByRole('button', { name: 'Complete Setup' }).click();
+
+  // Single-store goes straight to dashboard; multi-branch prompts Assistant Manager selection per branch
+  if (cfg.extraBranch) {
+    const popup = page.getByRole('dialog');
+    await expect(popup).toBeVisible();
+
+    // Ensure popup cards do not expose plaintext worker PINs
+    const popupText = await popup.innerText();
+    for (const w of cfg.workers) {
+      expect(popupText).not.toContain(w.pin);
+    }
+
+    if (cfg.assignAssistantName) {
+      await popup.getByRole('button', { name: new RegExp(cfg.assignAssistantName) }).click();
+      if (cfg.assistantContact) {
+        await popup.locator('#asst-popup-contact').fill(cfg.assistantContact);
+      }
+      await popup.getByRole('button', { name: /Confirm & Next|Finish Setup/ }).click();
+    } else {
+      await popup.getByRole('button', { name: /Skip/ }).click();
+    }
+
+    // Second branch in popup: skip if second dialog step is open
+    const secondSkip = page.getByRole('dialog').getByRole('button', { name: /Skip/ });
+    if (await secondSkip.isVisible().catch(() => false)) {
+      await secondSkip.click();
+    }
+  }
+
+  await expect(page.getByRole('heading', { name: cfg.storeName, level: 1 })).toBeVisible();
+}
+
+async function loginAsWorker(
+  page: Page,
+  shopName: string,
+  location: string,
+  pin: string
+) {
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+  await page.getByRole('button', { name: 'Worker', exact: true }).click();
+  await page.locator('#login-worker-shop').fill(shopName);
+  await page.locator('#login-worker-location').fill(location);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  for (const ch of pin) {
+    await page.keyboard.press(ch);
+  }
+}
+
+async function loginAsManager(
+  page: Page,
+  contact: string,
+  shopName: string,
+  pin: string
+) {
+  await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+  await page.getByRole('button', { name: 'Manager', exact: true }).click();
+  await page.locator('#login-mgr-contact').fill(contact);
+  await page.locator('#login-mgr-shop').fill(shopName);
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  for (const ch of pin) {
+    await page.keyboard.press(ch);
+  }
+}
+
+test.describe('POS Live Browser Integration Workflows', () => {
+  test('A. Store setup: manager registration, zero initial sales/revenue, starter items & staff, no exposed PINs', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    // Phase 3 should enforce selecting at least one payment method
+    await page.locator('#mgr-name').fill('Grace Nabirye');
+    await page.locator('#mgr-email').fill('grace.nabirye@example.com');
+    await page.locator('#mgr-phone').fill('0701112233');
+    await page.locator('#mgr-pin').fill('4729');
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    await page.locator('#unit-primary-name').fill('Kampala Fresh Mart');
+    await page.locator('#unit-primary-location').fill('Ntinda Road');
+    await page.locator('#unit-primary-emp').fill('2');
+    await page.locator('#unit-primary-goods').fill('40');
+    await page.locator('#unit-primary-target').fill('2500000');
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    // Verify Phase 3 requires at least one payment method before advancing
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(
+      page.getByText('Select at least one payment method to continue.')
+    ).toBeVisible();
+
+    await page.getByRole('button', { name: 'Cash', exact: true }).click();
+    await page.getByRole('button', { name: 'MTN MoMo', exact: true }).click();
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    await page.getByRole('button', { name: 'Send code' }).click();
+    const codeText = await page.locator('text=/\\d{3}-\\d{3}/').first().innerText();
+    const m = codeText.match(/(\d{3})-(\d{3})/);
+    expect(m).not.toBeNull();
+    const otp = `${m![1]}${m![2]}`;
+    for (let i = 0; i < 6; i++) {
+      await page.getByLabel(`Verification digit ${i + 1}`).fill(otp[i]);
+    }
+    await page.getByRole('button', { name: 'Verify', exact: true }).click();
+
+    await page.getByLabel('Kampala Fresh Mart cashier 1 full name').fill('Peter Kato');
+    await page.getByLabel('Kampala Fresh Mart cashier 1 4-digit PIN').fill('3344');
+    await page.getByLabel('Kampala Fresh Mart cashier 2 full name').fill('Mary Namono');
+    await page.getByLabel('Kampala Fresh Mart cashier 2 4-digit PIN').fill('5566');
+    await page.getByRole('button', { name: 'Complete Setup' }).click();
+
+    // Single store opens straight into dashboard with zero sales and zero revenue
+    await expect(page.getByRole('heading', { name: 'Kampala Fresh Mart', level: 1 })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Today's Revenue/i })).toContainText('UGX 0');
+    await expect(page.getByRole('button', { name: /Transactions/i })).toContainText('0');
+    await expect(page.getByRole('button', { name: /Transactions/i })).toContainText('Avg UGX 0');
+
+    // Starter products exist in Inventory tab
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Inventory' })
+      .click();
+    await expect(page.getByRole('table').getByText('Fresh Sliced Bread (500g)')).toBeVisible();
+
+    // Team tab lists staff & masks PINs (zero demo/plaintext PINs exposed)
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Team' })
+      .click();
+    await expect(page.getByRole('table').getByText('Peter Kato')).toBeVisible();
+    await expect(page.getByRole('table').getByText('Mary Namono')).toBeVisible();
+
+    const teamBody = await page.locator('main').innerText();
+    expect(teamBody).toContain('••••');
+    expect(teamBody).not.toContain('3344');
+    expect(teamBody).not.toContain('5566');
+    expect(teamBody).not.toContain('4729');
+    expect(teamBody).not.toContain('1234');
+    expect(teamBody).not.toContain('9999');
+
+    // Sales tab shows zero receipts
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Sales' })
+      .click();
+    await expect(page.getByText(/0 receipts/i)).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('B. Login and sessions: manager, cashier, assistant, PIN keyboard (Backspace/Delete/Enter/repeat), logout & page refresh', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    await registerStoreViaUI(page, {
+      managerName: 'Sarah Nakato',
+      managerEmail: 'sarah.real@example.com',
+      managerPhone: '0702000111',
+      managerPin: '4729',
+      storeName: 'Acacia Groceries',
+      location: 'Acacia Ave',
+      workers: [
+        { name: 'Peter Kato', pin: '3344' },
+        { name: 'Grace Akello', pin: '1122' },
+      ],
+      extraBranch: {
+        name: 'Acacia West',
+        location: 'Kololo Road',
+        workers: [{ name: 'Ivan Kato', pin: '7788' }],
+      },
+      assignAssistantName: 'Grace Akello',
+      assistantContact: 'grace.real@example.com',
+    });
+
+    // Sign out from Manager Dashboard
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+
+    // Ensure no demo PIN hints exist anywhere on the lock screen
+    const lockText = await page.locator('body').innerText();
+    expect(lockText).not.toMatch(/demo pin|hint|1234|2345|9999|4729|3344|1122/i);
+
+    // Manager login via physical keyboard + wrong PIN + Backspace/Delete/repeat/Enter
+    await page.getByRole('button', { name: 'Manager', exact: true }).click();
+    await page.locator('#login-mgr-contact').fill('sarah.real@example.com');
+    await page.locator('#login-mgr-shop').fill('Acacia Groceries');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+
+    const pinDialog = page.getByRole('dialog');
+    await expect(pinDialog).toBeVisible();
+
+    // Wrong PIN -> displays error
+    await page.keyboard.press('0');
+    await page.keyboard.press('0');
+    await page.keyboard.press('0');
+    await page.keyboard.press('0');
+    await expect(pinDialog.getByText('Incorrect PIN')).toBeVisible();
+
+    // Type '4', '7', '9' -> Backspace removes '9' -> type '2', '8' -> Delete removes '8' -> repeated '2' ignored -> type '9' -> Enter submits
+    await page.keyboard.press('4');
+    await page.keyboard.press('7');
+    await page.keyboard.press('9');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('2');
+    await page.keyboard.press('8');
+    await page.keyboard.press('Delete');
+
+    await page.evaluate(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: '2', repeat: true, bubbles: true })
+      );
+    });
+    const filledDots = pinDialog.locator('div.bg-white.scale-110');
+    await expect(filledDots).toHaveCount(3);
+
+    await page.keyboard.press('9');
+    await page.keyboard.press('Enter');
+
+    await expect(page.getByRole('heading', { name: 'Acacia Groceries', level: 1 })).toBeVisible();
+
+    // Refresh while signed in as Manager -> returns to lock screen (no auth bypass)
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+
+    // Cashier login -> test wrong PIN first, then valid PIN
+    await page.getByRole('button', { name: 'Worker', exact: true }).click();
+    await page.locator('#login-worker-shop').fill('Acacia Groceries');
+    await page.locator('#login-worker-location').fill('Acacia Ave');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+
+    const workerPinDialog = page.getByRole('dialog');
+    await expect(workerPinDialog).toBeVisible();
+    await page.keyboard.press('9');
+    await page.keyboard.press('9');
+    await page.keyboard.press('9');
+    await page.keyboard.press('9');
+    await expect(
+      workerPinDialog.getByText('Invalid worker PIN for this shop.')
+    ).toBeVisible();
+
+    for (const ch of '3344') {
+      await page.keyboard.press(ch);
+    }
+    await expect(page.getByRole('banner').getByText('Peter Kato')).toBeVisible();
+    await expect(page.getByLabel('Search products manually')).toBeVisible();
+
+    // Refresh while signed in as Cashier -> returns cleanly to lock screen
+    await page.reload();
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+
+    // Assistant Manager login via Worker tab -> Checkout + Store Dashboard switcher & Sign Out
+    await loginAsWorker(page, 'Acacia Groceries', 'Acacia Ave', '1122');
+    await expect(page.getByRole('banner').getByText('Grace Akello (Assistant Mgr)')).toBeVisible();
+    await page.getByRole('banner').getByRole('tab', { name: 'Store Dashboard' }).click();
+    await expect(page.getByRole('heading', { name: 'Acacia Groceries', level: 1 })).toBeVisible();
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+
+    // Assistant Manager login via Manager tab -> lands on Store Dashboard -> Sign Out
+    await loginAsManager(page, 'grace.real@example.com', 'Acacia Groceries', '1122');
+    await expect(page.getByRole('banner').getByText('Grace Akello (Assistant Mgr)')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Acacia Groceries', level: 1 })).toBeVisible();
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('C & F. Cashier checkout and Inventory: Quick Picks, cart quantities, negative/overstock block, Cash & MoMo sales, insufficient payment & change', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    await registerStoreViaUI(page, {
+      managerName: 'Sarah',
+      managerEmail: 'sarah.inv@example.com',
+      managerPhone: '0703000111',
+      managerPin: '4729',
+      storeName: 'City Mart',
+      location: 'Kampala Central',
+      workers: [{ name: 'Peter Kato', pin: '3344' }],
+    });
+
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsWorker(page, 'City Mart', 'Kampala Central', '3344');
+
+    const quickPicks = page.getByLabel('Quick picks');
+    await expect(quickPicks).toBeVisible();
+
+    const breadQuickPick = quickPicks.getByRole('button', {
+      name: /Fresh Sliced Bread \(500g\)/,
+    });
+    await expect(breadQuickPick).toContainText('28');
+    await breadQuickPick.click();
+    await expect(breadQuickPick).toContainText('27');
+
+    // Add Farm Fresh Eggs (8 in stock) via Search
+    const searchInput = page.getByLabel('Search products manually');
+    await searchInput.fill('Farm Fresh Eggs');
+    await page.getByRole('button', { name: /Farm Fresh Eggs \(Tray of 30\)/ }).click();
+
+    // Increase Bread qty via '+' -> 2
+    await page.locator('table').getByLabel('Increase Fresh Sliced Bread (500g) quantity').click();
+    await expect(breadQuickPick).toContainText('26');
+
+    // Attempt to set Eggs direct quantity above stock (99) -> clamped to 8 & notice shown
+    const eggsQtyInput = page.locator('table').getByLabel('Quantity for Farm Fresh Eggs (Tray of 30)');
+    await eggsQtyInput.fill('99');
+    await expect(
+      page.getByText('Only 8 units of Farm Fresh Eggs (Tray of 30) available.')
+    ).toBeVisible();
+    await expect(eggsQtyInput).toHaveValue('8');
+
+    // Clicking '+' past stock 8 is blocked
+    await page.locator('table').getByLabel('Increase Farm Fresh Eggs (Tray of 30) quantity').click();
+    await expect(eggsQtyInput).toHaveValue('8');
+
+    // Negative/zero input cannot produce negative qty
+    await eggsQtyInput.fill('-5');
+    await expect(eggsQtyInput).toHaveValue('5');
+    await eggsQtyInput.fill('0');
+    await eggsQtyInput.blur();
+    await expect(eggsQtyInput).toHaveValue('1');
+
+    // Cart total: 2x Bread (9,000) + 1x Eggs (14,500) = UGX 23,500
+    const completeSaleBtn = page.getByRole('button', {
+      name: 'Complete Sale & Show Receipt',
+    });
+    await expect(page.locator('aside')).toContainText('UGX 23,500');
+
+    // Insufficient cash payment (10,000 < 23,500)
+    const cashInput = page.locator('#cash-tendered-input');
+    await cashInput.fill('10000');
+    await expect(cashInput).toHaveValue('10,000');
+    await expect(page.locator('aside')).toContainText('Amount Short');
+    await expect(page.locator('aside')).toContainText('UGX 13,500');
+    await expect(completeSaleBtn).toBeDisabled();
+
+    // Valid Cash sale: 30,000 -> Change UGX 6,500
+    await cashInput.fill('30000');
+    await expect(cashInput).toHaveValue('30,000');
+    await expect(page.locator('aside')).toContainText('Balance / Change');
+    await expect(page.locator('aside')).toContainText('UGX 6,500');
+    await expect(completeSaleBtn).toBeEnabled();
+
+    await completeSaleBtn.click();
+
+    const receiptDialog = page.getByRole('dialog');
+    await expect(receiptDialog).toContainText('Receipt POS-1001');
+    await expect(receiptDialog).toContainText('UGX 23,500');
+    await expect(receiptDialog).toContainText('Cash Tendered');
+    await expect(receiptDialog).toContainText('UGX 30,000');
+    await expect(receiptDialog).toContainText('Balance / Change');
+    await expect(receiptDialog).toContainText('UGX 6,500');
+    await receiptDialog.getByRole('button', { name: 'New Sale' }).click();
+
+    // Stock permanently reduced: Bread = 26, Eggs = 7
+    await expect(breadQuickPick).toContainText('26');
+    await searchInput.fill('Farm Fresh Eggs');
+    await expect(page.getByRole('listbox')).toContainText('7 in stock');
+    await searchInput.press('Escape');
+
+    // Mobile Money (MTN MoMo) sale & insufficient MoMo check
+    await quickPicks.getByRole('button', { name: /Whole Fresh Milk \(500ml\)/ }).click();
+    await page.getByRole('button', { name: 'Mobile Money', exact: true }).click();
+    const momoInput = page.locator('#momo-amount-input');
+    await momoInput.fill('2000');
+    await expect(page.locator('aside')).toContainText('Amount Short');
+    await expect(completeSaleBtn).toBeDisabled();
+
+    await page.locator('aside').getByRole('button', { name: 'Exact' }).click();
+    await expect(momoInput).toHaveValue('3,200');
+    await expect(page.locator('aside')).toContainText('Balance / Change');
+    await expect(page.locator('aside')).toContainText('UGX 0');
+
+    await completeSaleBtn.click();
+    await expect(page.getByRole('dialog')).toContainText('Receipt POS-1002');
+    await expect(page.getByRole('dialog')).toContainText('Mobile Money (MTN MoMo)');
+    await expect(page.getByRole('dialog')).toContainText('Amount Sent');
+    await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
+
+    // Failed/abandoned sale does not change inventory (Milk remains 34)
+    await quickPicks.getByRole('button', { name: /Whole Fresh Milk \(500ml\)/ }).click();
+    await cashInput.fill('100');
+    await page.getByRole('button', { name: 'Clear Cart' }).click();
+    await expect(
+      quickPicks.getByRole('button', { name: /Whole Fresh Milk \(500ml\)/ })
+    ).toContainText('34');
+
+    // Verify depleting all stock of a Quick Pick (Sunseed Cooking Oil, 18 in stock) disables its Quick Pick button at 0 left
+    const oilQuickPick = quickPicks.getByRole('button', {
+      name: /Sunseed Cooking Oil \(1L\)/,
+    });
+    await expect(oilQuickPick).toContainText('18');
+    await oilQuickPick.click();
+    const oilQtyInput = page.locator('table').getByLabel('Quantity for Sunseed Cooking Oil (1L)');
+    await oilQtyInput.fill('18');
+    await expect(oilQuickPick).toContainText('0 left');
+    await expect(oilQuickPick).toBeDisabled();
+    await page.getByRole('button', { name: 'Mobile Money', exact: true }).click();
+    await page.locator('aside').getByRole('button', { name: 'Exact' }).click();
+    await completeSaleBtn.click();
+    await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
+    await expect(oilQuickPick).toContainText('0 left');
+    await expect(oilQuickPick).toBeDisabled();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('D. Receipts: sequential numbering, accurate details, tender labels & unclipped printable receipt layout', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    await registerStoreViaUI(page, {
+      managerName: 'Sarah',
+      managerEmail: 'sarah.rcpt@example.com',
+      managerPhone: '0704000111',
+      managerPin: '4729',
+      storeName: 'Corner Shop',
+      location: 'Bukoto Street',
+      workers: [{ name: 'Peter Kato', pin: '3344' }],
+    });
+
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsWorker(page, 'Corner Shop', 'Bukoto Street', '3344');
+
+    // Sale 1: Cash (2x Milk @ 3,200 = 6,400, tendered 10,000 -> change 3,600)
+    const milkBtn = page
+      .getByLabel('Quick picks')
+      .getByRole('button', { name: /Whole Fresh Milk \(500ml\)/ });
+    await milkBtn.click();
+    await milkBtn.click();
+    await page.locator('#cash-tendered-input').fill('10000');
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+
+    const receiptDialog1 = page.getByRole('dialog');
+    await expect(receiptDialog1).toContainText('POS-1001');
+    await expect(receiptDialog1).toContainText('Corner Shop');
+    await expect(receiptDialog1).toContainText('Bukoto Street');
+    await expect(receiptDialog1).toContainText('Peter Kato');
+    await expect(receiptDialog1).toContainText('Cash Tendered');
+    await expect(receiptDialog1).toContainText('UGX 10,000');
+    await expect(receiptDialog1).toContainText('UGX 3,600');
+    expect(await receiptDialog1.innerText()).not.toContain('+256 700');
+
+    const printableHtml = await page
+      .locator('iframe[title="Printable Receipt"]')
+      .getAttribute('srcdoc');
+    expect(printableHtml).toBeTruthy();
+    expect(printableHtml!).toContain('Receipt POS-1001');
+    expect(printableHtml!).toContain('Cash Tendered');
+    expect(printableHtml!).toContain('UGX 6,400');
+
+    // Verify Print Receipt trigger fires cleanly
+    await page.evaluate(() => {
+      (window as unknown as { __printCalls: number }).__printCalls = 0;
+      window.print = () => {
+        (window as unknown as { __printCalls: number }).__printCalls += 1;
+      };
+      const iframe = document.querySelector(
+        'iframe[title="Printable Receipt"]'
+      ) as HTMLIFrameElement | null;
+      if (iframe?.contentWindow) {
+        iframe.contentWindow.print = () => {
+          (window as unknown as { __printCalls: number }).__printCalls += 1;
+        };
+      }
+    });
+    await receiptDialog1.getByRole('button', { name: 'Print Receipt' }).click();
+    const printCalls = await page.evaluate(
+      () => (window as unknown as { __printCalls: number }).__printCalls
+    );
+    expect(printCalls).toBe(1);
+
+    // Render printable receipt at 320px thermal paper width and check for horizontal clipping
+    const printPage = await page.context().newPage();
+    await printPage.setViewportSize({ width: 320, height: 600 });
+    await printPage.setContent(printableHtml!);
+    const layoutMetrics = await printPage.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
+      text: document.body.innerText,
+    }));
+    expect(layoutMetrics.scrollWidth).toBeLessThanOrEqual(layoutMetrics.clientWidth);
+    expect(layoutMetrics.text).toContain('CORNER SHOP');
+    expect(layoutMetrics.text).toContain('POS-1001');
+    expect(layoutMetrics.text).toContain('UGX 6,400');
+    expect(layoutMetrics.text).toContain('UGX 3,600');
+    await printPage.close();
+
+    // Verify fallback @media print stylesheet reveals .print-only-sheet without clipping
+    await page.emulateMedia({ media: 'print' });
+    const printSheetMetrics = await page.evaluate(() => {
+      const sheet = document.querySelector('.print-only-sheet') as HTMLElement | null;
+      const root = document.querySelector('#root') as HTMLElement | null;
+      return {
+        sheetDisplay: sheet ? getComputedStyle(sheet).display : null,
+        rootDisplay: root ? getComputedStyle(root).display : null,
+        sheetWidth: sheet ? sheet.getBoundingClientRect().width : 0,
+        scrollWidth: sheet ? sheet.scrollWidth : 0,
+        clientWidth: sheet ? sheet.clientWidth : 0,
+        sheetText: sheet ? sheet.innerText : '',
+      };
+    });
+    expect(printSheetMetrics.sheetDisplay).toBe('block');
+    expect(printSheetMetrics.rootDisplay).toBe('none');
+    expect(printSheetMetrics.sheetWidth).toBeGreaterThan(200);
+    expect(printSheetMetrics.scrollWidth).toBeLessThanOrEqual(printSheetMetrics.clientWidth);
+    expect(printSheetMetrics.sheetText).toContain('POS-1001');
+    await page.emulateMedia({ media: 'screen' });
+
+    await receiptDialog1.getByRole('button', { name: 'New Sale' }).click();
+
+    // Sale 2: Mobile Money -> sequential receipt POS-1002
+    await page
+      .getByLabel('Quick picks')
+      .getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ })
+      .click();
+    await page.getByRole('button', { name: 'Mobile Money', exact: true }).click();
+    await page.locator('aside').getByRole('button', { name: 'Exact' }).click();
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+
+    await expect(page.getByRole('dialog')).toContainText('POS-1002');
+    await expect(page.getByRole('dialog')).toContainText('Amount Sent');
+    await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
+
+    // My Receipts displays newest first (POS-1002 above POS-1001)
+    await page.getByRole('button', { name: /My Receipts \(2\)/ }).click();
+    const rows = page.locator('tbody tr');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(0)).toContainText('POS-1002');
+    await expect(rows.nth(1)).toContainText('POS-1001');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('E. Staff attribution: separate accounts, My Receipts scoping, manager & assistant summaries without duplicate profiles', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    await registerStoreViaUI(page, {
+      managerName: 'Sarah',
+      managerEmail: 'sarah.attr@example.com',
+      managerPhone: '0705000111',
+      managerPin: '4729',
+      storeName: 'Makindye Store',
+      location: 'Makindye Hill',
+      workers: [
+        { name: 'Peter Kato', pin: '3344' },
+        { name: 'Grace Akello', pin: '1122' },
+      ],
+      extraBranch: {
+        name: 'Makindye West',
+        location: 'Salaama Road',
+        workers: [{ name: 'Moses Otim', pin: '6677' }],
+      },
+      assignAssistantName: 'Grace Akello',
+    });
+
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+
+    // Cashier 1: Peter Kato completes 1 Bread sale (UGX 4,500 -> POS-1001)
+    await loginAsWorker(page, 'Makindye Store', 'Makindye Hill', '3344');
+    await page
+      .getByLabel('Quick picks')
+      .getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ })
+      .click();
+    await page.locator('#cash-tendered-input').fill('5000');
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+    await expect(page.getByRole('dialog')).toContainText('POS-1001');
+    await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
+
+    await expect(page.getByRole('button', { name: /My Receipts \(1\)/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+
+    // Cashier 2 / Linked Assistant Manager: Grace Akello completes 1 Sugar sale (UGX 5,500 -> POS-1002)
+    await loginAsWorker(page, 'Makindye Store', 'Makindye Hill', '1122');
+    await expect(page.getByRole('banner').getByText('Grace Akello (Assistant Mgr)')).toBeVisible();
+    await page
+      .getByLabel('Quick picks')
+      .getByRole('button', { name: /Kinyara White Sugar \(1kg\)/ })
+      .click();
+    await page.getByRole('button', { name: 'Mobile Money', exact: true }).click();
+    await page.locator('aside').getByRole('button', { name: 'Exact' }).click();
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+    await expect(page.getByRole('dialog')).toContainText('POS-1002');
+    await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
+
+    // Grace's My Receipts shows ONLY POS-1002 (UGX 5,500), NOT Peter's sale
+    await page.getByRole('button', { name: /My Receipts \(1\)/ }).click();
+    await expect(page.getByRole('heading', { name: 'My Receipts' })).toBeVisible();
+    const graceRows = page.locator('tbody tr');
+    await expect(graceRows).toHaveCount(1);
+    await expect(graceRows.nth(0)).toContainText('POS-1002');
+    await expect(page.locator('main')).toContainText('UGX 5,500');
+
+    // Switch to Assistant Store Dashboard -> Sales by Staff has exactly 2 rows (no duplicate Grace!)
+    await page.getByRole('banner').getByRole('tab', { name: 'Store Dashboard' }).click();
+    const staffTableRows = page
+      .locator('section', { hasText: 'Sales by Staff (From Who)' })
+      .locator('tbody tr');
+    await expect(staffTableRows).toHaveCount(2);
+    await expect(staffTableRows.nth(0)).toContainText('Grace Akello');
+    await expect(staffTableRows.nth(0)).toContainText('UGX 5,500');
+    await expect(staffTableRows.nth(1)).toContainText('Peter Kato');
+    await expect(staffTableRows.nth(1)).toContainText('UGX 4,500');
+
+    // Assistant Sales & Staff tab shows newest first (POS-1002 then POS-1001)
+    await page
+      .getByRole('navigation', { name: 'Assistant manager dashboard sections' })
+      .getByRole('button', { name: 'Sales & Staff' })
+      .click();
+    const asstSalesRows = page.locator('tbody tr');
+    await expect(asstSalesRows).toHaveCount(2);
+    await expect(asstSalesRows.nth(0)).toContainText('POS-1002');
+    await expect(asstSalesRows.nth(1)).toContainText('POS-1001');
+
+    // Sign out -> Sign in as Manager and verify attribution & newest-first order
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsManager(page, 'sarah.attr@example.com', 'Makindye Store', '4729');
+
+    await expect(page.getByRole('button', { name: /Today's Revenue/i })).toContainText(
+      'UGX 10,000'
+    );
+    await expect(page.getByRole('button', { name: /Transactions/i })).toContainText('2');
+
+    await page.getByRole('button', { name: /Today's Revenue/i }).click();
+    await expect(page.locator('text=Items sold and staff attribution')).toBeVisible();
+    const graceCards = page.locator('div.rounded-xl', { hasText: 'Grace Akello' }).filter({
+      hasText: '1 sale',
+    });
+    await expect(graceCards).toHaveCount(1);
+    const peterCards = page.locator('div.rounded-xl', { hasText: 'Peter Kato' }).filter({
+      hasText: '1 sale',
+    });
+    await expect(peterCards).toHaveCount(1);
+
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Sales' })
+      .click();
+    const mgrSalesRows = page.locator('tbody tr');
+    await expect(mgrSalesRows).toHaveCount(2);
+    await expect(mgrSalesRows.nth(0)).toContainText('POS-1002');
+    await expect(mgrSalesRows.nth(1)).toContainText('POS-1001');
+
+    expect(errors).toEqual([]);
+  });
+});

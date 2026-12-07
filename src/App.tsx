@@ -13,25 +13,23 @@ import {
   ManagerSignupPayload,
 } from './components/ManagerSetupScreen';
 import {
-  createSeedHeldCarts,
-  createSeedSales,
-  SEED_BRANCHES,
-  SEED_MANAGER,
-  SEED_PRODUCTS,
-  SEED_STORE_CONFIG,
-  SEED_WORKERS,
-} from './data/seedData';
+  applySaleToStoreWorkspace,
+  areSameStaffMember,
+  buildNewStoreWorkspace,
+  createDemoStore,
+  createUniqueId,
+  extractReceiptSequence,
+  resolveLinkedWorker,
+  sortSalesNewestFirst,
+} from './utils/posStoreHelpers';
 import {
   AppScreen,
   AssistantManager,
-  Branch,
   CartItem,
   HeldCart,
-  ManagerProfile,
   PaymentMethod,
   Product,
   SaleRecord,
-  StoreConfig,
   StoreWorkspace,
   Worker,
 } from './types/pos';
@@ -43,29 +41,29 @@ interface PersistedState {
   lastRegisteredStoreId: string | null;
 }
 
-function createDemoStore(): StoreWorkspace {
-  const primaryBranch = SEED_BRANCHES[0];
+function normalizeLoadedStore(store: StoreWorkspace): StoreWorkspace {
+  if (
+    store.id === 'store-demo' &&
+    store.branches.length > 1 &&
+    store.branches.some((b) => b.id === 'branch-kisementi')
+  ) {
+    return createDemoStore();
+  }
+  const sortedSales = sortSalesNewestFirst(store.sales ?? []);
+  const maxSeq = sortedSales.reduce(
+    (max, sale) => Math.max(max, extractReceiptSequence(sale.receiptNumber)),
+    0
+  );
+  const normalizedCounter = Math.max(
+    1001,
+    store.receiptCounter || 1001,
+    maxSeq + 1
+  );
   return {
-    id: 'store-demo',
-    storeConfig: {
-      ...SEED_STORE_CONFIG,
-      storeName: primaryBranch.name,
-      location: primaryBranch.address,
-      employeeCount: 2,
-    },
-    manager: SEED_MANAGER,
-    assistantManagers: [],
-    branches: [primaryBranch],
-    workers: SEED_WORKERS.filter((w) => w.branchId === primaryBranch.id),
-    products: SEED_PRODUCTS.map((p) => ({
-      ...p,
-      stockByBranch: {
-        [primaryBranch.id]: p.stockByBranch[primaryBranch.id] ?? 20,
-      },
-    })),
-    sales: createSeedSales().filter((s) => s.branchId === primaryBranch.id),
-    heldCarts: createSeedHeldCarts().filter((h) => h.branchId === primaryBranch.id),
-    receiptCounter: 1046,
+    ...store,
+    sales: sortedSales,
+    heldCarts: store.heldCarts ?? [],
+    receiptCounter: normalizedCounter,
   };
 }
 
@@ -75,13 +73,7 @@ function loadInitialState(): PersistedState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
       if (Array.isArray(parsed.stores) && parsed.stores.length > 0) {
-        const normalizedStores = parsed.stores.map((s) =>
-          s.id === 'store-demo' &&
-          s.branches.length > 1 &&
-          s.branches.some((b) => b.id === 'branch-kisementi')
-            ? createDemoStore()
-            : s
-        );
+        const normalizedStores = parsed.stores.map(normalizeLoadedStore);
         return {
           stores: normalizedStores,
           lastRegisteredStoreId: parsed.lastRegisteredStoreId ?? normalizedStores[0].id,
@@ -147,187 +139,9 @@ export default function App() {
   };
 
   const handleCompleteSignup = (payload: ManagerSignupPayload) => {
-    const storeId = `store-${Date.now()}`;
-    const branch1Id = `${storeId}-branch-1`;
-    const primaryBranch: Branch = {
-      id: branch1Id,
-      name: payload.storeName,
-      address: payload.location,
-      phone: payload.phone,
-      ...(payload.businessType ? { businessType: payload.businessType } : {}),
-      employeeCount: payload.employeeCount,
-      estimatedGoodsCount: payload.estimatedGoodsCount,
-      ...(payload.weeklyTarget ? { weeklyTarget: payload.weeklyTarget } : {}),
-      acceptedPaymentMethods: payload.acceptedPaymentMethods,
-      ...(payload.acceptedMobileMoneyProviders
-        ? { acceptedMobileMoneyProviders: payload.acceptedMobileMoneyProviders }
-        : {}),
-      inventoryStartMode: payload.inventoryStartMode,
-      hardwareSetup: payload.hardwareSetup,
-    };
-
-    const branches: Branch[] = [primaryBranch];
-    (payload.extraBranches ?? []).forEach((extra, idx) => {
-      if (extra.name.trim()) {
-        branches.push({
-          id: `${storeId}-branch-${idx + 2}`,
-          name: extra.name.trim(),
-          address: extra.location.trim(),
-          phone: extra.phone.trim(),
-          ...(extra.businessType ? { businessType: extra.businessType } : {}),
-          employeeCount: extra.employeeCount,
-          estimatedGoodsCount: extra.estimatedGoodsCount,
-          ...(extra.weeklyTarget ? { weeklyTarget: extra.weeklyTarget } : {}),
-          acceptedPaymentMethods:
-            extra.acceptedPaymentMethods.length > 0
-              ? extra.acceptedPaymentMethods
-              : payload.acceptedPaymentMethods,
-          ...(extra.acceptedMobileMoneyProviders
-            ? { acceptedMobileMoneyProviders: extra.acceptedMobileMoneyProviders }
-            : {}),
-          ...(extra.inventoryStartMode
-            ? { inventoryStartMode: extra.inventoryStartMode }
-            : {}),
-          ...(extra.hardwareSetup ? { hardwareSetup: extra.hardwareSetup } : {}),
-        });
-      }
-    });
-
-    const manager: ManagerProfile = {
-      id: `${storeId}-mgr`,
-      fullName: payload.managerName,
-      contact: payload.contact,
-      ...(payload.managerPhone ? { phone: payload.managerPhone } : {}),
-      title: 'Manager',
-      pin: payload.pin,
-    };
-
-    const storeConfig: StoreConfig = {
-      storeName: payload.storeName,
-      location: payload.location,
-      ...(payload.businessType ? { businessType: payload.businessType } : {}),
-      employeeCount: payload.employeeCount,
-      estimatedGoodsCount: payload.estimatedGoodsCount,
-      currency: payload.currency,
-      ...(payload.weeklyTarget ? { weeklyTarget: payload.weeklyTarget } : {}),
-      acceptedPaymentMethods: payload.acceptedPaymentMethods,
-      ...(payload.acceptedMobileMoneyProviders
-        ? { acceptedMobileMoneyProviders: payload.acceptedMobileMoneyProviders }
-        : {}),
-      inventoryStartMode: payload.inventoryStartMode,
-      hardwareSetup: payload.hardwareSetup,
-    };
-
-    let workers: Worker[] = [];
-    let products: Product[] = [];
-    let sales: SaleRecord[] = [];
-    let heldCarts: HeldCart[] = [];
-
-    if (payload.workers !== undefined) {
-      workers = payload.workers.map((w, idx) => ({
-        id: `${storeId}-wrk-${idx + 1}`,
-        fullName: w.fullName,
-        branchId: branches[w.branchIndex]?.id ?? branch1Id,
-        role: w.role,
-        pin: w.pin,
-        status: 'Active',
-      }));
-    } else if (payload.includeSampleData) {
-      workers = SEED_WORKERS.map((w, idx) => ({
-        ...w,
-        id: `${storeId}-wrk-${idx + 1}`,
-        branchId: branches[idx % branches.length]?.id ?? branches[0].id,
-      }));
-    }
-
-    if (payload.includeSampleData) {
-      products = SEED_PRODUCTS.map((p, idx) => {
-        const stockByBranch: Record<string, number> = {};
-        branches.forEach((b, bIdx) => {
-          const branchWantsSample =
-            (b.inventoryStartMode ?? payload.inventoryStartMode) === 'sample';
-          if (branchWantsSample) {
-            stockByBranch[b.id] =
-              bIdx === 0
-                ? p.stockByBranch['branch-downtown'] ?? 20
-                : p.stockByBranch['branch-kisementi'] ?? 15;
-          } else {
-            stockByBranch[b.id] = 0;
-          }
-        });
-        return {
-          ...p,
-          id: `${storeId}-prod-${idx + 1}`,
-          stockByBranch,
-        };
-      });
-
-      sales = createSeedSales().map((s, idx) => {
-        const mappedBranch =
-          branches.length > 1 && s.branchId === 'branch-kisementi'
-            ? branches[1]
-            : branches[0];
-        const branchWorker = workers.find(
-          (w) => w.branchId === mappedBranch.id
-        );
-        return {
-          ...s,
-          id: `${storeId}-sale-${idx + 1}`,
-          branchId: mappedBranch.id,
-          branchName: mappedBranch.name,
-          ...(branchWorker
-            ? { workerId: branchWorker.id, workerName: branchWorker.fullName }
-            : {}),
-        };
-      });
-
-      heldCarts = createSeedHeldCarts().map((hc, idx) => ({
-        ...hc,
-        id: `${storeId}-held-${idx + 1}`,
-        branchId: branches[0].id,
-      }));
-    }
-
-    const newStoreAssistants: AssistantManager[] = [];
-    const newStoreAssignments = (payload.assistantAssignments ?? []).filter(
-      (a) => a.storeId === 'NEW_STORE'
-    );
-    newStoreAssignments.forEach((assignment, idx) => {
-      const targetBranchId =
-        branches[assignment.branchIndex ?? 0]?.id ?? branch1Id;
-      const matchedWorker = workers.find(
-        (w) =>
-          w.branchId === targetBranchId &&
-          w.pin === assignment.pin &&
-          w.fullName.trim().toLowerCase() ===
-            assignment.fullName.trim().toLowerCase()
-      );
-      newStoreAssistants.push({
-        id: `${storeId}-asst-${idx + 1}`,
-        ...(matchedWorker
-          ? { workerId: matchedWorker.id }
-          : assignment.workerId
-          ? { workerId: assignment.workerId }
-          : {}),
-        fullName: assignment.fullName,
-        contact: assignment.contact,
-        pin: assignment.pin,
-        branchId: targetBranchId,
-      });
-    });
-
-    const newStore: StoreWorkspace = {
-      id: storeId,
-      storeConfig,
-      manager,
-      assistantManagers: newStoreAssistants,
-      branches,
-      workers,
-      products,
-      sales,
-      heldCarts,
-      receiptCounter: 1046,
-    };
+    const storeId = createUniqueId('store');
+    const newStore = buildNewStoreWorkspace(payload, storeId);
+    const branch1Id = newStore.branches[0]?.id ?? `${storeId}-branch-1`;
 
     setPersisted((prev) => {
       const updatedExisting = prev.stores.map((st) => {
@@ -336,7 +150,7 @@ export default function App() {
         );
         if (!assignment) return st;
         const asstRecord: AssistantManager = {
-          id: `${st.id}-asst-${Date.now()}`,
+          id: createUniqueId(`${st.id}-asst`),
           ...(assignment.workerId ? { workerId: assignment.workerId } : {}),
           fullName: assignment.fullName,
           contact: assignment.contact,
@@ -360,6 +174,7 @@ export default function App() {
     }
     setActiveStoreId(storeId);
     setActiveBranchId(branch1Id);
+    setActiveWorkerId(null);
     setActiveAssistant(null);
     setScreen('manager');
   };
@@ -373,19 +188,19 @@ export default function App() {
   const handleUnlockWorker = (storeId: string, worker: Worker, branchId: string) => {
     const matchedStore = persisted.stores.find((s) => s.id === storeId);
     const matchedAssistant =
-      matchedStore?.assistantManagers?.find(
-        (am) =>
-          (am.workerId && am.workerId === worker.id) ||
-          am.id === worker.id ||
-          ((!am.branchId || am.branchId === branchId) &&
-            am.pin === worker.pin &&
-            am.fullName.trim().toLowerCase() ===
-              worker.fullName.trim().toLowerCase())
+      matchedStore?.assistantManagers?.find((am) =>
+        areSameStaffMember(worker, { ...am, branchId: am.branchId || branchId })
       ) ?? null;
+
+    const canonicalWorker =
+      matchedStore?.workers.find((w) => w.id === worker.id) ??
+      (matchedAssistant && matchedStore
+        ? resolveLinkedWorker(matchedAssistant, matchedStore.workers, branchId)
+        : null);
 
     setActiveStoreId(storeId);
     setActiveBranchId(branchId);
-    setActiveWorkerId(worker.id);
+    setActiveWorkerId(canonicalWorker?.id ?? worker.id);
     if (matchedAssistant) {
       setActiveAssistant(matchedAssistant);
       setAssistantPage('checkout');
@@ -405,14 +220,9 @@ export default function App() {
     setActiveBranchId(branchId);
     if (assistantManager) {
       const matchedStore = persisted.stores.find((s) => s.id === storeId);
-      const linkedWorker = matchedStore?.workers.find(
-        (w) =>
-          w.id === assistantManager.workerId ||
-          (w.branchId === branchId &&
-            w.pin === assistantManager.pin &&
-            w.fullName.trim().toLowerCase() ===
-              assistantManager.fullName.trim().toLowerCase())
-      );
+      const linkedWorker = matchedStore
+        ? resolveLinkedWorker(assistantManager, matchedStore.workers, branchId)
+        : null;
       setActiveWorkerId(linkedWorker?.id ?? null);
       setActiveAssistant(assistantManager);
       setAssistantPage('dashboard');
@@ -424,9 +234,13 @@ export default function App() {
     }
   };
 
-  const handleLockTerminal = () => {
+  const handleSignOut = () => {
+    setRegisteringUnderManager(false);
+    setActiveStoreId(null);
+    setActiveBranchId(null);
     setActiveWorkerId(null);
     setActiveAssistant(null);
+    setAssistantPage('checkout');
     setLoginRoleTab('worker');
     setScreen('lock');
   };
@@ -435,11 +249,14 @@ export default function App() {
     const cashier =
       activeWorker ??
       (activeAssistant
-        ? { id: activeAssistant.id, fullName: activeAssistant.fullName }
+        ? resolveLinkedWorker(activeAssistant, activeStore.workers, activeBranch.id) ?? {
+            id: activeAssistant.id,
+            fullName: activeAssistant.fullName,
+          }
         : null);
     if (!cashier || items.length === 0) return;
     const newHeld: HeldCart = {
-      id: `held-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: createUniqueId('held'),
       branchId: activeBranch.id,
       cashierName: cashier.fullName,
       note,
@@ -464,7 +281,6 @@ export default function App() {
     paymentMethod,
     mobileMoneyProvider,
     amountTendered,
-    changeDue,
   }: {
     items: CartItem[];
     paymentMethod: PaymentMethod;
@@ -472,11 +288,16 @@ export default function App() {
     amountTendered: number;
     changeDue: number;
   }): SaleRecord => {
+    const linkedAssistantWorker = activeAssistant
+      ? resolveLinkedWorker(activeAssistant, activeStore.workers, activeBranch.id)
+      : null;
+
     const worker =
       activeWorker ??
+      linkedAssistantWorker ??
       (activeAssistant
         ? {
-            id: activeAssistant.id,
+            id: activeAssistant.workerId ?? activeAssistant.id,
             fullName: activeAssistant.fullName,
           }
         : null) ??
@@ -485,62 +306,27 @@ export default function App() {
         fullName: activeStore.manager.fullName,
       };
 
-    const totalAmount = items.reduce(
-      (sum, item) => sum + item.unitPrice * item.quantity,
-      0
-    );
-
-    const receiptNumber = `POS-${activeStore.receiptCounter}`;
-    const newSale: SaleRecord = {
-      id: `sale-${Date.now()}`,
-      receiptNumber,
-      branchId: activeBranch.id,
-      branchName: activeBranch.name,
-      workerId: worker.id,
-      workerName: worker.fullName,
-      items: items.map((i) => ({
-        productId: i.productId,
-        name: i.name,
-        unitPrice: i.unitPrice,
-        quantity: i.quantity,
-        subtotal: i.unitPrice * i.quantity,
-        isUnlisted: i.isUnlisted,
-      })),
-      totalAmount,
+    const saleInput = {
+      branch: activeBranch,
+      worker,
+      items,
       paymentMethod,
-      ...(mobileMoneyProvider ? { mobileMoneyProvider } : {}),
+      mobileMoneyProvider,
       amountTendered,
-      changeDue,
-      createdAt: new Date().toISOString(),
     };
 
-    const qtyByProductId: Record<string, number> = {};
-    for (const item of items) {
-      if (item.productId) {
-        qtyByProductId[item.productId] =
-          (qtyByProductId[item.productId] ?? 0) + item.quantity;
-      }
-    }
+    // Validate and compute immediate receipt preview synchronously
+    const { sale } = applySaleToStoreWorkspace(activeStore, saleInput);
 
-    updateActiveStore((store) => ({
-      ...store,
-      receiptCounter: store.receiptCounter + 1,
-      sales: [newSale, ...store.sales],
-      products: store.products.map((product) => {
-        const soldQty = qtyByProductId[product.id];
-        if (!soldQty) return product;
-        const currentStock = product.stockByBranch[activeBranch.id] ?? 0;
-        return {
-          ...product,
-          stockByBranch: {
-            ...product.stockByBranch,
-            [activeBranch.id]: Math.max(0, currentStock - soldQty),
-          },
-        };
-      }),
-    }));
+    updateActiveStore(
+      (store) =>
+        applySaleToStoreWorkspace(store, {
+          ...saleInput,
+          createdAt: sale.createdAt,
+        }).updatedStore
+    );
 
-    return newSale;
+    return sale;
   };
 
   // Manager handlers
@@ -549,17 +335,25 @@ export default function App() {
     targetStoreId?: string
   ) => {
     const storeIdToUpdate = targetStoreId || activeStore.id;
+    const normalizedName = workerData.fullName.trim().toLowerCase();
     const newWorker: Worker = {
       ...workerData,
-      id: `wrk-${Date.now()}`,
+      fullName: workerData.fullName.trim(),
+      id: createUniqueId('wrk'),
     };
     setPersisted((prev) => ({
       ...prev,
-      stores: prev.stores.map((s) =>
-        s.id === storeIdToUpdate
-          ? { ...s, workers: [...s.workers, newWorker] }
-          : s
-      ),
+      stores: prev.stores.map((s) => {
+        if (s.id !== storeIdToUpdate) return s;
+        const duplicateInBranch = s.workers.some(
+          (w) =>
+            w.branchId === newWorker.branchId &&
+            (w.pin === newWorker.pin ||
+              w.fullName.trim().toLowerCase() === normalizedName)
+        );
+        if (duplicateInBranch) return s;
+        return { ...s, workers: [...s.workers, newWorker] };
+      }),
     }));
   };
 
@@ -571,16 +365,26 @@ export default function App() {
     const storeIdToUpdate = targetStoreId || activeStore.id;
     setPersisted((prev) => ({
       ...prev,
-      stores: prev.stores.map((s) =>
-        s.id === storeIdToUpdate
-          ? {
-              ...s,
-              workers: s.workers.map((w) =>
-                w.id === workerId ? { ...w, ...patch } : w
-              ),
-            }
-          : s
-      ),
+      stores: prev.stores.map((s) => {
+        if (s.id !== storeIdToUpdate) return s;
+        const updatedWorkers = s.workers.map((w) =>
+          w.id === workerId ? { ...w, ...patch } : w
+        );
+        const updatedAssistants = (s.assistantManagers ?? []).map((am) => {
+          if (am.workerId !== workerId) return am;
+          return {
+            ...am,
+            ...(patch.fullName !== undefined ? { fullName: patch.fullName } : {}),
+            ...(patch.pin !== undefined ? { pin: patch.pin } : {}),
+            ...(patch.branchId !== undefined ? { branchId: patch.branchId } : {}),
+          };
+        });
+        return {
+          ...s,
+          workers: updatedWorkers,
+          assistantManagers: updatedAssistants,
+        };
+      }),
     }));
   };
 
@@ -588,7 +392,6 @@ export default function App() {
     productData: Omit<Product, 'id'>,
     initialStockByScope?: Record<string, number>
   ) => {
-    const baseTs = Date.now();
     const ownedIds = new Set(managerOwnedStores.map((s) => s.id));
 
     setPersisted((prev) => ({
@@ -598,7 +401,7 @@ export default function App() {
           if (s.id !== activeStore.id) return s;
           const newProduct: Product = {
             ...productData,
-            id: `prod-${baseTs}`,
+            id: createUniqueId('prod'),
           };
           return {
             ...s,
@@ -626,10 +429,7 @@ export default function App() {
 
         const newProduct: Product = {
           ...productData,
-          id:
-            s.id === activeStore.id
-              ? `prod-${baseTs}`
-              : `prod-${baseTs}-${s.id}`,
+          id: createUniqueId('prod'),
           stockByBranch:
             Object.keys(stockByBranch).length > 0
               ? stockByBranch
@@ -744,12 +544,20 @@ export default function App() {
   };
 
   const handleResetDemoData = () => {
-    const freshDemo = createDemoStore();
     setPersisted((prev) => ({
       ...prev,
-      stores: prev.stores.map((s) =>
-        s.id === activeStore.id ? { ...freshDemo, id: activeStore.id } : s
-      ),
+      stores: prev.stores.map((s) => {
+        if (s.id !== activeStore.id) return s;
+        if (s.id === 'store-demo') {
+          return createDemoStore();
+        }
+        return {
+          ...s,
+          sales: [],
+          heldCarts: [],
+          receiptCounter: 1001,
+        };
+      }),
     }));
   };
 
@@ -773,9 +581,21 @@ export default function App() {
       stores: prev.stores.map((st) => {
         const match = assignments.find((a) => a.storeId === st.id);
         if (!match) return st;
+        const linkedWorker =
+          st.workers.find((w) => w.id === match.workerId) ??
+          st.workers.find(
+            (w) =>
+              w.branchId === (match.branchId || st.branches[0]?.id || '') &&
+              w.fullName.trim().toLowerCase() === match.fullName.trim().toLowerCase() &&
+              w.pin === match.pin
+          );
         const asstRecord: AssistantManager = {
-          id: `${st.id}-asst-${Date.now()}`,
-          ...(match.workerId ? { workerId: match.workerId } : {}),
+          id: createUniqueId(`${st.id}-asst`),
+          ...(linkedWorker
+            ? { workerId: linkedWorker.id }
+            : match.workerId
+            ? { workerId: match.workerId }
+            : {}),
           fullName: match.fullName,
           contact: match.contact,
           pin: match.pin,
@@ -843,7 +663,7 @@ export default function App() {
           activeBranch.acceptedMobileMoneyProviders ??
           activeStore.storeConfig.acceptedMobileMoneyProviders
         }
-        onLockTerminal={handleLockTerminal}
+        onLockTerminal={handleSignOut}
         onHoldCart={handleHoldCart}
         onDiscardHeldCart={handleDiscardHeldCart}
         onCompleteSale={handleCompleteSale}
@@ -852,14 +672,21 @@ export default function App() {
   }
 
   if (screen === 'assistant' && activeAssistant) {
-    const assistantWorkerProfile: Worker = activeWorker ?? {
-      id: activeAssistant.id,
-      fullName: activeAssistant.fullName,
-      branchId: activeBranch.id,
-      role: 'Supervisor',
-      pin: activeAssistant.pin,
-      status: 'Active',
-    };
+    const linkedAssistantWorker = resolveLinkedWorker(
+      activeAssistant,
+      activeStore.workers,
+      activeBranch.id
+    );
+    const assistantWorkerProfile: Worker =
+      activeWorker ??
+      linkedAssistantWorker ?? {
+        id: activeAssistant.workerId ?? activeAssistant.id,
+        fullName: activeAssistant.fullName,
+        branchId: activeBranch.id,
+        role: 'Supervisor',
+        pin: activeAssistant.pin,
+        status: 'Active',
+      };
 
     const assistantHeaderSwitcher = (
       <div
@@ -901,6 +728,7 @@ export default function App() {
         <CashierRegister
           branch={activeBranch}
           worker={assistantWorkerProfile}
+          assistantManagers={activeStore.assistantManagers}
           products={activeStore.products}
           heldCarts={activeStore.heldCarts}
           sales={activeStore.sales}
@@ -915,7 +743,7 @@ export default function App() {
           }
           roleSubtitle="Assistant Mgr"
           headerCenter={assistantHeaderSwitcher}
-          onLockTerminal={handleLockTerminal}
+          onLockTerminal={handleSignOut}
           onHoldCart={handleHoldCart}
           onDiscardHeldCart={handleDiscardHeldCart}
           onCompleteSale={handleCompleteSale}
@@ -930,9 +758,10 @@ export default function App() {
         products={activeStore.products}
         sales={activeStore.sales}
         workers={activeStore.workers}
+        assistantManagers={activeStore.assistantManagers}
         currency={activeStore.storeConfig.currency}
         headerCenter={assistantHeaderSwitcher}
-        onSignOut={handleLockTerminal}
+        onSignOut={handleSignOut}
       />
     );
   }
@@ -956,11 +785,7 @@ export default function App() {
           setActiveStoreId(storeId);
           setActiveBranchId(target?.branches[0]?.id ?? null);
         }}
-        onExitToTerminal={() => {
-          setActiveAssistant(null);
-          setLoginRoleTab('worker');
-          setScreen('lock');
-        }}
+        onExitToTerminal={handleSignOut}
         onAddWorker={handleAddWorker}
         onUpdateWorker={handleUpdateWorker}
         onAddProduct={handleAddProduct}
@@ -978,7 +803,6 @@ export default function App() {
     <LoginScreen
       stores={persisted.stores}
       initialTab={loginRoleTab}
-      hintStoreId={persisted.lastRegisteredStoreId}
       onUnlockWorker={handleUnlockWorker}
       onUnlockManager={handleUnlockManager}
       onGoToSignup={() => {

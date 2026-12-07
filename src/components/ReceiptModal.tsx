@@ -21,6 +21,20 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function getAmountPaidLabel(paymentMethod: SaleRecord['paymentMethod']): string {
+  switch (paymentMethod) {
+    case 'Mobile Money':
+      return 'Amount Sent';
+    case 'Card':
+      return 'Card Charged';
+    case 'Credit':
+      return 'Credit Amount';
+    case 'Cash':
+    default:
+      return 'Cash Tendered';
+  }
+}
+
 function buildReceiptHtml(
   sale: SaleRecord,
   branch: Branch | undefined,
@@ -30,8 +44,7 @@ function buildReceiptHtml(
     sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
       ? `Mobile Money (${sale.mobileMoneyProvider})`
       : sale.paymentMethod;
-  const amountLabel =
-    sale.paymentMethod === 'Mobile Money' ? 'Amount Sent' : 'Amount Paid';
+  const amountLabel = getAmountPaidLabel(sale.paymentMethod);
 
   const itemsHtml = sale.items
     .map((item) => {
@@ -188,8 +201,7 @@ const ReceiptPaperContent: React.FC<{
       ? `Mobile Money (${sale.mobileMoneyProvider})`
       : sale.paymentMethod;
 
-  const amountLabel =
-    sale.paymentMethod === 'Mobile Money' ? 'Amount Sent' : 'Amount Paid';
+  const amountLabel = getAmountPaidLabel(sale.paymentMethod);
 
   return (
     <>

@@ -1,14 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Delete, X } from 'lucide-react';
 
 interface PinModalProps {
   isOpen: boolean;
   title: string;
   subtitle: string;
-  expectedPin?: string;
-  demoPinHint?: string;
-  onValidatePin?: (pin: string) => { ok: boolean; error?: string };
-  onSuccess?: () => void;
+  onValidatePin: (pin: string) => { ok: boolean; error?: string };
   onClose: () => void;
 }
 
@@ -16,69 +13,117 @@ export const PinModal: React.FC<PinModalProps> = ({
   isOpen,
   title,
   subtitle,
-  expectedPin,
-  demoPinHint,
   onValidatePin,
-  onSuccess,
   onClose,
 }) => {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
 
+  const pinRef = useRef('');
+  const submittingRef = useRef(false);
+  const submitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const validateRef = useRef(onValidatePin);
+  const closeRef = useRef(onClose);
+
+  validateRef.current = onValidatePin;
+  closeRef.current = onClose;
+
+  const cancelPendingSubmit = useCallback(() => {
+    if (submitTimerRef.current !== null) {
+      clearTimeout(submitTimerRef.current);
+      submitTimerRef.current = null;
+    }
+  }, []);
+
   useEffect(() => {
+    cancelPendingSubmit();
+    submittingRef.current = false;
     if (isOpen) {
+      pinRef.current = '';
+      setPin('');
+      setError('');
+    } else {
+      pinRef.current = '';
       setPin('');
       setError('');
     }
-  }, [isOpen, title, subtitle]);
+    return () => {
+      cancelPendingSubmit();
+    };
+  }, [isOpen, title, subtitle, cancelPendingSubmit]);
 
-  const submitPin = (candidate: string) => {
-    if (onValidatePin) {
-      const result = onValidatePin(candidate);
+  const submitPin = useCallback(
+    (candidate: string) => {
+      cancelPendingSubmit();
+      if (submittingRef.current || candidate.length !== 4) return;
+      submittingRef.current = true;
+      const result = validateRef.current(candidate);
       if (result.ok) {
         setError('');
+        pinRef.current = '';
+        setPin('');
       } else {
         setError(result.error || 'Incorrect PIN');
+        pinRef.current = '';
         setPin('');
       }
-      return;
-    }
+      submittingRef.current = false;
+    },
+    [cancelPendingSubmit]
+  );
 
-    if (expectedPin !== undefined && candidate === expectedPin) {
+  const handleDigit = useCallback(
+    (digit: string) => {
+      if (submittingRef.current || pinRef.current.length >= 4) return;
+      const next = pinRef.current + digit;
+      pinRef.current = next;
+      setPin(next);
       setError('');
-      onSuccess?.();
-    } else {
-      setError('Incorrect PIN');
-      setPin('');
-    }
-  };
+      if (next.length === 4) {
+        cancelPendingSubmit();
+        submitTimerRef.current = setTimeout(() => {
+          submitTimerRef.current = null;
+          submitPin(next);
+        }, 90);
+      }
+    },
+    [cancelPendingSubmit, submitPin]
+  );
 
-  const handleDigit = (digit: string) => {
-    if (pin.length >= 4) return;
-    const next = pin + digit;
+  const handleBackspace = useCallback(() => {
+    cancelPendingSubmit();
+    if (submittingRef.current) return;
+    const next = pinRef.current.slice(0, -1);
+    pinRef.current = next;
+    setError('');
     setPin(next);
-    setError('');
-    if (next.length === 4) {
-      setTimeout(() => submitPin(next), 90);
-    }
-  };
+  }, [cancelPendingSubmit]);
 
-  const handleBackspace = () => {
-    setError('');
-    setPin((prev) => prev.slice(0, -1));
-  };
-
-  const handleClear = () => {
+  const handleClear = useCallback(() => {
+    cancelPendingSubmit();
+    if (submittingRef.current) return;
+    pinRef.current = '';
     setError('');
     setPin('');
-  };
+  }, [cancelPendingSubmit]);
+
+  const handleModalClose = useCallback(() => {
+    cancelPendingSubmit();
+    submittingRef.current = false;
+    pinRef.current = '';
+    setPin('');
+    setError('');
+    closeRef.current();
+  }, [cancelPendingSubmit]);
 
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        handleModalClose();
         return;
       }
       if (/^[0-9]$/.test(e.key)) {
@@ -86,19 +131,22 @@ export const PinModal: React.FC<PinModalProps> = ({
         handleDigit(e.key);
         return;
       }
-      if (e.key === 'Backspace') {
+      if (e.key === 'Backspace' || e.key === 'Delete') {
         e.preventDefault();
         handleBackspace();
         return;
       }
-      if (e.key === 'Enter' && pin.length === 4) {
+      if (e.key === 'Enter') {
         e.preventDefault();
-        submitPin(pin);
+        if (pinRef.current.length === 4) {
+          submitPin(pinRef.current);
+        }
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [isOpen, handleDigit, handleBackspace, handleModalClose, submitPin]);
 
   if (!isOpen) return null;
 
@@ -124,7 +172,7 @@ export const PinModal: React.FC<PinModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleModalClose}
             aria-label="Close PIN keypad"
             className="rounded-full p-1.5 text-[#86868B] hover:bg-white/[0.08] hover:text-white transition-colors"
           >
@@ -158,13 +206,6 @@ export const PinModal: React.FC<PinModalProps> = ({
             ) : (
               <p className="text-xs text-[#86868B] text-center">
                 Enter your 4-digit PIN
-                {demoPinHint ? (
-                  <>
-                    {' '}
-                    <span aria-hidden="true">·</span>{' '}
-                    <span className="font-mono text-[#A1A1A6] tabular-nums">{demoPinHint}</span>
-                  </>
-                ) : null}
               </p>
             )}
           </div>

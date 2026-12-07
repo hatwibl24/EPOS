@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronRight, Eye, EyeOff, Plus, Search, Star, X } from 'lucide-react';
+import { ChevronRight, Plus, Search, Star, X } from 'lucide-react';
 import {
   AssistantManager,
   Branch,
@@ -19,6 +19,12 @@ import {
   formatTime,
   isSameDay,
 } from '../utils/format';
+import {
+  areSameStaffMember,
+  isSaleAttributedToWorker,
+  resolveCanonicalStaffId,
+  sortSalesNewestFirst,
+} from '../utils/posStoreHelpers';
 import { ReceiptModal } from './ReceiptModal';
 import { ManagementAnalysisTab } from './ManagementAnalysisTab';
 import { FloatingManagerAiChat } from './FloatingManagerAiChat';
@@ -211,7 +217,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   );
   const [workerPin, setWorkerPin] = useState('');
   const [workerFormError, setWorkerFormError] = useState('');
-  const [revealedPins, setRevealedPins] = useState<Record<string, boolean>>({});
   const [resetPinWorker, setResetPinWorker] = useState<{
     worker: Worker;
     storeId: string;
@@ -238,9 +243,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     Record<string, AssistantDraft>
   >({});
   const [assistantFormError, setAssistantFormError] = useState('');
-  const [revealedAssistantPins, setRevealedAssistantPins] = useState<
-    Record<string, boolean>
-  >({});
 
   // Sales log state
   const [salesSearch, setSalesSearch] = useState('');
@@ -266,12 +268,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           pin: existing.pin,
         };
       } else if (firstWorker) {
-        const slug = firstWorker.fullName.toLowerCase().replace(/\s+/g, '.');
         initial[st.id] = {
           mode: 'existing_worker',
           workerId: firstWorker.id,
           fullName: firstWorker.fullName,
-          contact: `${slug}@store.com`,
+          contact: '',
           pin: firstWorker.pin,
         };
       } else {
@@ -301,11 +302,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, needsAssistantManagers, dismissedAssistantPrompt]);
 
-  // Today's sales strictly for the manager's active branch
+  // Today's sales strictly for the manager's active branch, newest first
   const branchTodaysSales = useMemo(
     () =>
-      sales.filter(
-        (s) => s.branchId === managerBranch.id && isSameDay(s.createdAt)
+      sortSalesNewestFirst(
+        sales.filter(
+          (s) => s.branchId === managerBranch.id && isSameDay(s.createdAt)
+        )
       ),
     [sales, managerBranch.id]
   );
@@ -345,21 +348,27 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       { workerId: string; workerName: string; revenue: number; txCount: number }
     >();
     for (const sale of branchTodaysSales) {
-      const existing = map.get(sale.workerId);
+      const canonicalId = resolveCanonicalStaffId(
+        sale.workerId,
+        branchWorkers,
+        assistantManagers
+      );
+      const matchedWorker = branchWorkers.find((w) => w.id === canonicalId);
+      const existing = map.get(canonicalId);
       if (existing) {
         existing.revenue += sale.totalAmount;
         existing.txCount += 1;
       } else {
-        map.set(sale.workerId, {
-          workerId: sale.workerId,
-          workerName: sale.workerName,
+        map.set(canonicalId, {
+          workerId: canonicalId,
+          workerName: matchedWorker?.fullName ?? sale.workerName,
           revenue: sale.totalAmount,
           txCount: 1,
         });
       }
     }
     return Array.from(map.values()).sort((a, b) => b.revenue - a.revenue);
-  }, [branchTodaysSales]);
+  }, [branchTodaysSales, branchWorkers, assistantManagers]);
 
   const itemizedTodaysRevenue = useMemo(() => {
     const rows: Array<{
@@ -571,19 +580,25 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     return list;
   }, [isMultiStore, workers, activeStoreId, managerBranch.name, managerOwnedStores]);
 
-  // Dynamic Sales History across all scopes
+  // Dynamic Sales History across all scopes (always newest first)
   const scopedSales = useMemo(() => {
     if (!isMultiStore) {
-      return sales.map((s) => ({
+      return sortSalesNewestFirst(sales).map((s) => ({
         sale: s,
         scopeKey: `${activeStoreId}:${s.branchId}`,
         storeLabel: s.branchName,
+        canonicalWorkerId: resolveCanonicalStaffId(
+          s.workerId,
+          workers,
+          assistantManagers
+        ),
       }));
     }
     const all: Array<{
       sale: SaleRecord;
       scopeKey: string;
       storeLabel: string;
+      canonicalWorkerId: string;
     }> = [];
     for (const st of managerOwnedStores) {
       for (const s of st.sales) {
@@ -591,6 +606,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           sale: s,
           scopeKey: `${st.id}:${s.branchId}`,
           storeLabel: s.branchName,
+          canonicalWorkerId: resolveCanonicalStaffId(
+            s.workerId,
+            st.workers,
+            st.assistantManagers ?? []
+          ),
         });
       }
     }
@@ -598,18 +618,22 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       (a, b) =>
         new Date(b.sale.createdAt).getTime() - new Date(a.sale.createdAt).getTime()
     );
-  }, [isMultiStore, sales, activeStoreId, managerOwnedStores]);
+  }, [isMultiStore, sales, activeStoreId, workers, assistantManagers, managerOwnedStores]);
 
   const filteredSales = useMemo(() => {
     const q = salesSearch.trim().toLowerCase();
-    return scopedSales.filter(({ sale, scopeKey }) => {
+    return scopedSales.filter(({ sale, scopeKey, canonicalWorkerId }) => {
       if (isMultiStore && salesScopeFilter !== 'all' && scopeKey !== salesScopeFilter) {
         return false;
       }
       if (salesPaymentFilter !== 'all' && sale.paymentMethod !== salesPaymentFilter) {
         return false;
       }
-      if (salesWorkerFilter !== 'all' && sale.workerName !== salesWorkerFilter) {
+      if (
+        salesWorkerFilter !== 'all' &&
+        canonicalWorkerId !== salesWorkerFilter &&
+        sale.workerId !== salesWorkerFilter
+      ) {
         return false;
       }
       if (!q) return true;
@@ -633,15 +657,17 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     [filteredSales]
   );
 
-  const uniqueWorkerNamesInSales = useMemo(() => {
-    const set = new Set<string>();
+  const uniqueWorkerOptionsInSales = useMemo(() => {
+    const map = new Map<string, string>();
     for (const { worker } of scopedWorkers) {
-      set.add(worker.fullName);
+      map.set(worker.id, worker.fullName);
     }
-    for (const { sale } of scopedSales) {
-      set.add(sale.workerName);
+    for (const { sale, canonicalWorkerId } of scopedSales) {
+      if (!map.has(canonicalWorkerId)) {
+        map.set(canonicalWorkerId, sale.workerName);
+      }
     }
-    return Array.from(set);
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
   }, [scopedWorkers, scopedSales]);
 
   const handleOpenAddProductModal = () => {
@@ -756,6 +782,16 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       setWorkerFormError('Enter worker full name.');
       return;
     }
+    if (
+      targetScope.workers.some(
+        (w) =>
+          w.branchId === targetScope.branchId &&
+          w.fullName.trim().toLowerCase() === fullName.toLowerCase()
+      )
+    ) {
+      setWorkerFormError('A worker with that name already exists in this store.');
+      return;
+    }
     if (!/^\d{4}$/.test(pin)) {
       setWorkerFormError('PIN must be 4 digits.');
       return;
@@ -848,12 +884,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         if (!worker) {
           setAssistantFormError(
             `Select a staff member for ${st.storeConfig.storeName}.`
-          );
-          return;
-        }
-        if (!draft.contact.trim()) {
-          setAssistantFormError(
-            `Enter an email or phone for ${worker.fullName} (${st.storeConfig.storeName}).`
           );
           return;
         }
@@ -1492,8 +1522,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                         </thead>
                         <tbody className="divide-y divide-white/[0.06] text-sm">
                           {branchWorkers.map((w) => {
-                            const workerSales = branchTodaysSales.filter(
-                              (s) => s.workerId === w.id
+                            const workerSales = branchTodaysSales.filter((s) =>
+                              isSaleAttributedToWorker(s, w, assistantManagers)
                             );
                             const workerRev = workerSales.reduce(
                               (sum, s) => sum + s.totalAmount,
@@ -2220,9 +2250,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 <div className="divide-y divide-white/[0.06]">
                   {managerOwnedStores.map((st) => {
                     const asst = st.assistantManagers?.[0] ?? null;
-                    const isPinShown = asst
-                      ? Boolean(revealedAssistantPins[st.id])
-                      : false;
                     return (
                       <div
                         key={st.id}
@@ -2243,27 +2270,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                               <span className="text-white font-medium block">
                                 {asst.fullName}
                               </span>
-                              <span className="text-[#86868B]">{asst.contact}</span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setRevealedAssistantPins((prev) => ({
-                                  ...prev,
-                                  [st.id]: !prev[st.id],
-                                }))
-                              }
-                              className="inline-flex items-center gap-1.5 font-mono text-xs text-[#A1A1A6] hover:text-white"
-                            >
-                              <span className="tabular-nums">
-                                PIN: {isPinShown ? asst.pin : '••••'}
+                              <span className="text-[#86868B]">
+                                {asst.contact || 'PIN sign-in'}
                               </span>
-                              {isPinShown ? (
-                                <EyeOff className="h-3.5 w-3.5 text-[#86868B]" />
-                              ) : (
-                                <Eye className="h-3.5 w-3.5 text-[#86868B]" />
-                              )}
-                            </button>
+                            </div>
+                            <span className="font-mono text-xs text-[#86868B] tabular-nums">
+                              PIN: ••••
+                            </span>
                             <span className="text-[#30D158] font-medium">
                               Controls 1 store
                             </span>
@@ -2346,15 +2359,15 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </label>
                     <input
                       id="worker-pin"
-                      type="text"
+                      type="password"
                       inputMode="numeric"
                       maxLength={4}
                       value={workerPin}
                       onChange={(e) =>
                         setWorkerPin(e.target.value.replace(/\D/g, '').slice(0, 4))
                       }
-                      placeholder="4567"
-                      className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                      placeholder="••••"
+                      className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono tracking-widest text-white tabular-nums placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                     />
                   </div>
 
@@ -2381,7 +2394,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   ) : (
                     <div className="grid grid-cols-2 gap-2.5">
                       {scopedWorkers.map(({ worker: w, storeId, storeLabel }) => {
-                        const isRevealed = Boolean(revealedPins[w.id]);
                         const isActive = w.status === 'Active';
                         const storeObj = managerOwnedStores.find(
                           (s) => s.id === storeId
@@ -2392,14 +2404,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                             ? assistantManagers[0]
                             : undefined);
                         const isAssignedAssistant = Boolean(
-                          storeAssistant &&
-                            (storeAssistant.workerId === w.id ||
-                              (storeAssistant.branchId === w.branchId &&
-                                storeAssistant.pin === w.pin &&
-                                storeAssistant.fullName
-                                  .trim()
-                                  .toLowerCase() ===
-                                  w.fullName.trim().toLowerCase()))
+                          storeAssistant && areSameStaffMember(w, storeAssistant)
                         );
 
                         return (
@@ -2423,25 +2428,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                             </div>
 
                             <div className="flex items-center justify-between gap-1 text-[10px]">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setRevealedPins((prev) => ({
-                                    ...prev,
-                                    [w.id]: !prev[w.id],
-                                  }))
-                                }
-                                className="inline-flex items-center gap-1 font-mono text-[#A1A1A6] hover:text-white"
-                              >
-                                <span className="tabular-nums">
-                                  PIN: {isRevealed ? w.pin : '••••'}
-                                </span>
-                                {isRevealed ? (
-                                  <EyeOff className="h-3 w-3" />
-                                ) : (
-                                  <Eye className="h-3 w-3" />
-                                )}
-                              </button>
+                              <span className="font-mono text-[#86868B] tabular-nums">
+                                PIN: ••••
+                              </span>
                               <span
                                 className={`font-medium ${
                                   isActive ? 'text-[#30D158]' : 'text-[#FF453A]'
@@ -2461,23 +2450,19 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                 }}
                                 className="font-medium text-[#A1A1A6] hover:text-white"
                               >
-                                PIN
+                                Reset PIN
                               </button>
                               {!assistantManager && !isAssignedAssistant && (
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    const slug = w.fullName
-                                      .trim()
-                                      .toLowerCase()
-                                      .replace(/\s+/g, '.');
                                     onAssignAssistantManagers([
                                       {
                                         storeId,
                                         branchId: w.branchId,
                                         workerId: w.id,
                                         fullName: w.fullName,
-                                        contact: `${slug}@store.com`,
+                                        contact: '',
                                         pin: w.pin,
                                       },
                                     ]);
@@ -2534,7 +2519,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           </tr>
                         ) : (
                           scopedWorkers.map(({ worker: w, storeId, storeLabel }) => {
-                            const isRevealed = Boolean(revealedPins[w.id]);
                             const isActive = w.status === 'Active';
                             const storeObj = managerOwnedStores.find(
                               (s) => s.id === storeId
@@ -2545,14 +2529,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                 ? assistantManagers[0]
                                 : undefined);
                             const isAssignedAssistant = Boolean(
-                              storeAssistant &&
-                                (storeAssistant.workerId === w.id ||
-                                  (storeAssistant.branchId === w.branchId &&
-                                    storeAssistant.pin === w.pin &&
-                                    storeAssistant.fullName
-                                      .trim()
-                                      .toLowerCase() ===
-                                      w.fullName.trim().toLowerCase()))
+                              storeAssistant && areSameStaffMember(w, storeAssistant)
                             );
 
                             return (
@@ -2574,25 +2551,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                   </td>
                                 )}
                                 <td className="py-3.5 px-3">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setRevealedPins((prev) => ({
-                                        ...prev,
-                                        [w.id]: !prev[w.id],
-                                      }))
-                                    }
-                                    className="inline-flex items-center gap-1.5 font-mono text-xs text-[#A1A1A6] hover:text-white"
-                                  >
-                                    <span className="tabular-nums">
-                                      {isRevealed ? w.pin : '••••'}
-                                    </span>
-                                    {isRevealed ? (
-                                      <EyeOff className="h-3.5 w-3.5 text-[#86868B]" />
-                                    ) : (
-                                      <Eye className="h-3.5 w-3.5 text-[#86868B]" />
-                                    )}
-                                  </button>
+                                  <span className="font-mono text-xs text-[#86868B] tabular-nums">
+                                    ••••
+                                  </span>
                                 </td>
                                 <td className="py-3.5 px-3">
                                   <span
@@ -2609,17 +2570,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          const slug = w.fullName
-                                            .trim()
-                                            .toLowerCase()
-                                            .replace(/\s+/g, '.');
                                           onAssignAssistantManagers([
                                             {
                                               storeId,
                                               branchId: w.branchId,
                                               workerId: w.id,
                                               fullName: w.fullName,
-                                              contact: `${slug}@store.com`,
+                                              contact: '',
                                               pin: w.pin,
                                             },
                                           ]);
@@ -2749,9 +2706,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 }`}
               >
                 <option value="all">All Cashiers</option>
-                {uniqueWorkerNamesInSales.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
+                {uniqueWorkerOptionsInSales.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.name}
                   </option>
                 ))}
               </select>
@@ -3340,14 +3297,14 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </label>
                 <input
                   id="new-pin-input"
-                  type="text"
+                  type="password"
                   inputMode="numeric"
                   maxLength={4}
                   value={newWorkerPin}
                   onChange={(e) =>
                     setNewWorkerPin(e.target.value.replace(/\D/g, '').slice(0, 4))
                   }
-                  placeholder="1234"
+                  placeholder="••••"
                   className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-center text-xl font-mono tracking-widest text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
                 />
               </div>
@@ -3464,166 +3421,160 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                         <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/[0.05]">
                           <button
                             type="button"
-                            onClick={() => {
-                              const selected =
-                                st.workers.find((w) => w.id === draft.workerId) ??
-                                st.workers[0];
-                              const slug = selected.fullName
-                                .toLowerCase()
-                                .replace(/\s+/g, '.');
-                              updateDraft({
-                                mode: 'existing_worker',
-                                workerId: selected.id,
-                                fullName: selected.fullName,
-                                contact: draft.contact || `${slug}@store.com`,
-                                pin: selected.pin,
-                              });
-                            }}
-                            className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
-                              draft.mode === 'existing_worker'
-                                ? 'bg-[#2C2C2E] text-white'
-                                : 'text-[#86868B] hover:text-white'
-                            }`}
-                          >
-                            Select Existing Staff
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateDraft({
-                                mode: 'new',
-                              })
-                            }
-                            className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
-                              draft.mode === 'new'
-                                ? 'bg-[#2C2C2E] text-white'
-                                : 'text-[#86868B] hover:text-white'
-                            }`}
-                          >
-                            New Assistant Manager
-                          </button>
-                        </div>
-                      )}
-
-                      {draft.mode === 'existing_worker' && hasWorkers ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div className="sm:col-span-1">
-                            <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
-                              Staff Member
-                            </label>
-                            <select
-                              value={draft.workerId}
-                              onChange={(e) => {
-                                const w = st.workers.find(
-                                  (wk) => wk.id === e.target.value
-                                );
-                                if (!w) return;
-                                const slug = w.fullName
-                                  .toLowerCase()
-                                  .replace(/\s+/g, '.');
+                              onClick={() => {
+                                const selected =
+                                  st.workers.find((w) => w.id === draft.workerId) ??
+                                  st.workers[0];
                                 updateDraft({
-                                  workerId: w.id,
-                                  fullName: w.fullName,
-                                  contact: `${slug}@store.com`,
-                                  pin: w.pin,
+                                  mode: 'existing_worker',
+                                  workerId: selected.id,
+                                  fullName: selected.fullName,
+                                  contact: draft.contact,
+                                  pin: selected.pin,
                                 });
                               }}
-                              className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs text-white focus:outline-none focus:border-[#0A84FF]"
+                              className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
+                                draft.mode === 'existing_worker'
+                                  ? 'bg-[#2C2C2E] text-white'
+                                  : 'text-[#86868B] hover:text-white'
+                              }`}
                             >
-                              {st.workers.map((w) => (
-                                <option key={w.id} value={w.id}>
-                                  {w.fullName} ({w.role})
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
-                              Email or Phone
-                            </label>
-                            <input
-                              type="text"
-                              value={draft.contact}
-                              onChange={(e) =>
-                                updateDraft({ contact: e.target.value })
-                              }
-                              placeholder="assistant@store.com"
-                              className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
-                              4-Digit PIN
-                            </label>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              maxLength={4}
-                              value={draft.pin}
-                              onChange={(e) =>
+                              Select Existing Staff
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
                                 updateDraft({
-                                  pin: e.target.value
-                                    .replace(/\D/g, '')
-                                    .slice(0, 4),
+                                  mode: 'new',
                                 })
                               }
-                              placeholder="1234"
-                              className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs font-mono text-white tabular-nums placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
-                            />
+                              className={`rounded-lg py-1.5 text-xs font-medium transition-colors ${
+                                draft.mode === 'new'
+                                  ? 'bg-[#2C2C2E] text-white'
+                                  : 'text-[#86868B] hover:text-white'
+                              }`}
+                            >
+                              New Assistant Manager
+                            </button>
                           </div>
-                        </div>
-                      ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          <div>
-                            <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
-                              Full Name
-                            </label>
-                            <input
-                              type="text"
-                              value={draft.fullName}
-                              onChange={(e) =>
-                                updateDraft({ fullName: e.target.value })
-                              }
-                              placeholder="e.g. Peter Kato"
-                              className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
-                            />
+                        )}
+
+                        {draft.mode === 'existing_worker' && hasWorkers ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div className="sm:col-span-1">
+                              <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
+                                Staff Member
+                              </label>
+                              <select
+                                value={draft.workerId}
+                                onChange={(e) => {
+                                  const w = st.workers.find(
+                                    (wk) => wk.id === e.target.value
+                                  );
+                                  if (!w) return;
+                                  updateDraft({
+                                    workerId: w.id,
+                                    fullName: w.fullName,
+                                    contact: '',
+                                    pin: w.pin,
+                                  });
+                                }}
+                                className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs text-white focus:outline-none focus:border-[#0A84FF]"
+                              >
+                                {st.workers.map((w) => (
+                                  <option key={w.id} value={w.id}>
+                                    {w.fullName} ({w.role})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
+                                Email or Phone (optional)
+                              </label>
+                              <input
+                                type="text"
+                                value={draft.contact}
+                                onChange={(e) =>
+                                  updateDraft({ contact: e.target.value })
+                                }
+                                placeholder="email or phone"
+                                className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
+                                4-Digit PIN
+                              </label>
+                              <input
+                                type="password"
+                                inputMode="numeric"
+                                maxLength={4}
+                                value={draft.pin}
+                                onChange={(e) =>
+                                  updateDraft({
+                                    pin: e.target.value
+                                      .replace(/\D/g, '')
+                                      .slice(0, 4),
+                                  })
+                                }
+                                placeholder="••••"
+                                className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs font-mono tracking-widest text-white tabular-nums placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                              />
+                            </div>
                           </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
-                              Email or Phone
-                            </label>
-                            <input
-                              type="text"
-                              value={draft.contact}
-                              onChange={(e) =>
-                                updateDraft({ contact: e.target.value })
-                              }
-                              placeholder="peter@store.com"
-                              className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
-                            />
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                            <div>
+                              <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
+                                Full Name
+                              </label>
+                              <input
+                                type="text"
+                                value={draft.fullName}
+                                onChange={(e) =>
+                                  updateDraft({ fullName: e.target.value })
+                                }
+                                placeholder="e.g. Peter Kato"
+                                className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
+                                Email or Phone
+                              </label>
+                              <input
+                                type="text"
+                                value={draft.contact}
+                                onChange={(e) =>
+                                  updateDraft({ contact: e.target.value })
+                                }
+                                placeholder="email or phone"
+                                className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
+                                4-Digit PIN
+                              </label>
+                              <input
+                                type="password"
+                                inputMode="numeric"
+                                maxLength={4}
+                                value={draft.pin}
+                                onChange={(e) =>
+                                  updateDraft({
+                                    pin: e.target.value
+                                      .replace(/\D/g, '')
+                                      .slice(0, 4),
+                                  })
+                                }
+                                placeholder="••••"
+                                className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs font-mono tracking-widest text-white tabular-nums placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                              />
+                            </div>
                           </div>
-                          <div>
-                            <label className="block text-[11px] font-medium text-[#A1A1A6] mb-1">
-                              4-Digit PIN
-                            </label>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              maxLength={4}
-                              value={draft.pin}
-                              onChange={(e) =>
-                                updateDraft({
-                                  pin: e.target.value
-                                    .replace(/\D/g, '')
-                                    .slice(0, 4),
-                                })
-                              }
-                              placeholder="4321"
-                              className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3 py-2 text-xs font-mono text-white tabular-nums placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
-                            />
-                          </div>
-                        </div>
-                      )}
+                        )}
                     </div>
                   );
                 })}

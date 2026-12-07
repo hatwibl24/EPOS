@@ -12,6 +12,10 @@ import {
   isSameDay,
 } from '../utils/format';
 import { ReceiptModal } from './ReceiptModal';
+import {
+  resolveCanonicalStaffId,
+  sortSalesNewestFirst,
+} from '../utils/posStoreHelpers';
 
 interface StoreAnalysisRow {
   storeId: string;
@@ -225,10 +229,16 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
     for (const st of stores) {
       for (const sale of st.sales) {
         if (!isSameDay(sale.createdAt)) continue;
-        const k = `${st.id}:${sale.workerId}`;
+        const canonicalId = resolveCanonicalStaffId(
+          sale.workerId,
+          st.workers,
+          st.assistantManagers ?? []
+        );
+        const matchedWorker = st.workers.find((w) => w.id === canonicalId);
+        const k = `${st.id}:${canonicalId}`;
         const prev = map.get(k) ?? {
           key: k,
-          name: sale.workerName,
+          name: matchedWorker?.fullName ?? sale.workerName,
           storeName: st.storeConfig.storeName,
           sales: 0,
           revenue: 0,
@@ -252,10 +262,11 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
     if (!auditedStore) return null;
 
     const currency = auditedStore.storeConfig.currency;
-    const periodSales =
+    const periodSales = sortSalesNewestFirst(
       auditPeriod === 'today'
         ? auditedStore.sales.filter((s) => isSameDay(s.createdAt))
-        : auditedStore.sales;
+        : auditedStore.sales
+    );
 
     const filteredLedgerSales = periodSales.filter((s) => {
       if (
@@ -363,9 +374,15 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         }
       }
 
-      const workerEntry = staffMap.get(sale.workerId) ?? {
-        workerId: sale.workerId,
-        name: sale.workerName,
+      const canonicalId = resolveCanonicalStaffId(
+        sale.workerId,
+        auditedStore.workers,
+        auditedStore.assistantManagers ?? []
+      );
+      const matchedWorker = auditedStore.workers.find((w) => w.id === canonicalId);
+      const workerEntry = staffMap.get(canonicalId) ?? {
+        workerId: canonicalId,
+        name: matchedWorker?.fullName ?? sale.workerName,
         role: 'Staff',
         status: 'Active',
         receiptCount: 0,
@@ -385,7 +402,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
       } else if (sale.paymentMethod === 'Mobile Money') {
         workerEntry.momoCollected += sale.totalAmount;
       }
-      staffMap.set(sale.workerId, workerEntry);
+      staffMap.set(canonicalId, workerEntry);
 
       sale.items.forEach((item, idx) => {
         if (item.isUnlisted) {

@@ -19,6 +19,11 @@ import {
 } from '../utils/format';
 import { ReceiptModal } from './ReceiptModal';
 import { BrandMark } from './BrandMark';
+import {
+  areSameStaffMember,
+  resolveCanonicalStaffId,
+  sortSalesNewestFirst,
+} from '../utils/posStoreHelpers';
 
 type AssistantDashboardTab = 'progress' | 'inventory' | 'sales';
 
@@ -28,6 +33,7 @@ interface AssistantManagerDashboardProps {
   products: Product[];
   sales: SaleRecord[];
   workers: Worker[];
+  assistantManagers?: AssistantManager[];
   currency?: string;
   headerCenter?: React.ReactNode;
   onSignOut: () => void;
@@ -41,6 +47,7 @@ export const AssistantManagerDashboard: React.FC<
   products,
   sales,
   workers,
+  assistantManagers = [],
   currency = 'UGX',
   headerCenter,
   onSignOut,
@@ -56,11 +63,19 @@ export const AssistantManagerDashboard: React.FC<
     null
   );
 
-  // Scope strictly to this assistant manager's single store/branch
+  // Scope strictly to this assistant manager's single store/branch, newest first
   const branchSales = useMemo(
-    () => sales.filter((s) => s.branchId === branch.id),
+    () => sortSalesNewestFirst(sales.filter((s) => s.branchId === branch.id)),
     [sales, branch.id]
   );
+
+  const allAssistants = useMemo(() => {
+    const list = [...assistantManagers];
+    if (!list.some((am) => am.id === assistant.id)) {
+      list.push(assistant);
+    }
+    return list;
+  }, [assistantManagers, assistant]);
 
   const todaysSales = useMemo(
     () => branchSales.filter((s) => isSameDay(s.createdAt)),
@@ -148,11 +163,10 @@ export const AssistantManagerDashboard: React.FC<
 
     // Seed active workers in this branch so even workers with 0 sales appear clearly
     for (const w of branchWorkers) {
-      const isAsst =
-        assistant.workerId === w.id ||
-        (assistant.pin === w.pin &&
-          assistant.fullName.trim().toLowerCase() ===
-            w.fullName.trim().toLowerCase());
+      const isAsst = areSameStaffMember(w, {
+        ...assistant,
+        branchId: assistant.branchId || branch.id,
+      });
       map.set(w.id, {
         workerId: w.id,
         workerName: w.fullName,
@@ -166,11 +180,19 @@ export const AssistantManagerDashboard: React.FC<
     }
 
     for (const s of todaysSales) {
-      const existing = map.get(s.workerId) ?? {
-        workerId: s.workerId,
-        workerName: s.workerName,
+      const canonicalId = resolveCanonicalStaffId(
+        s.workerId,
+        branchWorkers,
+        allAssistants
+      );
+      const matchedWorker = branchWorkers.find((w) => w.id === canonicalId);
+      const existing = map.get(canonicalId) ?? {
+        workerId: canonicalId,
+        workerName: matchedWorker?.fullName ?? s.workerName,
         roleLabel:
-          s.workerId === assistant.id ? 'Assistant Manager' : 'Staff',
+          canonicalId === assistant.id || canonicalId === assistant.workerId
+            ? 'Assistant Manager'
+            : 'Staff',
         receiptCount: 0,
         unitsSold: 0,
         cashTotal: 0,
@@ -187,13 +209,13 @@ export const AssistantManagerDashboard: React.FC<
         existing.momoTotal += s.totalAmount;
       }
       existing.totalRevenue += s.totalAmount;
-      map.set(s.workerId, existing);
+      map.set(canonicalId, existing);
     }
 
     return Array.from(map.values()).sort(
       (a, b) => b.totalRevenue - a.totalRevenue
     );
-  }, [branchWorkers, todaysSales, assistant]);
+  }, [branchWorkers, todaysSales, assistant, branch.id, allAssistants]);
 
   const activeSellersToday = useMemo(
     () => staffProgress.filter((sp) => sp.receiptCount > 0),
@@ -249,19 +271,31 @@ export const AssistantManagerDashboard: React.FC<
       sellerMap.set(w.id, w.fullName);
     }
     for (const s of branchSales) {
-      if (!sellerMap.has(s.workerId)) {
-        sellerMap.set(s.workerId, s.workerName);
+      const canonicalId = resolveCanonicalStaffId(
+        s.workerId,
+        branchWorkers,
+        allAssistants
+      );
+      if (!sellerMap.has(canonicalId)) {
+        sellerMap.set(canonicalId, s.workerName);
       }
     }
     return Array.from(sellerMap.entries()).map(([id, name]) => ({ id, name }));
-  }, [branchWorkers, branchSales]);
+  }, [branchWorkers, branchSales, allAssistants]);
 
   // Filtered sales
   const filteredSales = useMemo(() => {
     const q = salesSearch.trim().toLowerCase();
     return branchSales.filter((s) => {
-      if (salesWorkerFilter !== 'all' && s.workerId !== salesWorkerFilter) {
-        return false;
+      if (salesWorkerFilter !== 'all') {
+        const canonicalId = resolveCanonicalStaffId(
+          s.workerId,
+          branchWorkers,
+          allAssistants
+        );
+        if (canonicalId !== salesWorkerFilter && s.workerId !== salesWorkerFilter) {
+          return false;
+        }
       }
       if (
         salesPaymentFilter !== 'all' &&
@@ -276,7 +310,14 @@ export const AssistantManagerDashboard: React.FC<
         s.items.some((i) => i.name.toLowerCase().includes(q))
       );
     });
-  }, [branchSales, salesSearch, salesWorkerFilter, salesPaymentFilter]);
+  }, [
+    branchSales,
+    branchWorkers,
+    allAssistants,
+    salesSearch,
+    salesWorkerFilter,
+    salesPaymentFilter,
+  ]);
 
   const filteredSalesTotal = useMemo(
     () => filteredSales.reduce((sum, s) => sum + s.totalAmount, 0),

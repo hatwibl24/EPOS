@@ -9,6 +9,10 @@ import {
   WorkerStatus,
 } from '../types/pos';
 import { formatCurrency, isSameDay } from '../utils/format';
+import {
+  isSaleAttributedToWorker,
+  sortSalesNewestFirst,
+} from '../utils/posStoreHelpers';
 
 interface ChatMessage {
   id: string;
@@ -318,13 +322,16 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
         });
 
         const staff = st.workers.map((w) => {
-          const workerToday = todaySales.filter((s) => s.workerId === w.id);
-          const workerAll = st.sales.filter((s) => s.workerId === w.id);
+          const workerToday = todaySales.filter((s) =>
+            isSaleAttributedToWorker(s, w, st.assistantManagers ?? [])
+          );
+          const workerAll = st.sales.filter((s) =>
+            isSaleAttributedToWorker(s, w, st.assistantManagers ?? [])
+          );
           return {
             fullName: w.fullName,
             role: w.role,
             status: w.status,
-            pin: w.pin,
             salesTodayCount: workerToday.length,
             revenueToday: workerToday.reduce(
               (sum, s) => sum + s.totalAmount,
@@ -338,20 +345,22 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
           };
         });
 
-        const recentReceipts = st.sales.slice(0, 40).map((s) => ({
-          receiptNumber: s.receiptNumber,
-          createdAt: s.createdAt,
-          soldBy: s.workerName,
-          paymentMethod: s.mobileMoneyProvider ?? s.paymentMethod,
-          totalAmount: s.totalAmount,
-          amountTendered: s.amountTendered,
-          changeDue: s.changeDue,
-          items: s.items.map((i) => ({
-            name: i.name,
-            qty: i.quantity,
-            subtotal: i.subtotal,
-          })),
-        }));
+        const recentReceipts = sortSalesNewestFirst(st.sales)
+          .slice(0, 40)
+          .map((s) => ({
+            receiptNumber: s.receiptNumber,
+            createdAt: s.createdAt,
+            soldBy: s.workerName,
+            paymentMethod: s.mobileMoneyProvider ?? s.paymentMethod,
+            totalAmount: s.totalAmount,
+            amountTendered: s.amountTendered,
+            changeDue: s.changeDue,
+            items: s.items.map((i) => ({
+              name: i.name,
+              qty: i.quantity,
+              subtotal: i.subtotal,
+            })),
+          }));
 
         return {
           storeName: st.storeConfig.storeName,
@@ -411,6 +420,20 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
         if (!fullName) {
           return { result: { ok: false, error: 'Worker full name is required.' } };
         }
+        if (
+          store.workers.some(
+            (w) =>
+              w.branchId === branchId &&
+              w.fullName.trim().toLowerCase() === fullName.toLowerCase()
+          )
+        ) {
+          return {
+            result: {
+              ok: false,
+              error: `A worker named "${fullName}" already exists in ${store.storeConfig.storeName}.`,
+            },
+          };
+        }
         if (!/^\d{4}$/.test(pin)) {
           // Generate a clean unused 4-digit PIN
           const used = new Set(store.workers.map((w) => w.pin));
@@ -425,7 +448,7 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
           return {
             result: {
               ok: false,
-              error: `PIN ${pin} is already used by another worker in ${store.storeConfig.storeName}. Ask the manager for a different 4-digit PIN.`,
+              error: `That PIN is already used by another worker in ${store.storeConfig.storeName}. Ask the manager for a different 4-digit PIN.`,
             },
           };
         }
@@ -447,9 +470,8 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
             storeName: store.storeConfig.storeName,
             fullName,
             role,
-            pin,
           },
-          actionLabel: `Added ${fullName} (${role}, PIN ${pin})`,
+          actionLabel: `Added ${fullName} (${role})`,
         };
       }
 
@@ -644,17 +666,16 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
         );
 
         const fullName = matchedWorker ? matchedWorker.fullName : query;
-        const slug = fullName.toLowerCase().replace(/\s+/g, '.');
         const contact =
           typeof args.contact === 'string' && args.contact.trim()
             ? args.contact.trim()
-            : `${slug}@store.com`;
+            : '';
         const pinCandidate = String(args.pin ?? '')
           .replace(/\D/g, '')
           .slice(0, 4);
         const pin = /^\d{4}$/.test(pinCandidate)
           ? pinCandidate
-          : matchedWorker?.pin ?? '1234';
+          : matchedWorker?.pin ?? '1001';
 
         onAssignAssistantManagers([
           {
@@ -672,8 +693,7 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
             ok: true,
             storeName: store.storeConfig.storeName,
             assistantManager: fullName,
-            contact,
-            pin,
+            contact: contact || 'PIN sign-in',
           },
           actionLabel: `Assigned ${fullName} as Assistant Mgr`,
         };
