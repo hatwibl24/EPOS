@@ -171,8 +171,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   return (
     <div className="min-h-screen bg-black text-[#F5F5F7] flex flex-col">
-      {/* Minimal Header */}
-      <header className="border-b border-white/[0.08] bg-black/80 backdrop-blur-xl">
+      {/* Minimal Header (Desktop/Tablet) */}
+      <header className="hidden sm:block border-b border-white/[0.08] bg-black/80 backdrop-blur-xl">
         <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
           <span className="inline-flex items-center gap-2 text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap">
             <BrandMark className="h-4 w-4 text-white shrink-0" />
@@ -189,13 +189,34 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         </div>
       </header>
 
+      {/* Mobile Top Action (no header bar) */}
+      <div className="sm:hidden flex items-center justify-end px-4 pt-4">
+        <button
+          type="button"
+          onClick={onGoToSignup}
+          className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap py-1.5"
+        >
+          Register Store
+        </button>
+      </div>
+
       {/* Main Centered Sign In */}
-      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-8 sm:py-12">
+      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 pt-3 pb-8 sm:py-12">
         <div className="w-full max-w-md">
           <div className="text-center mb-6 sm:mb-8">
-            <h1 className="text-3xl sm:text-4xl font-display font-semibold tracking-[-0.03em] text-white">
-              Sign in
-            </h1>
+            <div className="flex items-center justify-center gap-3">
+              <h1 className="text-3xl sm:text-4xl font-display font-semibold tracking-[-0.03em] text-white">
+                Sign in
+              </h1>
+              <span
+                className="sm:hidden h-5 w-px bg-white/[0.16] shrink-0"
+                aria-hidden="true"
+              />
+              <span className="sm:hidden inline-flex items-center gap-1.5 text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap">
+                <BrandMark className="h-4 w-4 text-white shrink-0" />
+                Point of Sale
+              </span>
+            </div>
             <p className="text-sm text-[#86868B] mt-2">
               {roleTab === 'manager'
                 ? 'Full access to store overview, inventory, team, and sales.'
