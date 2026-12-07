@@ -159,6 +159,11 @@ export default function App() {
       estimatedGoodsCount: payload.estimatedGoodsCount,
       ...(payload.weeklyTarget ? { weeklyTarget: payload.weeklyTarget } : {}),
       acceptedPaymentMethods: payload.acceptedPaymentMethods,
+      ...(payload.acceptedMobileMoneyProviders
+        ? { acceptedMobileMoneyProviders: payload.acceptedMobileMoneyProviders }
+        : {}),
+      inventoryStartMode: payload.inventoryStartMode,
+      hardwareSetup: payload.hardwareSetup,
     };
 
     const branches: Branch[] = [primaryBranch];
@@ -173,7 +178,17 @@ export default function App() {
           employeeCount: extra.employeeCount,
           estimatedGoodsCount: extra.estimatedGoodsCount,
           ...(extra.weeklyTarget ? { weeklyTarget: extra.weeklyTarget } : {}),
-          acceptedPaymentMethods: payload.acceptedPaymentMethods,
+          acceptedPaymentMethods:
+            extra.acceptedPaymentMethods.length > 0
+              ? extra.acceptedPaymentMethods
+              : payload.acceptedPaymentMethods,
+          ...(extra.acceptedMobileMoneyProviders
+            ? { acceptedMobileMoneyProviders: extra.acceptedMobileMoneyProviders }
+            : {}),
+          ...(extra.inventoryStartMode
+            ? { inventoryStartMode: extra.inventoryStartMode }
+            : {}),
+          ...(extra.hardwareSetup ? { hardwareSetup: extra.hardwareSetup } : {}),
         });
       }
     });
@@ -208,20 +223,37 @@ export default function App() {
     let sales: SaleRecord[] = [];
     let heldCarts: HeldCart[] = [];
 
-    if (payload.includeSampleData) {
+    if (payload.workers && payload.workers.length > 0) {
+      workers = payload.workers.map((w, idx) => ({
+        id: `${storeId}-wrk-${idx + 1}`,
+        fullName: w.fullName,
+        branchId: branches[w.branchIndex]?.id ?? branch1Id,
+        role: w.role,
+        pin: w.pin,
+        status: 'Active',
+      }));
+    } else if (payload.includeSampleData) {
       workers = SEED_WORKERS.map((w, idx) => ({
         ...w,
         id: `${storeId}-wrk-${idx + 1}`,
         branchId: branches[idx % branches.length]?.id ?? branches[0].id,
       }));
+    }
 
+    if (payload.includeSampleData) {
       products = SEED_PRODUCTS.map((p, idx) => {
         const stockByBranch: Record<string, number> = {};
         branches.forEach((b, bIdx) => {
-          stockByBranch[b.id] =
-            bIdx === 0
-              ? p.stockByBranch['branch-downtown'] ?? 20
-              : p.stockByBranch['branch-kisementi'] ?? 15;
+          const branchWantsSample =
+            (b.inventoryStartMode ?? payload.inventoryStartMode) === 'sample';
+          if (branchWantsSample) {
+            stockByBranch[b.id] =
+              bIdx === 0
+                ? p.stockByBranch['branch-downtown'] ?? 20
+                : p.stockByBranch['branch-kisementi'] ?? 15;
+          } else {
+            stockByBranch[b.id] = 0;
+          }
         });
         return {
           ...p,
@@ -235,11 +267,17 @@ export default function App() {
           branches.length > 1 && s.branchId === 'branch-kisementi'
             ? branches[1]
             : branches[0];
+        const branchWorker = workers.find(
+          (w) => w.branchId === mappedBranch.id
+        );
         return {
           ...s,
           id: `${storeId}-sale-${idx + 1}`,
           branchId: mappedBranch.id,
           branchName: mappedBranch.name,
+          ...(branchWorker
+            ? { workerId: branchWorker.id, workerName: branchWorker.fullName }
+            : {}),
         };
       });
 
@@ -251,21 +289,32 @@ export default function App() {
     }
 
     const newStoreAssistants: AssistantManager[] = [];
-    const newStoreAssignment = payload.assistantAssignments?.find(
+    const newStoreAssignments = (payload.assistantAssignments ?? []).filter(
       (a) => a.storeId === 'NEW_STORE'
     );
-    if (newStoreAssignment) {
+    newStoreAssignments.forEach((assignment, idx) => {
+      const targetBranchId =
+        branches[assignment.branchIndex ?? 0]?.id ?? branch1Id;
+      const matchedWorker = workers.find(
+        (w) =>
+          w.branchId === targetBranchId &&
+          w.pin === assignment.pin &&
+          w.fullName.trim().toLowerCase() ===
+            assignment.fullName.trim().toLowerCase()
+      );
       newStoreAssistants.push({
-        id: `${storeId}-asst-1`,
-        ...(newStoreAssignment.workerId
-          ? { workerId: newStoreAssignment.workerId }
+        id: `${storeId}-asst-${idx + 1}`,
+        ...(matchedWorker
+          ? { workerId: matchedWorker.id }
+          : assignment.workerId
+          ? { workerId: assignment.workerId }
           : {}),
-        fullName: newStoreAssignment.fullName,
-        contact: newStoreAssignment.contact,
-        pin: newStoreAssignment.pin,
-        branchId: branch1Id,
+        fullName: assignment.fullName,
+        contact: assignment.contact,
+        pin: assignment.pin,
+        branchId: targetBranchId,
       });
-    }
+    });
 
     const newStore: StoreWorkspace = {
       id: storeId,
@@ -791,6 +840,7 @@ export default function App() {
           activeStore.storeConfig.acceptedPaymentMethods
         }
         acceptedMomoProviders={
+          activeBranch.acceptedMobileMoneyProviders ??
           activeStore.storeConfig.acceptedMobileMoneyProviders
         }
         onLockTerminal={handleLockTerminal}
@@ -860,6 +910,7 @@ export default function App() {
             activeStore.storeConfig.acceptedPaymentMethods
           }
           acceptedMomoProviders={
+            activeBranch.acceptedMobileMoneyProviders ??
             activeStore.storeConfig.acceptedMobileMoneyProviders
           }
           roleSubtitle="Assistant Mgr"

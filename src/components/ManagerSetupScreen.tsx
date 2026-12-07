@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Banknote,
@@ -14,18 +14,22 @@ import {
   ShoppingBag,
   Smartphone,
   Trash2,
+  UserCheck,
+  Users,
 } from 'lucide-react';
 import {
   InventoryStartMode,
   ManagerProfile,
   PaymentMethod,
   StoreWorkspace,
+  WorkerRole,
 } from '../types/pos';
 import { BrandMark } from './BrandMark';
 
 export interface AssistantManagerAssignment {
   storeId: string; // 'NEW_STORE' for the store being created
-  branchId: string; // 'NEW_BRANCH' for the new store's primary branch
+  branchId: string; // 'NEW_BRANCH' for the new store's branch
+  branchIndex?: number;
   mode: 'existing_worker' | 'new';
   workerId?: string;
   fullName: string;
@@ -42,6 +46,19 @@ export interface ExtraBranchPayload {
   estimatedGoodsCount: number;
   weeklyTarget?: number;
   acceptedPaymentMethods: PaymentMethod[];
+  acceptedMobileMoneyProviders?: ('MTN MoMo' | 'Airtel Money')[];
+  inventoryStartMode?: InventoryStartMode;
+  hardwareSetup?: {
+    cameraBarcodeScanner: boolean;
+    thermalPrinter: boolean;
+  };
+}
+
+export interface SignupWorkerPayload {
+  branchIndex: number;
+  fullName: string;
+  role: WorkerRole;
+  pin: string;
 }
 
 export interface ManagerSignupPayload {
@@ -65,6 +82,7 @@ export interface ManagerSignupPayload {
     thermalPrinter: boolean;
   };
   extraBranches?: ExtraBranchPayload[];
+  workers?: SignupWorkerPayload[];
   includeSampleData: boolean;
   assistantAssignments?: AssistantManagerAssignment[];
 }
@@ -86,6 +104,34 @@ type CheckoutPaymentOption =
   | 'Airtel Money'
   | 'Bank Card'
   | 'Credit';
+
+interface BranchCheckoutConfig {
+  selectedPaymentOptions: CheckoutPaymentOption[];
+  inventoryStartMode: InventoryStartMode;
+  cameraBarcodeScanner: boolean;
+  thermalPrinter: boolean;
+}
+
+interface WorkerSlotDraft {
+  id: string;
+  fullName: string;
+  role: WorkerRole;
+  pin: string;
+}
+
+interface AssistantPopupTarget {
+  key: string;
+  storeId: string;
+  branchId: string;
+  branchIndex?: number;
+  label: string;
+  candidates: {
+    id: string;
+    fullName: string;
+    role: string;
+    pin: string;
+  }[];
+}
 
 interface ManagerSetupScreenProps {
   existingManager?: ManagerProfile | null;
@@ -113,6 +159,7 @@ const PHASE_LABELS = [
   'Store Information',
   'Checkout & Launch',
   'Verify Email',
+  'Staff Setup',
 ] as const;
 
 const PAYMENT_OPTION_CARDS: {
@@ -166,8 +213,46 @@ function createEmptyStoreDraft(id: string): StoreUnitDraft {
   };
 }
 
+function createDefaultCheckoutConfig(): BranchCheckoutConfig {
+  return {
+    selectedPaymentOptions: [],
+    inventoryStartMode: 'sample',
+    cameraBarcodeScanner: true,
+    thermalPrinter: false,
+  };
+}
+
 function generateSixDigitCode(): string {
   return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+function derivePaymentMethods(selectedOptions: CheckoutPaymentOption[]): {
+  methods: PaymentMethod[];
+  momoProviders: ('MTN MoMo' | 'Airtel Money')[];
+} {
+  const methods: PaymentMethod[] = [];
+  const momoProviders: ('MTN MoMo' | 'Airtel Money')[] = [];
+
+  if (selectedOptions.includes('Cash')) {
+    methods.push('Cash');
+  }
+  if (selectedOptions.includes('MTN MoMo')) {
+    momoProviders.push('MTN MoMo');
+  }
+  if (selectedOptions.includes('Airtel Money')) {
+    momoProviders.push('Airtel Money');
+  }
+  if (momoProviders.length > 0) {
+    methods.push('Mobile Money');
+  }
+  if (selectedOptions.includes('Bank Card')) {
+    methods.push('Card');
+  }
+  if (selectedOptions.includes('Credit')) {
+    methods.push('Credit');
+  }
+
+  return { methods, momoProviders };
 }
 
 export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
@@ -178,10 +263,8 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   onCancelToDashboard,
 }) => {
   const isAddingStoreByManager = Boolean(existingManager);
-  const requiresAssistantManagers =
-    isAddingStoreByManager && existingManagerStores.length >= 2;
 
-  const [phase, setPhase] = useState<1 | 2 | 3 | 4>(1);
+  const [phase, setPhase] = useState<1 | 2 | 3 | 4 | 5>(1);
 
   // Phase 1: Manager Details
   const [managerName, setManagerName] = useState(existingManager?.fullName ?? '');
@@ -189,20 +272,20 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   const [managerPhone, setManagerPhone] = useState(existingManager?.phone ?? '');
   const [pin, setPin] = useState(existingManager?.pin ?? '');
 
-  // Phase 2: Store Information + Unlimited Duplicate Branches
+  // Phase 2: Store Information + Unlimited Branches
   const [primaryStore, setPrimaryStore] = useState<StoreUnitDraft>(() =>
     createEmptyStoreDraft('primary')
   );
   const [extraBranches, setExtraBranches] = useState<StoreUnitDraft[]>([]);
 
-  // Phase 3: Checkout & launch setup
-  const [selectedPaymentOptions, setSelectedPaymentOptions] = useState<
-    CheckoutPaymentOption[]
-  >([]);
-  const [inventoryStartMode, setInventoryStartMode] =
-    useState<InventoryStartMode>('sample');
-  const [cameraBarcodeScanner, setCameraBarcodeScanner] = useState(true);
-  const [thermalPrinter, setThermalPrinter] = useState(false);
+  // Phase 3: Per-Branch Checkout & Launch Setup
+  const [branchCheckouts, setBranchCheckouts] = useState<
+    Record<string, BranchCheckoutConfig>
+  >(() => ({
+    primary: createDefaultCheckoutConfig(),
+  }));
+  const [activePhase3BranchId, setActivePhase3BranchId] = useState<string>('primary');
+  const [appliedAllNotice, setAppliedAllNotice] = useState('');
 
   // Phase 4: Email OTP Verification (6 digits split 3 - 3)
   const [sentCode, setSentCode] = useState('');
@@ -210,78 +293,44 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const otpInputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
-  // Assistant manager assignments when manager has > 2 stores
-  const [assignments, setAssignments] = useState<
-    Record<
-      string,
-      {
-        mode: 'existing_worker' | 'new';
-        workerId: string;
-        fullName: string;
-        contact: string;
-        pin: string;
-      }
-    >
-  >(() => {
-    const initial: Record<
-      string,
-      {
-        mode: 'existing_worker' | 'new';
-        workerId: string;
-        fullName: string;
-        contact: string;
-        pin: string;
-      }
-    > = {};
+  // Phase 5: Per-Branch Staff Slots (sized to each branch's employeeCount)
+  const [workerSlotsByBranch, setWorkerSlotsByBranch] = useState<
+    Record<string, WorkerSlotDraft[]>
+  >({});
 
-    for (const store of existingManagerStores) {
-      const existingAsst = store.assistantManagers?.[0];
-      const firstWorker = store.workers[0];
-      initial[store.id] = {
-        mode: existingAsst ? 'new' : firstWorker ? 'existing_worker' : 'new',
-        workerId: firstWorker?.id ?? '',
-        fullName: existingAsst?.fullName ?? '',
-        contact: existingAsst?.contact ?? '',
-        pin: existingAsst?.pin ?? '',
-      };
-    }
-
-    initial['NEW_STORE'] = {
-      mode: 'new',
-      workerId: '',
-      fullName: '',
-      contact: '',
-      pin: '',
-    };
-
-    return initial;
-  });
+  // Sequential Assistant Manager Selection Popup after Phase 5
+  const [showAssistantPopup, setShowAssistantPopup] = useState(false);
+  const [popupTargets, setPopupTargets] = useState<AssistantPopupTarget[]>([]);
+  const [popupStepIdx, setPopupStepIdx] = useState(0);
+  const [selectedCandidateByStep, setSelectedCandidateByStep] = useState<
+    Record<string, string>
+  >({});
+  const [assistantContactByStep, setAssistantContactByStep] = useState<
+    Record<string, string>
+  >({});
+  const [chosenAssignments, setChosenAssignments] = useState<
+    AssistantManagerAssignment[]
+  >([]);
 
   const [error, setError] = useState('');
 
-  const updateAssignment = (
-    storeId: string,
-    patch: Partial<{
-      mode: 'existing_worker' | 'new';
-      workerId: string;
-      fullName: string;
-      contact: string;
-      pin: string;
-    }>
-  ) => {
-    setAssignments((prev) => ({
-      ...prev,
-      [storeId]: {
-        ...(prev[storeId] ?? {
-          mode: 'new',
-          workerId: '',
-          fullName: '',
-          contact: '',
-          pin: '',
-        }),
-        ...patch,
-      },
-    }));
+  const allBranchUnits = useMemo(
+    () => [primaryStore, ...extraBranches],
+    [primaryStore, extraBranches]
+  );
+
+  const activePhase3Branch =
+    allBranchUnits.find((b) => b.id === activePhase3BranchId) ?? primaryStore;
+
+  const activeCheckoutConfig =
+    branchCheckouts[activePhase3Branch.id] ?? createDefaultCheckoutConfig();
+
+  const parsePositiveInt = (val: string, fallback: number): number =>
+    Math.max(1, Math.floor(Number(val) || fallback));
+
+  const parseOptionalTarget = (val: string): number | undefined => {
+    const parsed = Number(val.replace(/,/g, '').trim());
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : undefined;
   };
 
   const updatePrimaryStore = (patch: Partial<StoreUnitDraft>) => {
@@ -303,21 +352,97 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
         businessType: primaryStore.businessType,
       },
     ]);
+    setBranchCheckouts((prev) => ({
+      ...prev,
+      [nextId]: createDefaultCheckoutConfig(),
+    }));
   };
 
   const handleRemoveBranch = (id: string) => {
     setExtraBranches((prev) => prev.filter((b) => b.id !== id));
+    if (activePhase3BranchId === id) {
+      setActivePhase3BranchId('primary');
+    }
+  };
+
+  const updateActiveBranchCheckout = (patch: Partial<BranchCheckoutConfig>) => {
+    const branchId = activePhase3Branch.id;
+    setAppliedAllNotice('');
+    setBranchCheckouts((prev) => {
+      const current = prev[branchId] ?? createDefaultCheckoutConfig();
+      return {
+        ...prev,
+        [branchId]: { ...current, ...patch },
+      };
+    });
   };
 
   const togglePaymentOption = (option: CheckoutPaymentOption) => {
     setError('');
-    setSelectedPaymentOptions((prev) =>
-      prev.includes(option)
-        ? prev.filter((item) => item !== option)
-        : [...prev, option]
-    );
+    const current = activeCheckoutConfig.selectedPaymentOptions;
+    const next = current.includes(option)
+      ? current.filter((item) => item !== option)
+      : [...current, option];
+    updateActiveBranchCheckout({ selectedPaymentOptions: next });
   };
 
+  const handleApplyCheckoutToAllBranches = () => {
+    const source = activeCheckoutConfig;
+    setBranchCheckouts((prev) => {
+      const next = { ...prev };
+      for (const unit of allBranchUnits) {
+        next[unit.id] = {
+          ...source,
+          selectedPaymentOptions: [...source.selectedPaymentOptions],
+        };
+      }
+      return next;
+    });
+    setError('');
+    setAppliedAllNotice('Settings applied to all branches.');
+  };
+
+  const syncWorkerSlotsForBranches = () => {
+    setWorkerSlotsByBranch((prev) => {
+      const next: Record<string, WorkerSlotDraft[]> = {};
+      for (const unit of allBranchUnits) {
+        const count = Math.min(50, parsePositiveInt(unit.employeeCount, 4));
+        const existingSlots = prev[unit.id] ?? [];
+        const resized: WorkerSlotDraft[] = [];
+        for (let i = 0; i < count; i++) {
+          resized.push(
+            existingSlots[i] ?? {
+              id: `${unit.id}-slot-${i + 1}`,
+              fullName: '',
+              role: 'Cashier',
+              pin: '',
+            }
+          );
+        }
+        next[unit.id] = resized;
+      }
+      return next;
+    });
+  };
+
+  const updateWorkerSlot = (
+    branchId: string,
+    slotIndex: number,
+    patch: Partial<WorkerSlotDraft>
+  ) => {
+    setError('');
+    setWorkerSlotsByBranch((prev) => {
+      const list = prev[branchId] ?? [];
+      return {
+        ...prev,
+        [branchId]: list.map((slot, idx) =>
+          idx === slotIndex ? { ...slot, ...patch } : slot
+        ),
+      };
+    });
+  };
+
+  // Phase Transitions
   const handlePhase1Next = (e: React.FormEvent) => {
     e.preventDefault();
     if (!managerName.trim()) {
@@ -346,77 +471,6 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     setPhase(2);
   };
 
-  const validateAssistantAssignments = (): AssistantManagerAssignment[] | null => {
-    if (!requiresAssistantManagers) {
-      return undefined as unknown as AssistantManagerAssignment[] | null;
-    }
-
-    const builtAssignments: AssistantManagerAssignment[] = [];
-    const allStoreEntries = [
-      ...existingManagerStores.map((s) => ({
-        storeId: s.id,
-        storeName: s.storeConfig.storeName,
-        branchId: s.branches[0]?.id ?? '',
-        workers: s.workers,
-      })),
-      {
-        storeId: 'NEW_STORE',
-        storeName: primaryStore.name.trim() || 'New Store',
-        branchId: 'NEW_BRANCH',
-        workers: [],
-      },
-    ];
-
-    for (const entry of allStoreEntries) {
-      const draft = assignments[entry.storeId];
-      if (!draft) {
-        setError(`Select an assistant manager for ${entry.storeName}.`);
-        return null;
-      }
-
-      if (draft.mode === 'existing_worker') {
-        const worker = entry.workers.find((w) => w.id === draft.workerId);
-        if (!worker) {
-          setError(`Select a staff member for ${entry.storeName}.`);
-          return null;
-        }
-        const slug = worker.fullName.toLowerCase().replace(/\s+/g, '.');
-        builtAssignments.push({
-          storeId: entry.storeId,
-          branchId: worker.branchId || entry.branchId,
-          mode: 'existing_worker',
-          workerId: worker.id,
-          fullName: worker.fullName,
-          contact: draft.contact.trim() || `${slug}@store.com`,
-          pin: worker.pin,
-        });
-      } else {
-        if (!draft.fullName.trim()) {
-          setError(`Enter assistant manager name for ${entry.storeName}.`);
-          return null;
-        }
-        if (!draft.contact.trim()) {
-          setError(`Enter assistant manager email/phone for ${entry.storeName}.`);
-          return null;
-        }
-        if (!/^\d{4}$/.test(draft.pin.trim())) {
-          setError(`Assistant manager PIN for ${entry.storeName} must be 4 digits.`);
-          return null;
-        }
-        builtAssignments.push({
-          storeId: entry.storeId,
-          branchId: entry.branchId,
-          mode: 'new',
-          fullName: draft.fullName.trim(),
-          contact: draft.contact.trim(),
-          pin: draft.pin.trim(),
-        });
-      }
-    }
-
-    return builtAssignments;
-  };
-
   const handlePhase2Next = (e: React.FormEvent) => {
     e.preventDefault();
     if (!primaryStore.name.trim()) {
@@ -436,20 +490,39 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       }
     }
 
-    if (requiresAssistantManagers) {
-      const built = validateAssistantAssignments();
-      if (!built) return;
+    // Ensure every branch has a checkout entry
+    setBranchCheckouts((prev) => {
+      const next = { ...prev };
+      for (const unit of allBranchUnits) {
+        if (!next[unit.id]) {
+          next[unit.id] = createDefaultCheckoutConfig();
+        }
+      }
+      return next;
+    });
+    if (!allBranchUnits.some((u) => u.id === activePhase3BranchId)) {
+      setActivePhase3BranchId(primaryStore.id);
     }
 
     setError('');
+    setAppliedAllNotice('');
     setPhase(3);
   };
 
   const handlePhase3Next = (e: React.FormEvent) => {
     e.preventDefault();
-    if (selectedPaymentOptions.length === 0) {
-      setError('Select at least one payment method to continue.');
-      return;
+    for (let i = 0; i < allBranchUnits.length; i++) {
+      const unit = allBranchUnits[i];
+      const cfg = branchCheckouts[unit.id] ?? createDefaultCheckoutConfig();
+      if (cfg.selectedPaymentOptions.length === 0) {
+        setActivePhase3BranchId(unit.id);
+        const label =
+          allBranchUnits.length === 1
+            ? 'to continue.'
+            : `for ${unit.name.trim() || `Branch #${i + 1}`} to continue.`;
+        setError(`Select at least one payment method ${label}`);
+        return;
+      }
     }
     setError('');
     setPhase(4);
@@ -528,44 +601,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     otpInputRefs.current[focusIdx]?.focus();
   };
 
-  const parsePositiveInt = (val: string, fallback: number): number =>
-    Math.max(1, Math.floor(Number(val) || fallback));
-
-  const parseOptionalTarget = (val: string): number | undefined => {
-    const parsed = Number(val.replace(/,/g, '').trim());
-    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : undefined;
-  };
-
-  const buildDerivedPaymentMethods = (): {
-    methods: PaymentMethod[];
-    momoProviders: ('MTN MoMo' | 'Airtel Money')[];
-  } => {
-    const methods: PaymentMethod[] = [];
-    const momoProviders: ('MTN MoMo' | 'Airtel Money')[] = [];
-
-    if (selectedPaymentOptions.includes('Cash')) {
-      methods.push('Cash');
-    }
-    if (selectedPaymentOptions.includes('MTN MoMo')) {
-      momoProviders.push('MTN MoMo');
-    }
-    if (selectedPaymentOptions.includes('Airtel Money')) {
-      momoProviders.push('Airtel Money');
-    }
-    if (momoProviders.length > 0) {
-      methods.push('Mobile Money');
-    }
-    if (selectedPaymentOptions.includes('Bank Card')) {
-      methods.push('Card');
-    }
-    if (selectedPaymentOptions.includes('Credit')) {
-      methods.push('Credit');
-    }
-
-    return { methods, momoProviders };
-  };
-
-  const handleVerifyAndLaunch = (e: React.FormEvent) => {
+  const handlePhase4Next = (e: React.FormEvent) => {
     e.preventDefault();
     if (!codeSent || !sentCode) {
       setError('Click Send code first to generate your 6-digit verification code.');
@@ -581,16 +617,62 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       return;
     }
 
-    let builtAssignments: AssistantManagerAssignment[] | undefined;
-    if (requiresAssistantManagers) {
-      const built = validateAssistantAssignments();
-      if (!built) return;
-      builtAssignments = built;
-    }
-
-    const { methods, momoProviders } = buildDerivedPaymentMethods();
-
     setError('');
+    syncWorkerSlotsForBranches();
+    setPhase(5);
+  };
+
+  const finishSignupSubmission = (finalAssistants: AssistantManagerAssignment[]) => {
+    const primaryCheckout =
+      branchCheckouts[primaryStore.id] ?? createDefaultCheckoutConfig();
+    const primaryPayment = derivePaymentMethods(
+      primaryCheckout.selectedPaymentOptions
+    );
+
+    const collectedWorkers: SignupWorkerPayload[] = [];
+    allBranchUnits.forEach((unit, branchIndex) => {
+      const slots = workerSlotsByBranch[unit.id] ?? [];
+      for (const slot of slots) {
+        const cleanName = slot.fullName.trim();
+        const cleanPin = slot.pin.trim();
+        if (cleanName && /^\d{4}$/.test(cleanPin)) {
+          collectedWorkers.push({
+            branchIndex,
+            fullName: cleanName,
+            role: slot.role,
+            pin: cleanPin,
+          });
+        }
+      }
+    });
+
+    const extraBranchPayloads: ExtraBranchPayload[] = extraBranches.map((b) => {
+      const cfg = branchCheckouts[b.id] ?? primaryCheckout;
+      const derived = derivePaymentMethods(cfg.selectedPaymentOptions);
+      return {
+        name: b.name.trim(),
+        location: b.location.trim(),
+        businessType: b.businessType,
+        phone: b.phone.trim(),
+        employeeCount: parsePositiveInt(b.employeeCount, 4),
+        estimatedGoodsCount: parsePositiveInt(b.estimatedGoodsCount, 120),
+        weeklyTarget: parseOptionalTarget(b.weeklyTarget),
+        acceptedPaymentMethods: derived.methods,
+        acceptedMobileMoneyProviders:
+          derived.momoProviders.length > 0 ? derived.momoProviders : undefined,
+        inventoryStartMode: cfg.inventoryStartMode,
+        hardwareSetup: {
+          cameraBarcodeScanner: cfg.cameraBarcodeScanner,
+          thermalPrinter: cfg.thermalPrinter,
+        },
+      };
+    });
+
+    const anyBranchUsesSample = allBranchUnits.some((unit) => {
+      const cfg = branchCheckouts[unit.id] ?? primaryCheckout;
+      return cfg.inventoryStartMode === 'sample';
+    });
+
     onCompleteSignup({
       managerName: managerName.trim(),
       contact: email.trim(),
@@ -604,32 +686,172 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       estimatedGoodsCount: parsePositiveInt(primaryStore.estimatedGoodsCount, 120),
       currency: DEFAULT_CURRENCY,
       weeklyTarget: parseOptionalTarget(primaryStore.weeklyTarget),
-      acceptedPaymentMethods: methods,
+      acceptedPaymentMethods: primaryPayment.methods,
       acceptedMobileMoneyProviders:
-        momoProviders.length > 0 ? momoProviders : undefined,
-      inventoryStartMode,
+        primaryPayment.momoProviders.length > 0
+          ? primaryPayment.momoProviders
+          : undefined,
+      inventoryStartMode: primaryCheckout.inventoryStartMode,
       hardwareSetup: {
-        cameraBarcodeScanner,
-        thermalPrinter,
+        cameraBarcodeScanner: primaryCheckout.cameraBarcodeScanner,
+        thermalPrinter: primaryCheckout.thermalPrinter,
       },
-      extraBranches: extraBranches.map((b) => ({
-        name: b.name.trim(),
-        location: b.location.trim(),
-        businessType: b.businessType,
-        phone: b.phone.trim(),
-        employeeCount: parsePositiveInt(b.employeeCount, 4),
-        estimatedGoodsCount: parsePositiveInt(b.estimatedGoodsCount, 120),
-        weeklyTarget: parseOptionalTarget(b.weeklyTarget),
-        acceptedPaymentMethods: methods,
-      })),
-      includeSampleData: inventoryStartMode === 'sample',
-      assistantAssignments: builtAssignments,
+      extraBranches: extraBranchPayloads,
+      workers: collectedWorkers,
+      includeSampleData: anyBranchUsesSample,
+      assistantAssignments:
+        finalAssistants.length > 0 ? finalAssistants : undefined,
     });
+  };
+
+  const handlePhase5CompleteClick = (e: React.FormEvent) => {
+    e.preventDefault();
+
+    for (let bIdx = 0; bIdx < allBranchUnits.length; bIdx++) {
+      const unit = allBranchUnits[bIdx];
+      const branchLabel =
+        unit.name.trim() || (bIdx === 0 ? 'Main Store' : `Branch #${bIdx + 1}`);
+      const slots = workerSlotsByBranch[unit.id] ?? [];
+      const seenPins = new Set<string>();
+      let filledCount = 0;
+
+      for (let sIdx = 0; sIdx < slots.length; sIdx++) {
+        const slot = slots[sIdx];
+        const hasName = slot.fullName.trim().length > 0;
+        const hasPin = slot.pin.trim().length > 0;
+
+        if (!hasName && !hasPin) continue;
+
+        if (!hasName) {
+          setError(`Enter a name for Staff #${sIdx + 1} (${branchLabel}).`);
+          return;
+        }
+        if (!/^\d{4}$/.test(slot.pin.trim())) {
+          setError(
+            `Enter a 4-digit PIN for ${slot.fullName.trim()} (${branchLabel}).`
+          );
+          return;
+        }
+        if (seenPins.has(slot.pin.trim())) {
+          setError(
+            `Duplicate PIN ${slot.pin.trim()} in ${branchLabel}. Each worker needs a unique PIN.`
+          );
+          return;
+        }
+        seenPins.add(slot.pin.trim());
+        filledCount++;
+      }
+
+      if (filledCount === 0) {
+        setError(`Add at least 1 worker for ${branchLabel} to continue.`);
+        return;
+      }
+    }
+
+    // Build sequential assistant manager popup queue (branch-by-branch, store-by-store)
+    const targets: AssistantPopupTarget[] = [];
+
+    if (isAddingStoreByManager && existingManagerStores.length >= 2) {
+      for (const st of existingManagerStores) {
+        if ((st.assistantManagers ?? []).length === 0 && st.workers.length > 0) {
+          targets.push({
+            key: `existing-${st.id}`,
+            storeId: st.id,
+            branchId: st.branches[0]?.id ?? '',
+            label: `${st.storeConfig.storeName} (${st.storeConfig.location})`,
+            candidates: st.workers.map((w) => ({
+              id: w.id,
+              fullName: w.fullName,
+              role: w.role,
+              pin: w.pin,
+            })),
+          });
+        }
+      }
+    }
+
+    allBranchUnits.forEach((unit, idx) => {
+      const slots = (workerSlotsByBranch[unit.id] ?? []).filter(
+        (s) => s.fullName.trim() && /^\d{4}$/.test(s.pin.trim())
+      );
+      if (slots.length > 0) {
+        const label =
+          unit.name.trim() || (idx === 0 ? 'Main Store' : `Branch #${idx + 1}`);
+        targets.push({
+          key: `new-${unit.id}`,
+          storeId: 'NEW_STORE',
+          branchId: 'NEW_BRANCH',
+          branchIndex: idx,
+          label: unit.location.trim() ? `${label} · ${unit.location.trim()}` : label,
+          candidates: slots.map((s) => ({
+            id: s.id,
+            fullName: s.fullName.trim(),
+            role: s.role,
+            pin: s.pin.trim(),
+          })),
+        });
+      }
+    });
+
+    if (targets.length === 0) {
+      finishSignupSubmission([]);
+      return;
+    }
+
+    setError('');
+    setPopupTargets(targets);
+    setPopupStepIdx(0);
+    setSelectedCandidateByStep({});
+    setAssistantContactByStep({});
+    setChosenAssignments([]);
+    setShowAssistantPopup(true);
+  };
+
+  const advancePopupOrFinish = (nextAssignments: AssistantManagerAssignment[]) => {
+    if (popupStepIdx + 1 < popupTargets.length) {
+      setChosenAssignments(nextAssignments);
+      setPopupStepIdx((prev) => prev + 1);
+    } else {
+      setShowAssistantPopup(false);
+      finishSignupSubmission(nextAssignments);
+    }
+  };
+
+  const handlePopupSkipCurrent = () => {
+    advancePopupOrFinish(chosenAssignments);
+  };
+
+  const handlePopupConfirmCurrent = () => {
+    const target = popupTargets[popupStepIdx];
+    if (!target) return;
+    const selectedId = selectedCandidateByStep[target.key];
+    const candidate = target.candidates.find((c) => c.id === selectedId);
+    if (!candidate) return;
+
+    const customContact = (assistantContactByStep[target.key] ?? '').trim();
+    const slug = candidate.fullName.toLowerCase().replace(/\s+/g, '.');
+
+    const newAssignment: AssistantManagerAssignment = {
+      storeId: target.storeId,
+      branchId: target.branchId,
+      ...(target.branchIndex !== undefined
+        ? { branchIndex: target.branchIndex }
+        : {}),
+      mode: 'existing_worker',
+      ...(target.storeId !== 'NEW_STORE' ? { workerId: candidate.id } : {}),
+      fullName: candidate.fullName,
+      contact: customContact || `${slug}@store.com`,
+      pin: candidate.pin,
+    };
+
+    advancePopupOrFinish([...chosenAssignments, newAssignment]);
   };
 
   const handleBack = () => {
     setError('');
-    if (phase === 4) {
+    if (phase === 5) {
+      setPhase(4);
+    } else if (phase === 4) {
       setPhase(3);
     } else if (phase === 3) {
       setPhase(2);
@@ -644,6 +866,11 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
   const inputClass =
     'w-full rounded-xl bg-[#1E1E1E] border border-white/[0.08] px-3.5 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#2563EB] transition-colors disabled:opacity-60';
+
+  const currentPopupTarget = popupTargets[popupStepIdx] ?? null;
+  const currentPopupSelectedId = currentPopupTarget
+    ? selectedCandidateByStep[currentPopupTarget.key] ?? ''
+    : '';
 
   const renderStoreUnitFields = (
     draft: StoreUnitDraft,
@@ -775,6 +1002,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               id={`${prefix}-emp`}
               type="number"
               min={1}
+              max={50}
               value={draft.employeeCount}
               onChange={(e) => onChange({ employeeCount: e.target.value })}
               className={`${inputClass} font-mono tabular-nums`}
@@ -832,6 +1060,14 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   return (
     <div className="min-h-dvh bg-[#000000] text-white flex flex-col items-center justify-center px-5 py-5 sm:py-8">
       <main className="w-full max-w-[440px] mx-auto space-y-5">
+        {/* Centered Brand Header above all sign-up phases, matching LoginScreen */}
+        <div className="text-center mb-4 sm:mb-6">
+          <div className="inline-flex items-center justify-center gap-2 text-sm sm:text-base font-display font-semibold tracking-tight text-white">
+            <BrandMark className="h-4 w-4 sm:h-5 sm:w-5 text-white shrink-0" />
+            <span>Point of Sale</span>
+          </div>
+        </div>
+
         {/* Top Row: Back (word in blue on top-left when phase > 1) & Sign in on Right */}
         <div className="flex items-center justify-between gap-4">
           {phase > 1 ? (
@@ -843,10 +1079,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               Back
             </button>
           ) : (
-            <div className="inline-flex items-center gap-2 text-sm font-display font-semibold tracking-tight text-white">
-              <BrandMark className="h-4 w-4 text-white shrink-0" />
-              <span>Point of Sale</span>
-            </div>
+            <span />
           )}
 
           {isAddingStoreByManager && onCancelToDashboard ? (
@@ -868,23 +1101,23 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
           )}
         </div>
 
-        {/* 4-Segmented Horizontal Progress Bar */}
+        {/* 5-Segmented Horizontal Progress Bar */}
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-[#9CA3AF]">
-              Step {phase} of 4 · {PHASE_LABELS[phase - 1]}
+              Step {phase} of 5 · {PHASE_LABELS[phase - 1]}
             </span>
           </div>
 
           <div
-            className="grid grid-cols-4 gap-2"
+            className="grid grid-cols-5 gap-1.5 sm:gap-2"
             role="progressbar"
             aria-valuenow={phase}
             aria-valuemin={1}
-            aria-valuemax={4}
-            aria-label={`Registration step ${phase} of 4`}
+            aria-valuemax={5}
+            aria-label={`Registration step ${phase} of 5`}
           >
-            {[1, 2, 3, 4].map((step) => {
+            {[1, 2, 3, 4, 5].map((step) => {
               const filled = step <= phase;
               return (
                 <div
@@ -1053,160 +1286,6 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                 <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Add branch</span>
               </button>
-
-              {requiresAssistantManagers && (
-                <div className="space-y-2.5 pt-1">
-                  <div>
-                    <h2 className="text-xs font-semibold text-white">
-                      Assign Assistant Managers
-                    </h2>
-                    <p className="text-[11px] text-[#9CA3AF]">
-                      Managing more than two stores requires an assistant manager per store.
-                    </p>
-                  </div>
-
-                  <div className="space-y-2.5">
-                    {[
-                      ...existingManagerStores.map((s) => ({
-                        key: s.id,
-                        label: `${s.storeConfig.storeName} (${s.storeConfig.location})`,
-                        workers: s.workers,
-                      })),
-                      {
-                        key: 'NEW_STORE',
-                        label: `${primaryStore.name.trim() || 'New Store'} (New)`,
-                        workers: [],
-                      },
-                    ].map((entry) => {
-                      const draft = assignments[entry.key] ?? {
-                        mode: 'new',
-                        workerId: '',
-                        fullName: '',
-                        contact: '',
-                        pin: '',
-                      };
-
-                      return (
-                        <div
-                          key={entry.key}
-                          className="rounded-xl border border-white/[0.08] bg-[#1E1E1E] p-3 space-y-2.5"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-white">
-                              {entry.label}
-                            </span>
-
-                            {entry.workers.length > 0 && (
-                              <div className="flex items-center gap-1 p-0.5 rounded-lg bg-black/40 text-[11px]">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateAssignment(entry.key, {
-                                      mode: 'existing_worker',
-                                      workerId:
-                                        draft.workerId || entry.workers[0]?.id || '',
-                                    })
-                                  }
-                                  className={`px-2 py-1 rounded-md font-medium ${
-                                    draft.mode === 'existing_worker'
-                                      ? 'bg-[#2563EB] text-white'
-                                      : 'text-[#9CA3AF]'
-                                  }`}
-                                >
-                                  Select Staff
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateAssignment(entry.key, { mode: 'new' })
-                                  }
-                                  className={`px-2 py-1 rounded-md font-medium ${
-                                    draft.mode === 'new'
-                                      ? 'bg-[#2563EB] text-white'
-                                      : 'text-[#9CA3AF]'
-                                  }`}
-                                >
-                                  New Person
-                                </button>
-                              </div>
-                            )}
-                          </div>
-
-                          {draft.mode === 'existing_worker' &&
-                          entry.workers.length > 0 ? (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              <select
-                                value={draft.workerId}
-                                onChange={(e) =>
-                                  updateAssignment(entry.key, {
-                                    workerId: e.target.value,
-                                  })
-                                }
-                                className="rounded-xl bg-black/50 border border-white/[0.08] px-3 py-2 text-xs text-white focus:outline-none focus:border-[#2563EB]"
-                              >
-                                {entry.workers.map((w) => (
-                                  <option key={w.id} value={w.id}>
-                                    {w.fullName} ({w.role})
-                                  </option>
-                                ))}
-                              </select>
-                              <input
-                                type="text"
-                                value={draft.contact}
-                                onChange={(e) =>
-                                  updateAssignment(entry.key, {
-                                    contact: e.target.value,
-                                  })
-                                }
-                                placeholder="Login email or phone (optional)"
-                                className="rounded-xl bg-black/50 border border-white/[0.08] px-3 py-2 text-xs text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#2563EB]"
-                              />
-                            </div>
-                          ) : (
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                              <input
-                                type="text"
-                                value={draft.fullName}
-                                onChange={(e) =>
-                                  updateAssignment(entry.key, {
-                                    fullName: e.target.value,
-                                  })
-                                }
-                                placeholder="Full Name"
-                                className="rounded-xl bg-black/50 border border-white/[0.08] px-3 py-2 text-xs text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#2563EB]"
-                              />
-                              <input
-                                type="text"
-                                value={draft.contact}
-                                onChange={(e) =>
-                                  updateAssignment(entry.key, {
-                                    contact: e.target.value,
-                                  })
-                                }
-                                placeholder="Email or Phone"
-                                className="rounded-xl bg-black/50 border border-white/[0.08] px-3 py-2 text-xs text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#2563EB]"
-                              />
-                              <input
-                                type="password"
-                                inputMode="numeric"
-                                maxLength={4}
-                                value={draft.pin}
-                                onChange={(e) =>
-                                  updateAssignment(entry.key, {
-                                    pin: e.target.value.replace(/\D/g, '').slice(0, 4),
-                                  })
-                                }
-                                placeholder="4-digit PIN"
-                                className="rounded-xl bg-black/50 border border-white/[0.08] px-3 py-2 text-xs font-mono text-white tabular-nums placeholder:text-[#6B7280] focus:outline-none focus:border-[#2563EB]"
-                              />
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
             </div>
 
             {error && <p className="text-xs font-medium text-[#FF453A]">{error}</p>}
@@ -1221,7 +1300,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
           </form>
         )}
 
-        {/* PHASE 3: CHECKOUT & LAUNCH SETUP */}
+        {/* PHASE 3: CHECKOUT & LAUNCH SETUP (PER BRANCH WHEN MULTIPLE BRANCHES EXIST) */}
         {phase === 3 && (
           <form onSubmit={handlePhase3Next} className="space-y-6">
             <div className="space-y-1">
@@ -1232,6 +1311,66 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                 Choose how you accept payments, add inventory, and handle receipts.
               </p>
             </div>
+
+            {/* Branch Switcher when manager created 2+ branches */}
+            {allBranchUnits.length > 1 && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-white">
+                    Configure branch
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleApplyCheckoutToAllBranches}
+                    className="text-[11px] font-semibold text-[#2563EB] hover:text-[#3B82F6] transition-colors"
+                  >
+                    Apply to all branches
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {allBranchUnits.map((unit, idx) => {
+                    const isActive = unit.id === activePhase3Branch.id;
+                    const cfg = branchCheckouts[unit.id] ?? createDefaultCheckoutConfig();
+                    const ready = cfg.selectedPaymentOptions.length > 0;
+                    const label =
+                      unit.name.trim() ||
+                      (idx === 0 ? 'Main Store' : `Branch #${idx + 1}`);
+                    return (
+                      <button
+                        key={unit.id}
+                        type="button"
+                        onClick={() => {
+                          setActivePhase3BranchId(unit.id);
+                          setError('');
+                        }}
+                        className={`rounded-xl px-3 py-2 text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                          isActive
+                            ? 'bg-[#2563EB] text-white'
+                            : 'bg-[#1E1E1E] border border-white/[0.08] text-[#D1D5DB] hover:bg-[#222222]'
+                        }`}
+                      >
+                        <span className="truncate max-w-[140px]">{label}</span>
+                        {ready && (
+                          <Check
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isActive ? 'text-white' : 'text-[#2563EB]'
+                            }`}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {appliedAllNotice && (
+                  <p className="text-[11px] font-medium text-[#30D158]">
+                    {appliedAllNotice}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* 1. Payment Methods Accepted (Multi-select, unselected by default, required) */}
             <div className="space-y-2.5">
@@ -1246,7 +1385,8 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
               <div className="flex flex-wrap gap-2.5">
                 {PAYMENT_OPTION_CARDS.map(({ id, label, icon: Icon }) => {
-                  const selected = selectedPaymentOptions.includes(id);
+                  const selected =
+                    activeCheckoutConfig.selectedPaymentOptions.includes(id);
                   return (
                     <button
                       key={id}
@@ -1284,17 +1424,23 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                 How would you like to add products?
               </span>
 
-              <div className="space-y-2.5" role="radiogroup" aria-label="Inventory starting point">
+              <div
+                className="space-y-2.5"
+                role="radiogroup"
+                aria-label="Inventory starting point"
+              >
                 {INVENTORY_START_OPTIONS.map(
                   ({ id, title, subtext, icon: Icon }) => {
-                    const selected = inventoryStartMode === id;
+                    const selected = activeCheckoutConfig.inventoryStartMode === id;
                     return (
                       <button
                         key={id}
                         type="button"
                         role="radio"
                         aria-checked={selected}
-                        onClick={() => setInventoryStartMode(id)}
+                        onClick={() =>
+                          updateActiveBranchCheckout({ inventoryStartMode: id })
+                        }
                         className={`w-full text-left rounded-xl p-3.5 transition-all flex items-center justify-between gap-3 ${
                           selected
                             ? 'bg-[#2563EB]/15 border-2 border-[#2563EB]'
@@ -1347,7 +1493,6 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               </span>
 
               <div className="space-y-2.5">
-                {/* Camera Barcode Scanner */}
                 <div className="rounded-xl bg-[#1E1E1E] border border-white/[0.06] px-3.5 py-3 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="h-8 w-8 rounded-lg bg-[#222222] text-[#9CA3AF] flex items-center justify-center shrink-0">
@@ -1361,22 +1506,30 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={cameraBarcodeScanner}
+                    aria-checked={activeCheckoutConfig.cameraBarcodeScanner}
                     aria-label="Use phone/tablet camera as barcode scanner"
-                    onClick={() => setCameraBarcodeScanner((prev) => !prev)}
+                    onClick={() =>
+                      updateActiveBranchCheckout({
+                        cameraBarcodeScanner:
+                          !activeCheckoutConfig.cameraBarcodeScanner,
+                      })
+                    }
                     className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
-                      cameraBarcodeScanner ? 'bg-[#2563EB]' : 'bg-[#374151]'
+                      activeCheckoutConfig.cameraBarcodeScanner
+                        ? 'bg-[#2563EB]'
+                        : 'bg-[#374151]'
                     }`}
                   >
                     <span
                       className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
-                        cameraBarcodeScanner ? 'translate-x-5' : 'translate-x-0'
+                        activeCheckoutConfig.cameraBarcodeScanner
+                          ? 'translate-x-5'
+                          : 'translate-x-0'
                       }`}
                     />
                   </button>
                 </div>
 
-                {/* Thermal Receipt Printer */}
                 <div className="rounded-xl bg-[#1E1E1E] border border-white/[0.06] px-3.5 py-3 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="h-8 w-8 rounded-lg bg-[#222222] text-[#9CA3AF] flex items-center justify-center shrink-0">
@@ -1390,16 +1543,24 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   <button
                     type="button"
                     role="switch"
-                    aria-checked={thermalPrinter}
+                    aria-checked={activeCheckoutConfig.thermalPrinter}
                     aria-label="Connect thermal receipt printer"
-                    onClick={() => setThermalPrinter((prev) => !prev)}
+                    onClick={() =>
+                      updateActiveBranchCheckout({
+                        thermalPrinter: !activeCheckoutConfig.thermalPrinter,
+                      })
+                    }
                     className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
-                      thermalPrinter ? 'bg-[#2563EB]' : 'bg-[#374151]'
+                      activeCheckoutConfig.thermalPrinter
+                        ? 'bg-[#2563EB]'
+                        : 'bg-[#374151]'
                     }`}
                   >
                     <span
                       className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
-                        thermalPrinter ? 'translate-x-5' : 'translate-x-0'
+                        activeCheckoutConfig.thermalPrinter
+                          ? 'translate-x-5'
+                          : 'translate-x-0'
                       }`}
                     />
                   </button>
@@ -1421,7 +1582,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
         {/* PHASE 4: VERIFY EMAIL (6-DIGIT OTP: 3 - 3) */}
         {phase === 4 && (
-          <form onSubmit={handleVerifyAndLaunch} className="space-y-5">
+          <form onSubmit={handlePhase4Next} className="space-y-5">
             <div className="space-y-1">
               <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-[-0.03em] text-white">
                 Verify email
@@ -1433,7 +1594,6 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
             </div>
 
             <div className="rounded-xl bg-[#1E1E1E] border border-white/[0.08] p-4 sm:p-5 space-y-4">
-              {/* Target Email + Send Code Button */}
               <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="h-9 w-9 rounded-lg bg-[#2563EB]/15 text-[#2563EB] flex items-center justify-center shrink-0">
@@ -1458,7 +1618,8 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
               {codeSent && (
                 <div className="rounded-xl bg-[#222222] border border-[#2563EB]/40 px-3.5 py-2.5 text-xs text-[#D1D5DB]">
-                  Code generated for <span className="text-white font-medium">{email.trim()}</span>:{' '}
+                  Code generated for{' '}
+                  <span className="text-white font-medium">{email.trim()}</span>:{' '}
                   <span className="font-mono font-bold text-[#2563EB] tracking-wider">
                     {sentCode.slice(0, 3)}-{sentCode.slice(3)}
                   </span>
@@ -1468,7 +1629,6 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                 </div>
               )}
 
-              {/* 6-Digit Code Input: [ ][ ][ ] - [ ][ ][ ] */}
               <div className="space-y-2 pt-1">
                 <label className="block text-xs font-semibold text-white text-center">
                   Enter 6-digit verification code
@@ -1534,7 +1694,265 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
             </button>
           </form>
         )}
+
+        {/* PHASE 5: LASTLY, YOUR STAFF */}
+        {phase === 5 && (
+          <form onSubmit={handlePhase5CompleteClick} className="space-y-5">
+            <div className="space-y-1">
+              <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-[-0.03em] text-white">
+                Lastly, your staff
+              </h1>
+              <p className="text-xs sm:text-sm text-[#9CA3AF]">
+                Enter names, roles, and 4-digit sign-in PINs for your team.
+              </p>
+            </div>
+
+            <div className="space-y-5">
+              {allBranchUnits.map((unit, branchIdx) => {
+                const slots = workerSlotsByBranch[unit.id] ?? [];
+                const branchLabel =
+                  unit.name.trim() ||
+                  (branchIdx === 0 ? 'Main Store' : `Branch #${branchIdx + 1}`);
+                const filledCount = slots.filter(
+                  (s) => s.fullName.trim() && /^\d{4}$/.test(s.pin.trim())
+                ).length;
+
+                return (
+                  <div key={unit.id} className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Users
+                          className="w-3.5 h-3.5 text-[#2563EB] shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="text-xs font-semibold text-white truncate">
+                          {allBranchUnits.length > 1
+                            ? branchLabel
+                            : 'Staff Members'}
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-mono text-[#9CA3AF] tabular-nums shrink-0">
+                        {filledCount}/{slots.length} ready
+                      </span>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {slots.map((slot, sIdx) => (
+                        <div
+                          key={slot.id}
+                          className="rounded-xl bg-[#141416] border border-white/[0.08] p-3 space-y-2"
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="text-[11px] font-medium text-[#9CA3AF]">
+                              Staff #{sIdx + 1}
+                            </span>
+                            {slot.fullName.trim() && /^\d{4}$/.test(slot.pin.trim()) && (
+                              <span className="text-[11px] font-medium text-[#2563EB] inline-flex items-center gap-1">
+                                <Check className="w-3 h-3" aria-hidden="true" />
+                                Ready
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-12 gap-2">
+                            <div className="col-span-12 sm:col-span-5">
+                              <input
+                                type="text"
+                                value={slot.fullName}
+                                onChange={(e) =>
+                                  updateWorkerSlot(unit.id, sIdx, {
+                                    fullName: e.target.value,
+                                  })
+                                }
+                                placeholder="Full name"
+                                aria-label={`${branchLabel} staff ${sIdx + 1} full name`}
+                                className="w-full rounded-lg bg-[#1E1E1E] border border-white/[0.08] px-3 py-2 text-xs sm:text-sm text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#2563EB]"
+                              />
+                            </div>
+
+                            <div className="col-span-7 sm:col-span-4">
+                              <select
+                                value={slot.role}
+                                onChange={(e) =>
+                                  updateWorkerSlot(unit.id, sIdx, {
+                                    role: e.target.value as WorkerRole,
+                                  })
+                                }
+                                aria-label={`${branchLabel} staff ${sIdx + 1} role`}
+                                className="w-full rounded-lg bg-[#1E1E1E] border border-white/[0.08] px-2.5 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-[#2563EB]"
+                              >
+                                <option value="Cashier">Cashier</option>
+                                <option value="Supervisor">Supervisor</option>
+                              </select>
+                            </div>
+
+                            <div className="col-span-5 sm:col-span-3">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                maxLength={4}
+                                value={slot.pin}
+                                onChange={(e) =>
+                                  updateWorkerSlot(unit.id, sIdx, {
+                                    pin: e.target.value
+                                      .replace(/\D/g, '')
+                                      .slice(0, 4),
+                                  })
+                                }
+                                placeholder="PIN"
+                                aria-label={`${branchLabel} staff ${sIdx + 1} 4-digit PIN`}
+                                className="w-full rounded-lg bg-[#1E1E1E] border border-white/[0.08] px-2.5 py-2 text-center font-mono text-xs sm:text-sm text-white tabular-nums placeholder:text-[#6B7280] focus:outline-none focus:border-[#2563EB]"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {error && <p className="text-xs font-medium text-[#FF453A]">{error}</p>}
+
+            <button
+              type="submit"
+              className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.99] py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
+            >
+              <span>Complete Setup</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </form>
+        )}
       </main>
+
+      {/* Sequential Assistant Manager Selection Popup (one store/branch at a time) */}
+      {showAssistantPopup && currentPopupTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xl p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="assistant-popup-title"
+        >
+          <div className="w-full max-w-[400px] rounded-2xl bg-[#141416] border border-white/[0.1] p-5 space-y-4 shadow-2xl">
+            <div className="space-y-1.5">
+              {popupTargets.length > 1 && (
+                <p className="text-[11px] font-semibold text-[#2563EB]">
+                  Branch {popupStepIdx + 1} of {popupTargets.length}
+                </p>
+              )}
+
+              <div className="flex items-start gap-3">
+                <div className="h-9 w-9 rounded-xl bg-[#2563EB]/15 text-[#2563EB] flex items-center justify-center shrink-0">
+                  <UserCheck className="w-4 h-4" aria-hidden="true" />
+                </div>
+                <div>
+                  <h2
+                    id="assistant-popup-title"
+                    className="text-base font-display font-semibold text-white"
+                  >
+                    {currentPopupTarget.label}
+                  </h2>
+                  <p className="text-xs text-[#9CA3AF] mt-0.5 leading-relaxed">
+                    For easy management, select an assistant manager to help you manage this store, or skip.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              {currentPopupTarget.candidates.map((candidate) => {
+                const selected = currentPopupSelectedId === candidate.id;
+                return (
+                  <button
+                    key={candidate.id}
+                    type="button"
+                    onClick={() =>
+                      setSelectedCandidateByStep((prev) => ({
+                        ...prev,
+                        [currentPopupTarget.key]:
+                          prev[currentPopupTarget.key] === candidate.id
+                            ? ''
+                            : candidate.id,
+                      }))
+                    }
+                    className={`w-full text-left rounded-xl p-3 transition-all flex items-center justify-between gap-3 ${
+                      selected
+                        ? 'bg-[#2563EB]/15 border-2 border-[#2563EB]'
+                        : 'bg-[#1E1E1E] hover:bg-[#222222] border-2 border-white/[0.06]'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-semibold text-white truncate">
+                        {candidate.fullName}
+                      </p>
+                      <p className="text-[11px] text-[#9CA3AF]">
+                        {candidate.role} · PIN{' '}
+                        <span className="font-mono text-white">{candidate.pin}</span>
+                      </p>
+                    </div>
+
+                    <span
+                      className={`h-5 w-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                        selected
+                          ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                          : 'border-[#6B7280]'
+                      }`}
+                    >
+                      {selected && <Check className="w-3 h-3" aria-hidden="true" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {currentPopupSelectedId && (
+              <div>
+                <label
+                  htmlFor="asst-popup-contact"
+                  className="block text-[11px] font-medium text-[#9CA3AF] mb-1"
+                >
+                  Assistant sign-in email or phone (optional)
+                </label>
+                <input
+                  id="asst-popup-contact"
+                  type="text"
+                  value={assistantContactByStep[currentPopupTarget.key] ?? ''}
+                  onChange={(e) =>
+                    setAssistantContactByStep((prev) => ({
+                      ...prev,
+                      [currentPopupTarget.key]: e.target.value,
+                    }))
+                  }
+                  placeholder="assistant@store.com"
+                  className="w-full rounded-xl bg-[#1E1E1E] border border-white/[0.08] px-3 py-2 text-xs text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={handlePopupSkipCurrent}
+                className="rounded-xl bg-[#1E1E1E] hover:bg-[#252528] border border-white/[0.08] py-2.5 px-3 text-xs sm:text-sm font-semibold text-[#D1D5DB] transition-colors"
+              >
+                {popupStepIdx + 1 < popupTargets.length ? 'Skip branch' : 'Skip'}
+              </button>
+
+              <button
+                type="button"
+                disabled={!currentPopupSelectedId}
+                onClick={handlePopupConfirmCurrent}
+                className="rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-white/[0.06] disabled:text-[#6B7280] disabled:cursor-not-allowed py-2.5 px-3 text-xs sm:text-sm font-semibold text-white transition-colors"
+              >
+                {popupStepIdx + 1 < popupTargets.length
+                  ? 'Confirm & Next'
+                  : 'Finish Setup'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

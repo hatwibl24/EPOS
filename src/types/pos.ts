@@ -12,6 +12,12 @@ export interface Branch {
   estimatedGoodsCount?: number;
   weeklyTarget?: number;
   acceptedPaymentMethods?: PaymentMethod[];
+  acceptedMobileMoneyProviders?: ('MTN MoMo' | 'Airtel Money')[];
+  inventoryStartMode?: InventoryStartMode;
+  hardwareSetup?: {
+    cameraBarcodeScanner: boolean;
+    thermalPrinter: boolean;
+  };
 }
 
 export interface Worker {

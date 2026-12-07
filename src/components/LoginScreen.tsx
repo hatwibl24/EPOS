@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowRight } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowRight, Mail, X } from 'lucide-react';
 import { AssistantManager, Branch, StoreWorkspace, Worker } from '../types/pos';
 import { PinModal } from './PinModal';
 import { BrandMark } from './BrandMark';
@@ -39,21 +39,134 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     roleLabel: string;
     pin: string;
     assistantManager: AssistantManager | null;
+    hidePinHint?: boolean;
   } | null>(null);
 
   // Worker login inputs (Shop Name + Location -> Worker PIN lookup)
   const [workerShopName, setWorkerShopName] = useState('');
   const [workerLocation, setWorkerLocation] = useState('');
   const [workerError, setWorkerError] = useState('');
-  const [googleNotice, setGoogleNotice] = useState('');
   const [pendingWorkerShop, setPendingWorkerShop] = useState<{
     store: StoreWorkspace;
     branch: Branch;
   } | null>(null);
 
+  // Google Sign-In modal state (Email -> Store choice if multiple -> mandatory 4-digit PIN)
+  const [showGoogleModal, setShowGoogleModal] = useState(false);
+  const [googleEmail, setGoogleEmail] = useState('');
+  const [googleError, setGoogleError] = useState('');
+  const [googleStoreChoices, setGoogleStoreChoices] = useState<
+    {
+      store: StoreWorkspace;
+      branch: Branch;
+      fullName: string;
+      roleLabel: string;
+      pin: string;
+      assistantManager: AssistantManager | null;
+    }[]
+  >([]);
+
+  const registeredGoogleAccounts = useMemo(() => {
+    const seen = new Set<string>();
+    const list: { email: string; name: string }[] = [];
+    for (const store of stores) {
+      const contact = store.manager.contact.trim();
+      const key = contact.toLowerCase();
+      if (contact.includes('@') && !seen.has(key)) {
+        seen.add(key);
+        list.push({ email: contact, name: store.manager.fullName });
+      }
+      for (const am of store.assistantManagers ?? []) {
+        const amContact = am.contact.trim();
+        const amKey = amContact.toLowerCase();
+        if (amContact.includes('@') && !seen.has(amKey)) {
+          seen.add(amKey);
+          list.push({ email: amContact, name: am.fullName });
+        }
+      }
+    }
+    return list;
+  }, [stores]);
+
   useEffect(() => {
     setRoleTab(initialTab);
   }, [initialTab]);
+
+  const openGoogleSignIn = () => {
+    setGoogleEmail('');
+    setGoogleError('');
+    setGoogleStoreChoices([]);
+    setShowGoogleModal(true);
+  };
+
+  const resolveGoogleEmail = (emailValue: string) => {
+    const normalized = emailValue.trim().toLowerCase();
+    if (!normalized) {
+      setGoogleError('Enter your Google email address.');
+      return;
+    }
+
+    const matches: {
+      store: StoreWorkspace;
+      branch: Branch;
+      fullName: string;
+      roleLabel: string;
+      pin: string;
+      assistantManager: AssistantManager | null;
+    }[] = [];
+
+    for (const store of stores) {
+      if (store.manager.contact.trim().toLowerCase() === normalized) {
+        const defaultBranch = store.branches[0];
+        if (defaultBranch) {
+          matches.push({
+            store,
+            branch: defaultBranch,
+            fullName: store.manager.fullName,
+            roleLabel: 'Manager',
+            pin: store.manager.pin,
+            assistantManager: null,
+          });
+        }
+      }
+
+      for (const assistant of store.assistantManagers ?? []) {
+        if (assistant.contact.trim().toLowerCase() === normalized) {
+          const assignedBranch =
+            store.branches.find((b) => b.id === assistant.branchId) ??
+            store.branches[0];
+          if (assignedBranch) {
+            matches.push({
+              store,
+              branch: assignedBranch,
+              fullName: assistant.fullName,
+              roleLabel: 'Assistant Manager',
+              pin: assistant.pin,
+              assistantManager: assistant,
+            });
+          }
+        }
+      }
+    }
+
+    if (matches.length === 0) {
+      setGoogleStoreChoices([]);
+      setGoogleError('No manager account found for that email. Check the address or register your store.');
+      return;
+    }
+
+    setGoogleError('');
+    if (matches.length === 1) {
+      setShowGoogleModal(false);
+      setPendingManagerMatch({
+        ...matches[0],
+        hidePinHint: true,
+      });
+      return;
+    }
+
+    setGoogleStoreChoices(matches);
+  };
 
   const handleManagerContinue = (e: React.FormEvent) => {
     e.preventDefault();
@@ -192,7 +305,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             onClick={() => {
               setRoleTab('worker');
               setMgrError('');
-              setGoogleNotice('');
             }}
             className={`rounded-full py-1.5 sm:py-2 text-xs font-semibold transition-colors ${
               roleTab === 'worker'
@@ -207,7 +319,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             onClick={() => {
               setRoleTab('manager');
               setWorkerError('');
-              setGoogleNotice('');
             }}
             className={`rounded-full py-1.5 sm:py-2 text-xs font-semibold transition-colors ${
               roleTab === 'manager'
@@ -232,10 +343,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 id="login-mgr-contact"
                 type="text"
                 value={mgrContact}
-                onChange={(e) => {
-                  setMgrContact(e.target.value);
-                  setGoogleNotice('');
-                }}
+                onChange={(e) => setMgrContact(e.target.value)}
                 placeholder="sarah@store.com"
                 className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
               />
@@ -252,10 +360,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 id="login-mgr-shop"
                 type="text"
                 value={mgrShopName}
-                onChange={(e) => {
-                  setMgrShopName(e.target.value);
-                  setGoogleNotice('');
-                }}
+                onChange={(e) => setMgrShopName(e.target.value)}
                 placeholder="Downtown Supermarket"
                 className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
               />
@@ -286,10 +391,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 id="login-worker-shop"
                 type="text"
                 value={workerShopName}
-                onChange={(e) => {
-                  setWorkerShopName(e.target.value);
-                  setGoogleNotice('');
-                }}
+                onChange={(e) => setWorkerShopName(e.target.value)}
                 placeholder="Downtown Supermarket"
                 className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
               />
@@ -306,10 +408,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 id="login-worker-location"
                 type="text"
                 value={workerLocation}
-                onChange={(e) => {
-                  setWorkerLocation(e.target.value);
-                  setGoogleNotice('');
-                }}
+                onChange={(e) => setWorkerLocation(e.target.value)}
                 placeholder="Plot 14 Kampala Road"
                 className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
               />
@@ -341,11 +440,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
               <button
                 type="button"
-                onClick={() =>
-                  setGoogleNotice(
-                    'Google Sign-In will be activated once cloud sync is connected. Sign in with your store details above for now.'
-                  )
-                }
+                onClick={openGoogleSignIn}
                 className="w-full rounded-full bg-[#1C1C1E] hover:bg-[#252528] border border-white/[0.06] py-3 px-5 text-sm font-semibold text-white transition-colors flex items-center justify-center gap-2.5"
               >
                 <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
@@ -368,12 +463,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </svg>
                 <span>Sign in with Google</span>
               </button>
-
-              {googleNotice && (
-                <p className="text-xs text-[#8E8E93] text-center leading-relaxed">
-                  {googleNotice}
-                </p>
-              )}
             </div>
 
             <p className="text-center text-xs sm:text-sm text-[#A1A1A6] pt-1">
@@ -390,6 +479,153 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         )}
       </main>
 
+      {/* Google Sign-In Email & Store Step (always leads to mandatory 4-digit PIN) */}
+      {showGoogleModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="google-signin-title"
+        >
+          <div className="w-full max-w-[380px] rounded-2xl bg-[#141416] border border-white/[0.1] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  id="google-signin-title"
+                  className="text-base font-display font-semibold text-white"
+                >
+                  Continue with Google
+                </h2>
+                <p className="text-xs text-[#9CA3AF] mt-0.5">
+                  Choose or enter your email, then verify your 4-digit manager PIN.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGoogleModal(false)}
+                aria-label="Close Google sign-in"
+                className="rounded-full p-1.5 text-[#86868B] hover:bg-white/[0.08] hover:text-white transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {googleStoreChoices.length > 0 ? (
+              <div className="space-y-2.5">
+                <p className="text-xs font-medium text-[#9CA3AF]">
+                  Multiple stores match <span className="text-white">{googleEmail}</span>:
+                </p>
+                <div className="space-y-2 max-h-56 overflow-y-auto">
+                  {googleStoreChoices.map((choice) => (
+                    <button
+                      key={`${choice.store.id}-${choice.branch.id}`}
+                      type="button"
+                      onClick={() => {
+                        setShowGoogleModal(false);
+                        setPendingManagerMatch({
+                          ...choice,
+                          hidePinHint: true,
+                        });
+                      }}
+                      className="w-full text-left rounded-xl bg-[#1E1E1E] hover:bg-[#252528] border border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-white truncate">
+                          {choice.store.storeConfig.storeName}
+                        </p>
+                        <p className="text-[11px] text-[#9CA3AF] truncate">
+                          {choice.roleLabel} · {choice.branch.address}
+                        </p>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-[#0A84FF] shrink-0" />
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGoogleStoreChoices([])}
+                  className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
+                >
+                  Use another email
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  resolveGoogleEmail(googleEmail);
+                }}
+                className="space-y-3.5"
+              >
+                {registeredGoogleAccounts.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-[11px] font-medium text-[#9CA3AF]">
+                      Saved Google accounts
+                    </p>
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                      {registeredGoogleAccounts.map((acc) => (
+                        <button
+                          key={acc.email}
+                          type="button"
+                          onClick={() => {
+                            setGoogleEmail(acc.email);
+                            resolveGoogleEmail(acc.email);
+                          }}
+                          className="w-full text-left rounded-xl bg-[#1E1E1E] hover:bg-[#252528] border border-white/[0.06] px-3 py-2 flex items-center gap-2.5 transition-colors"
+                        >
+                          <div className="h-7 w-7 rounded-full bg-[#0A84FF]/20 text-[#0A84FF] flex items-center justify-center shrink-0">
+                            <Mail className="w-3.5 h-3.5" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-white truncate">
+                              {acc.name}
+                            </p>
+                            <p className="text-[11px] text-[#9CA3AF] truncate">
+                              {acc.email}
+                            </p>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="google-email-input"
+                    className="block text-xs font-semibold text-white mb-1.5"
+                  >
+                    Email address
+                  </label>
+                  <input
+                    id="google-email-input"
+                    type="email"
+                    value={googleEmail}
+                    onChange={(e) => {
+                      setGoogleEmail(e.target.value);
+                      setGoogleError('');
+                    }}
+                    placeholder="you@gmail.com"
+                    className="w-full rounded-xl bg-[#1E1E1E] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                  />
+                </div>
+
+                {googleError && (
+                  <p className="text-xs font-medium text-[#FF453A]">{googleError}</p>
+                )}
+
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-[#0A84FF] hover:bg-[#0077ED] py-2.5 px-4 text-sm font-semibold text-white transition-colors"
+                >
+                  Continue to PIN
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Manager / Assistant Manager 4-Digit PIN Modal */}
       <PinModal
         isOpen={pendingManagerMatch !== null}
@@ -400,7 +636,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             : ''
         }
         expectedPin={pendingManagerMatch?.pin ?? ''}
-        demoPinHint={pendingManagerMatch?.pin ?? ''}
+        demoPinHint={
+          pendingManagerMatch && !pendingManagerMatch.hidePinHint
+            ? pendingManagerMatch.pin
+            : undefined
+        }
         onSuccess={() => {
           if (pendingManagerMatch) {
             const { store, branch, assistantManager } = pendingManagerMatch;
