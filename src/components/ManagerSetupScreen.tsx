@@ -36,7 +36,7 @@ interface ManagerSetupScreenProps {
   onCancelToDashboard?: () => void;
 }
 
-const CURRENCIES = ['UGX', 'USD', 'KES', 'TZS', 'GBP', 'EUR'];
+const DEFAULT_CURRENCY = 'UGX';
 
 export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   existingManager = null,
@@ -58,9 +58,6 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   const [phone, setPhone] = useState('');
   const [employeeCount, setEmployeeCount] = useState('4');
   const [estimatedGoodsCount, setEstimatedGoodsCount] = useState('120');
-  const [currency, setCurrency] = useState(
-    existingManagerStores[0]?.storeConfig.currency ?? 'UGX'
-  );
   const [includeSampleData, setIncludeSampleData] = useState(true);
 
   // Assistant manager assignments per store when manager has > 2 stores
@@ -241,7 +238,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       phone: phone.trim() || '+256 700 000 000',
       employeeCount: empCount,
       estimatedGoodsCount: goodsCount,
-      currency,
+      currency: DEFAULT_CURRENCY,
       secondBranchName: '',
       secondBranchLocation: '',
       includeSampleData,
@@ -251,11 +248,11 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
   return (
     <div className="min-h-screen bg-black text-[#F5F5F7] flex flex-col">
-      {/* Minimal Header */}
-      <header className="border-b border-white/[0.08] bg-black/80 backdrop-blur-xl">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-          <span className="inline-flex items-center gap-2 text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap">
-            <BrandMark className="h-4 w-4 text-white shrink-0" />
+      {/* Minimal Header (no boundary on mobile, full header on desktop/tablet) */}
+      <header className="sm:border-b sm:border-white/[0.08] sm:bg-black/80 sm:backdrop-blur-xl">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-11 sm:h-14 flex items-center justify-between gap-4">
+          <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap">
+            <BrandMark className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-white shrink-0" />
             Point of Sale
           </span>
 
@@ -263,7 +260,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
             <button
               type="button"
               onClick={onCancelToDashboard}
-              className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap py-2"
+              className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap py-1.5 sm:py-2"
             >
               Back to Dashboard
             </button>
@@ -271,7 +268,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
             <button
               type="button"
               onClick={onGoToSignIn}
-              className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap py-2"
+              className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap py-1.5 sm:py-2"
             >
               Sign In
             </button>
@@ -280,13 +277,13 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       </header>
 
       {/* Main Registration Form */}
-      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-8 sm:py-12">
+      <main className="flex-1 flex items-start sm:items-center justify-center px-4 sm:px-6 py-3 sm:py-12">
         <div className="w-full max-w-2xl">
-          <div className="text-center mb-6 sm:mb-8">
-            <h1 className="text-3xl sm:text-4xl font-display font-semibold tracking-[-0.03em] text-white">
+          <div className="text-center mb-3.5 sm:mb-8">
+            <h1 className="text-2xl sm:text-4xl font-display font-semibold tracking-[-0.03em] text-white">
               {isAddingStoreByManager ? 'Register new store' : 'Register your store'}
             </h1>
-            <p className="text-sm text-[#86868B] mt-2">
+            <p className="text-xs sm:text-sm text-[#86868B] mt-1 sm:mt-2">
               {isAddingStoreByManager
                 ? `Adding store #${existingManagerStores.length + 1} under ${existingManager?.fullName}`
                 : 'Enter your manager and business details to set up your Point of Sale.'}
@@ -295,17 +292,17 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
           <form
             onSubmit={handleSubmit}
-            className="rounded-3xl border border-white/[0.08] bg-[#141416] p-5 sm:p-8 space-y-6"
+            className="rounded-2xl sm:rounded-3xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-8 space-y-3.5 sm:space-y-6"
           >
             {/* Manager Details */}
-            <div className="space-y-4">
+            <div className="space-y-2.5 sm:space-y-4">
               <h2 className="text-xs font-medium text-[#86868B]">Manager Details</h2>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
+              <div className="grid grid-cols-12 gap-2.5 sm:gap-3.5">
+                <div className="col-span-12 sm:col-span-4">
                   <label
                     htmlFor="mgr-name"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5"
                   >
                     Full Name
                   </label>
@@ -316,14 +313,14 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                     disabled={isAddingStoreByManager}
                     onChange={(e) => setManagerName(e.target.value)}
                     placeholder="Sarah Nakato"
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] disabled:opacity-60"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] disabled:opacity-60"
                   />
                 </div>
 
-                <div>
+                <div className="col-span-7 sm:col-span-5">
                   <label
                     htmlFor="mgr-contact"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5"
                   >
                     Email or Phone
                   </label>
@@ -334,18 +331,17 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                     disabled={isAddingStoreByManager}
                     onChange={(e) => setContact(e.target.value)}
                     placeholder="sarah@store.com"
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] disabled:opacity-60"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] disabled:opacity-60"
                   />
                 </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
+                <div className="col-span-5 sm:col-span-3">
                   <label
                     htmlFor="mgr-pin"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5 whitespace-nowrap"
                   >
-                    Manager 4-Digit PIN
+                    <span className="sm:hidden">4-Digit PIN</span>
+                    <span className="hidden sm:inline">Manager 4-Digit PIN</span>
                   </label>
                   <input
                     id="mgr-pin"
@@ -358,29 +354,8 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                       setPin(e.target.value.replace(/\D/g, '').slice(0, 4))
                     }
                     placeholder="••••"
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono tracking-widest text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] disabled:opacity-60"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm font-mono tracking-widest text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] disabled:opacity-60"
                   />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="store-currency"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                  >
-                    Currency
-                  </label>
-                  <select
-                    id="store-currency"
-                    value={currency}
-                    onChange={(e) => setCurrency(e.target.value)}
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
-                  >
-                    {CURRENCIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
-                      </option>
-                    ))}
-                  </select>
                 </div>
               </div>
             </div>
@@ -388,14 +363,14 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
             <div className="border-t border-white/[0.06]" />
 
             {/* Store Details */}
-            <div className="space-y-4">
+            <div className="space-y-2.5 sm:space-y-4">
               <h2 className="text-xs font-medium text-[#86868B]">Store Information</h2>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-3.5">
                 <div>
                   <label
                     htmlFor="store-name"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5"
                   >
                     Store Name
                   </label>
@@ -405,16 +380,17 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                     value={storeName}
                     onChange={(e) => setStoreName(e.target.value)}
                     placeholder="Ntinda Fresh Mart"
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="store-location"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5"
                   >
-                    Location / Address
+                    <span className="sm:hidden">Location</span>
+                    <span className="hidden sm:inline">Location / Address</span>
                   </label>
                   <input
                     id="store-location"
@@ -422,16 +398,16 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                     value={location}
                     onChange={(e) => setLocation(e.target.value)}
                     placeholder="Ntinda Main Road"
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                <div>
+              <div className="grid grid-cols-12 gap-2.5 sm:gap-3.5">
+                <div className="col-span-12 sm:col-span-6">
                   <label
                     htmlFor="store-phone"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5"
                   >
                     Store Phone
                   </label>
@@ -441,16 +417,17 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="+256 700 412 800"
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
 
-                <div>
+                <div className="col-span-6 sm:col-span-3">
                   <label
                     htmlFor="emp-count"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5 whitespace-nowrap"
                   >
-                    Number of Employees
+                    <span className="sm:hidden">Employees</span>
+                    <span className="hidden sm:inline">Number of Employees</span>
                   </label>
                   <input
                     id="emp-count"
@@ -458,16 +435,17 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                     min={1}
                     value={employeeCount}
                     onChange={(e) => setEmployeeCount(e.target.value)}
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
 
-                <div>
+                <div className="col-span-6 sm:col-span-3">
                   <label
                     htmlFor="goods-count"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5 whitespace-nowrap"
                   >
-                    Estimated Goods
+                    <span className="sm:hidden">Est. Goods</span>
+                    <span className="hidden sm:inline">Estimated Goods</span>
                   </label>
                   <input
                     id="goods-count"
@@ -475,7 +453,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                     min={1}
                     value={estimatedGoodsCount}
                     onChange={(e) => setEstimatedGoodsCount(e.target.value)}
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
               </div>
@@ -639,18 +617,18 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               </>
             )}
 
-            <label className="flex items-center gap-3 rounded-xl border border-white/[0.08] bg-black/40 px-4 py-3 cursor-pointer">
+            <label className="flex items-center gap-3 rounded-xl border border-white/[0.08] bg-black/40 px-3 sm:px-4 py-2.5 sm:py-3 cursor-pointer">
               <input
                 type="checkbox"
                 checked={includeSampleData}
                 onChange={(e) => setIncludeSampleData(e.target.checked)}
-                className="h-4 w-4 rounded border-white/20 bg-black text-[#0A84FF] focus:ring-[#0A84FF]"
+                className="h-4 w-4 rounded border-white/20 bg-black text-[#0A84FF] focus:ring-[#0A84FF] shrink-0"
               />
               <div>
                 <span className="text-xs font-medium text-white block">
                   Pre-load starter retail catalog & sample cashiers
                 </span>
-                <span className="text-[11px] text-[#86868B]">
+                <span className="text-[11px] text-[#86868B] block">
                   Uncheck to start with a blank inventory and add items manually
                 </span>
               </div>
@@ -660,7 +638,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
             <button
               type="submit"
-              className="w-full rounded-xl bg-[#0A84FF] py-3 px-5 text-sm font-semibold text-white hover:bg-[#0077ED] transition-colors"
+              className="w-full rounded-xl bg-[#0A84FF] py-2.5 sm:py-3 px-5 text-sm font-semibold text-white hover:bg-[#0077ED] transition-colors"
             >
               {isAddingStoreByManager
                 ? 'Save New Store'

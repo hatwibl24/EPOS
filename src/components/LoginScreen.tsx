@@ -171,60 +171,39 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   return (
     <div className="min-h-screen bg-black text-[#F5F5F7] flex flex-col">
-      {/* Minimal Header (Desktop/Tablet) */}
-      <header className="hidden sm:block border-b border-white/[0.08] bg-black/80 backdrop-blur-xl">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
-          <span className="inline-flex items-center gap-2 text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap">
-            <BrandMark className="h-4 w-4 text-white shrink-0" />
+      {/* Minimal Header (no boundary on mobile, full header on desktop/tablet) */}
+      <header className="sm:border-b sm:border-white/[0.08] sm:bg-black/80 sm:backdrop-blur-xl">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-11 sm:h-14 flex items-center justify-between gap-4">
+          <span className="inline-flex items-center gap-2 text-xs sm:text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap">
+            <BrandMark className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-white shrink-0" />
             Point of Sale
           </span>
 
           <button
             type="button"
             onClick={onGoToSignup}
-            className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap py-2"
+            className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap py-1.5 sm:py-2"
           >
             Register Store
           </button>
         </div>
       </header>
 
-      {/* Mobile Top Action (no header bar) */}
-      <div className="sm:hidden flex items-center justify-end px-4 pt-4">
-        <button
-          type="button"
-          onClick={onGoToSignup}
-          className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap py-1.5"
-        >
-          Register Store
-        </button>
-      </div>
-
       {/* Main Centered Sign In */}
-      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 pt-3 pb-8 sm:py-12">
+      <main className="flex-1 flex items-center justify-center px-4 sm:px-6 py-4 sm:py-12">
         <div className="w-full max-w-md">
-          <div className="text-center mb-6 sm:mb-8">
-            <div className="flex items-center justify-center gap-3">
-              <h1 className="text-3xl sm:text-4xl font-display font-semibold tracking-[-0.03em] text-white">
-                Sign in
-              </h1>
-              <span
-                className="sm:hidden h-5 w-px bg-white/[0.16] shrink-0"
-                aria-hidden="true"
-              />
-              <span className="sm:hidden inline-flex items-center gap-1.5 text-sm font-display font-semibold tracking-tight text-white whitespace-nowrap">
-                <BrandMark className="h-4 w-4 text-white shrink-0" />
-                Point of Sale
-              </span>
-            </div>
-            <p className="text-sm text-[#86868B] mt-2">
-              {roleTab === 'manager'
-                ? 'Full access to store overview, inventory, team, and sales.'
-                : 'Enter your shop details, then enter your personal worker PIN.'}
-            </p>
+          <div className="text-center mb-4 sm:mb-8">
+            <h1 className="text-2xl sm:text-4xl font-display font-semibold tracking-[-0.03em] text-white">
+              Sign in
+            </h1>
+            {roleTab === 'manager' && (
+              <p className="text-xs sm:text-sm text-[#86868B] mt-1.5 sm:mt-2">
+                Full access to store overview, inventory, team, and sales.
+              </p>
+            )}
           </div>
 
-          <div className="rounded-3xl border border-white/[0.08] bg-[#141416] p-5 sm:p-7 space-y-6">
+          <div className="rounded-2xl sm:rounded-3xl border border-white/[0.08] bg-[#141416] p-4 sm:p-7 space-y-4 sm:space-y-6">
             {/* Worker | Manager Segmented Toggle */}
             <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/[0.06]">
               <button
@@ -233,7 +212,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   setRoleTab('worker');
                   setMgrError('');
                 }}
-                className={`rounded-lg py-2 text-xs font-medium transition-colors ${
+                className={`rounded-lg py-1.5 sm:py-2 text-xs font-medium transition-colors ${
                   roleTab === 'worker'
                     ? 'bg-[#2C2C2E] text-white'
                     : 'text-[#86868B] hover:text-white'
@@ -247,7 +226,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   setRoleTab('manager');
                   setWorkerError('');
                 }}
-                className={`rounded-lg py-2 text-xs font-medium transition-colors ${
+                className={`rounded-lg py-1.5 sm:py-2 text-xs font-medium transition-colors ${
                   roleTab === 'manager'
                     ? 'bg-[#2C2C2E] text-white'
                     : 'text-[#86868B] hover:text-white'
@@ -258,11 +237,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </div>
 
             {roleTab === 'manager' ? (
-              <form onSubmit={handleManagerContinue} className="space-y-4">
+              <form onSubmit={handleManagerContinue} className="space-y-3 sm:space-y-4">
                 <div>
                   <label
                     htmlFor="login-mgr-contact"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5"
                   >
                     Email or Phone Number
                   </label>
@@ -272,14 +251,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     value={mgrContact}
                     onChange={(e) => setMgrContact(e.target.value)}
                     placeholder="sarah@store.com"
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="login-mgr-shop"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5"
                   >
                     Shop Name
                   </label>
@@ -289,7 +268,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     value={mgrShopName}
                     onChange={(e) => setMgrShopName(e.target.value)}
                     placeholder="Downtown Supermarket"
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
 
@@ -299,13 +278,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
                 <button
                   type="submit"
-                  className="w-full rounded-xl bg-[#0A84FF] py-3 px-4 text-sm font-semibold text-white hover:bg-[#0077ED] transition-colors"
+                  className="w-full rounded-xl bg-[#0A84FF] py-2.5 sm:py-3 px-4 text-sm font-semibold text-white hover:bg-[#0077ED] transition-colors"
                 >
                   Continue to PIN
                 </button>
 
                 {referenceStore && (
-                  <p className="text-[11px] text-[#6E6E73] text-center pt-1">
+                  <p className="text-[11px] text-[#6E6E73] text-center pt-0.5 sm:pt-1">
                     {referenceStore.manager.contact} · {referenceStore.storeConfig.storeName} ·
                     PIN{' '}
                     <span className="font-mono tabular-nums">
@@ -315,11 +294,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 )}
               </form>
             ) : (
-              <form onSubmit={handleWorkerContinue} className="space-y-4">
+              <form onSubmit={handleWorkerContinue} className="space-y-3 sm:space-y-4">
                 <div>
                   <label
                     htmlFor="login-worker-shop"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5"
                   >
                     Shop Name
                   </label>
@@ -329,14 +308,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     value={workerShopName}
                     onChange={(e) => setWorkerShopName(e.target.value)}
                     placeholder="Downtown Supermarket"
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
 
                 <div>
                   <label
                     htmlFor="login-worker-location"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1 sm:mb-1.5"
                   >
                     Location
                   </label>
@@ -346,7 +325,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     value={workerLocation}
                     onChange={(e) => setWorkerLocation(e.target.value)}
                     placeholder="Plot 14 Kampala Road"
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 sm:px-3.5 py-2 sm:py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
 
@@ -356,7 +335,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
                 <button
                   type="submit"
-                  className="w-full rounded-xl bg-[#0A84FF] py-3 px-4 text-sm font-semibold text-white hover:bg-[#0077ED] transition-colors"
+                  className="w-full rounded-xl bg-[#0A84FF] py-2.5 sm:py-3 px-4 text-sm font-semibold text-white hover:bg-[#0077ED] transition-colors"
                 >
                   Continue to PIN
                 </button>
