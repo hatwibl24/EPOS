@@ -30,6 +30,8 @@ interface CashierRegisterProps {
   heldCarts: HeldCart[];
   sales: SaleRecord[];
   currency?: string;
+  acceptedPaymentMethods?: PaymentMethod[];
+  acceptedMomoProviders?: ('MTN MoMo' | 'Airtel Money')[];
   roleSubtitle?: string;
   headerCenter?: React.ReactNode;
   onLockTerminal: () => void;
@@ -99,6 +101,8 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   heldCarts,
   sales,
   currency = 'UGX',
+  acceptedPaymentMethods,
+  acceptedMomoProviders,
   roleSubtitle,
   headerCenter,
   onLockTerminal,
@@ -106,6 +110,22 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   onDiscardHeldCart,
   onCompleteSale,
 }) => {
+  const availablePaymentMethods = useMemo<PaymentMethod[]>(() => {
+    const allowed: PaymentMethod[] = ['Cash', 'Mobile Money', 'Card', 'Credit'];
+    const filtered = (acceptedPaymentMethods ?? []).filter((m) =>
+      allowed.includes(m)
+    );
+    return filtered.length > 0 ? filtered : ['Cash', 'Mobile Money', 'Card'];
+  }, [acceptedPaymentMethods]);
+
+  const availableMomoProviders = useMemo<ProviderPreset[]>(() => {
+    const allowed: ProviderPreset[] = ['MTN MoMo', 'Airtel Money'];
+    const filtered = (acceptedMomoProviders ?? []).filter((p): p is ProviderPreset =>
+      allowed.includes(p)
+    );
+    return filtered.length > 0 ? filtered : allowed;
+  }, [acceptedMomoProviders]);
+
   const [activeView, setActiveView] = useState<RegisterView>('register');
   const [cart, setCart] = useState<CartItem[]>([]);
   const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
@@ -113,11 +133,16 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
 
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    () => availablePaymentMethods[0] ?? 'Cash'
+  );
   const [cashTenderedStr, setCashTenderedStr] = useState('');
-  const [momoProviderPreset, setMomoProviderPreset] =
-    useState<ProviderPreset>('MTN MoMo');
+  const [momoProviderPreset, setMomoProviderPreset] = useState<ProviderPreset>(
+    () => availableMomoProviders[0] ?? 'MTN MoMo'
+  );
   const [momoAmountSentStr, setMomoAmountSentStr] = useState('');
+  const [cardAmountStr, setCardAmountStr] = useState('');
+  const [creditAmountStr, setCreditAmountStr] = useState('');
 
   const [stockNotice, setStockNotice] = useState<string | null>(null);
   const [completedReceipt, setCompletedReceipt] = useState<SaleRecord | null>(
@@ -168,6 +193,18 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
       setShowMobileCheckoutSheet(false);
     }
   }, [cart.length]);
+
+  useEffect(() => {
+    if (!availablePaymentMethods.includes(paymentMethod)) {
+      setPaymentMethod(availablePaymentMethods[0] ?? 'Cash');
+    }
+  }, [availablePaymentMethods, paymentMethod]);
+
+  useEffect(() => {
+    if (!availableMomoProviders.includes(momoProviderPreset)) {
+      setMomoProviderPreset(availableMomoProviders[0] ?? 'MTN MoMo');
+    }
+  }, [availableMomoProviders, momoProviderPreset]);
 
   useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
@@ -252,7 +289,13 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   );
 
   const activeAmountStr =
-    paymentMethod === 'Cash' ? cashTenderedStr : momoAmountSentStr;
+    paymentMethod === 'Cash'
+      ? cashTenderedStr
+      : paymentMethod === 'Mobile Money'
+      ? momoAmountSentStr
+      : paymentMethod === 'Card'
+      ? cardAmountStr
+      : creditAmountStr;
 
   const parsedAmountPaid = useMemo(() => {
     const num = Number(activeAmountStr);
@@ -530,6 +573,8 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
     onDiscardHeldCart(held.id);
     setCashTenderedStr('');
     setMomoAmountSentStr('');
+    setCardAmountStr('');
+    setCreditAmountStr('');
     searchInputRef.current?.focus();
   };
 
@@ -551,7 +596,9 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
     setQtyDrafts({});
     setCashTenderedStr('');
     setMomoAmountSentStr('');
-    setPaymentMethod('Cash');
+    setCardAmountStr('');
+    setCreditAmountStr('');
+    setPaymentMethod(availablePaymentMethods[0] ?? 'Cash');
     setShowMobileCheckoutSheet(false);
     setCompletedReceipt(sale);
   };
@@ -1090,20 +1137,29 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                 </span>
               </div>
 
-              {/* Payment Method: Cash or Mobile Money */}
+              {/* Payment Method */}
               <div className="space-y-1.5">
                 <p className="text-xs font-medium text-[#86868B]">
                   Payment Method
                 </p>
-                <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/[0.05]">
-                  {(['Cash', 'Mobile Money'] as const).map((method) => {
+                <div
+                  className={`grid gap-1 p-1 rounded-xl bg-white/[0.05] ${
+                    availablePaymentMethods.length === 1
+                      ? 'grid-cols-1'
+                      : availablePaymentMethods.length === 2 ||
+                        availablePaymentMethods.length === 4
+                      ? 'grid-cols-2'
+                      : 'grid-cols-3'
+                  }`}
+                >
+                  {availablePaymentMethods.map((method) => {
                     const active = paymentMethod === method;
                     return (
                       <button
                         key={method}
                         type="button"
                         onClick={() => setPaymentMethod(method)}
-                        className={`rounded-lg py-1.5 px-2.5 text-xs font-medium transition-all whitespace-nowrap ${
+                        className={`rounded-lg py-1.5 px-2 text-xs font-medium transition-all whitespace-nowrap ${
                           active
                             ? 'bg-[#2C2C2E] text-white shadow-sm'
                             : 'text-[#86868B] hover:text-white'
@@ -1147,37 +1203,41 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                     className="w-full rounded-xl bg-black border border-white/[0.1] px-3.5 py-2 text-lg font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF] transition-colors"
                   />
                 </div>
-              ) : (
+              ) : paymentMethod === 'Mobile Money' ? (
                 <div className="space-y-3">
                   <div>
                     <p className="text-xs font-medium text-[#86868B] mb-1.5">
                       Service Provider
                     </p>
-                    <div className="grid grid-cols-2 gap-2">
-                      {(['MTN MoMo', 'Airtel Money'] as const).map(
-                        (provider) => {
-                          const active = momoProviderPreset === provider;
-                          return (
-                            <button
-                              key={provider}
-                              type="button"
-                              onClick={() => setMomoProviderPreset(provider)}
-                              className={`rounded-xl border py-2 px-3 flex items-center justify-center gap-2 text-xs font-medium transition-colors whitespace-nowrap ${
-                                active
-                                  ? 'bg-[#0A84FF]/15 border-[#0A84FF] text-white'
-                                  : 'bg-black border-white/[0.08] text-[#A1A1A6] hover:text-white hover:border-white/[0.16]'
-                              }`}
-                            >
-                              {provider === 'MTN MoMo' ? (
-                                <MtnLogo />
-                              ) : (
-                                <AirtelLogo />
-                              )}
-                              <span>{provider}</span>
-                            </button>
-                          );
-                        }
-                      )}
+                    <div
+                      className={`grid gap-2 ${
+                        availableMomoProviders.length === 1
+                          ? 'grid-cols-1'
+                          : 'grid-cols-2'
+                      }`}
+                    >
+                      {availableMomoProviders.map((provider) => {
+                        const active = momoProviderPreset === provider;
+                        return (
+                          <button
+                            key={provider}
+                            type="button"
+                            onClick={() => setMomoProviderPreset(provider)}
+                            className={`rounded-xl border py-2 px-3 flex items-center justify-center gap-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                              active
+                                ? 'bg-[#0A84FF]/15 border-[#0A84FF] text-white'
+                                : 'bg-black border-white/[0.08] text-[#A1A1A6] hover:text-white hover:border-white/[0.16]'
+                            }`}
+                          >
+                            {provider === 'MTN MoMo' ? (
+                              <MtnLogo />
+                            ) : (
+                              <AirtelLogo />
+                            )}
+                            <span>{provider}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -1210,6 +1270,86 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                     />
                   </div>
                 </div>
+              ) : paymentMethod === 'Card' ? (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label
+                      htmlFor="card-amount-input"
+                      className="text-xs font-medium text-[#86868B]"
+                    >
+                      Card Charged ({currency})
+                    </label>
+                    <div className="flex items-center gap-2.5">
+                      {grandTotal > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setCardAmountStr(String(grandTotal))}
+                          className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors"
+                        >
+                          Exact
+                        </button>
+                      )}
+                      {cardAmountStr && (
+                        <button
+                          type="button"
+                          onClick={() => setCardAmountStr('')}
+                          className="text-xs text-[#86868B] hover:text-white transition-colors"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    id="card-amount-input"
+                    type="number"
+                    min={0}
+                    value={cardAmountStr}
+                    onChange={(e) => setCardAmountStr(e.target.value)}
+                    placeholder="0"
+                    className="w-full rounded-xl bg-black border border-white/[0.1] px-3.5 py-2 text-lg font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF] transition-colors"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label
+                      htmlFor="credit-amount-input"
+                      className="text-xs font-medium text-[#86868B]"
+                    >
+                      Credit Amount ({currency})
+                    </label>
+                    <div className="flex items-center gap-2.5">
+                      {grandTotal > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setCreditAmountStr(String(grandTotal))}
+                          className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors"
+                        >
+                          Exact
+                        </button>
+                      )}
+                      {creditAmountStr && (
+                        <button
+                          type="button"
+                          onClick={() => setCreditAmountStr('')}
+                          className="text-xs text-[#86868B] hover:text-white transition-colors"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    id="credit-amount-input"
+                    type="number"
+                    min={0}
+                    value={creditAmountStr}
+                    onChange={(e) => setCreditAmountStr(e.target.value)}
+                    placeholder="0"
+                    className="w-full rounded-xl bg-black border border-white/[0.1] px-3.5 py-2 text-lg font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF] transition-colors"
+                  />
+                </div>
               )}
 
               {/* Balance Summary */}
@@ -1240,7 +1380,11 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                   <p className="text-[11px] text-[#FF453A]">
                     {paymentMethod === 'Cash'
                       ? 'Amount given is less than the grand total.'
-                      : 'Money sent is less than the grand total.'}
+                      : paymentMethod === 'Mobile Money'
+                      ? 'Money sent is less than the grand total.'
+                      : paymentMethod === 'Card'
+                      ? 'Card amount is less than the grand total.'
+                      : 'Credit amount is less than the grand total.'}
                   </p>
                 )}
               </div>
@@ -1387,15 +1531,24 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                     <p className="text-xs font-medium text-[#86868B]">
                       Payment Method
                     </p>
-                    <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/[0.06]">
-                      {(['Cash', 'Mobile Money'] as const).map((method) => {
+                    <div
+                      className={`grid gap-1 p-1 rounded-xl bg-white/[0.06] ${
+                        availablePaymentMethods.length === 1
+                          ? 'grid-cols-1'
+                          : availablePaymentMethods.length === 2 ||
+                            availablePaymentMethods.length === 4
+                          ? 'grid-cols-2'
+                          : 'grid-cols-3'
+                      }`}
+                    >
+                      {availablePaymentMethods.map((method) => {
                         const active = paymentMethod === method;
                         return (
                           <button
                             key={method}
                             type="button"
                             onClick={() => setPaymentMethod(method)}
-                            className={`min-h-[44px] rounded-lg px-3 text-xs font-medium transition-all whitespace-nowrap ${
+                            className={`min-h-[44px] rounded-lg px-2 text-xs font-medium transition-all whitespace-nowrap ${
                               active
                                 ? 'bg-[#2C2C2E] text-white shadow-sm'
                                 : 'text-[#86868B] hover:text-white'
@@ -1449,37 +1602,41 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                         className="w-full min-h-[48px] rounded-xl bg-black border border-white/[0.12] px-4 py-2.5 text-xl font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF]"
                       />
                     </div>
-                  ) : (
+                  ) : paymentMethod === 'Mobile Money' ? (
                     <div className="space-y-3.5">
                       <div>
                         <p className="text-xs font-medium text-[#86868B] mb-1.5">
                           Service Provider
                         </p>
-                        <div className="grid grid-cols-2 gap-2.5">
-                          {(['MTN MoMo', 'Airtel Money'] as const).map(
-                            (provider) => {
-                              const active = momoProviderPreset === provider;
-                              return (
-                                <button
-                                  key={provider}
-                                  type="button"
-                                  onClick={() => setMomoProviderPreset(provider)}
-                                  className={`min-h-[48px] rounded-xl border py-2.5 px-3 flex items-center justify-center gap-2 text-xs font-medium transition-colors whitespace-nowrap ${
-                                    active
-                                      ? 'bg-[#0A84FF]/15 border-[#0A84FF] text-white'
-                                      : 'bg-black border-white/[0.08] text-[#A1A1A6]'
-                                  }`}
-                                >
-                                  {provider === 'MTN MoMo' ? (
-                                    <MtnLogo />
-                                  ) : (
-                                    <AirtelLogo />
-                                  )}
-                                  <span>{provider}</span>
-                                </button>
-                              );
-                            }
-                          )}
+                        <div
+                          className={`grid gap-2.5 ${
+                            availableMomoProviders.length === 1
+                              ? 'grid-cols-1'
+                              : 'grid-cols-2'
+                          }`}
+                        >
+                          {availableMomoProviders.map((provider) => {
+                            const active = momoProviderPreset === provider;
+                            return (
+                              <button
+                                key={provider}
+                                type="button"
+                                onClick={() => setMomoProviderPreset(provider)}
+                                className={`min-h-[48px] rounded-xl border py-2.5 px-3 flex items-center justify-center gap-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                                  active
+                                    ? 'bg-[#0A84FF]/15 border-[#0A84FF] text-white'
+                                    : 'bg-black border-white/[0.08] text-[#A1A1A6]'
+                                }`}
+                              >
+                                {provider === 'MTN MoMo' ? (
+                                  <MtnLogo />
+                                ) : (
+                                  <AirtelLogo />
+                                )}
+                                <span>{provider}</span>
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
 
@@ -1524,6 +1681,84 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                         />
                       </div>
                     </div>
+                  ) : paymentMethod === 'Card' ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="mobile-card-amount"
+                          className="text-xs font-medium text-[#86868B]"
+                        >
+                          Card Charged ({currency})
+                        </label>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setCardAmountStr(String(grandTotal))}
+                            className="text-xs font-medium text-[#0A84FF] py-1"
+                          >
+                            Exact ({formatCurrency(grandTotal, currency)})
+                          </button>
+                          {cardAmountStr && (
+                            <button
+                              type="button"
+                              onClick={() => setCardAmountStr('')}
+                              className="text-xs text-[#86868B] py-1"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        id="mobile-card-amount"
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        value={cardAmountStr}
+                        onChange={(e) => setCardAmountStr(e.target.value)}
+                        placeholder="0"
+                        className="w-full min-h-[48px] rounded-xl bg-black border border-white/[0.12] px-4 py-2.5 text-xl font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF]"
+                      />
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="mobile-credit-amount"
+                          className="text-xs font-medium text-[#86868B]"
+                        >
+                          Credit Amount ({currency})
+                        </label>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setCreditAmountStr(String(grandTotal))}
+                            className="text-xs font-medium text-[#0A84FF] py-1"
+                          >
+                            Exact ({formatCurrency(grandTotal, currency)})
+                          </button>
+                          {creditAmountStr && (
+                            <button
+                              type="button"
+                              onClick={() => setCreditAmountStr('')}
+                              className="text-xs text-[#86868B] py-1"
+                            >
+                              Clear
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        id="mobile-credit-amount"
+                        type="number"
+                        inputMode="numeric"
+                        min={0}
+                        value={creditAmountStr}
+                        onChange={(e) => setCreditAmountStr(e.target.value)}
+                        placeholder="0"
+                        className="w-full min-h-[48px] rounded-xl bg-black border border-white/[0.12] px-4 py-2.5 text-xl font-mono font-medium text-white tabular-nums placeholder:text-[#3A3A3C] focus:outline-none focus:border-[#0A84FF]"
+                      />
+                    </div>
                   )}
 
                   {/* Balance Summary */}
@@ -1546,7 +1781,11 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                       <p className="text-xs text-[#FF453A]">
                         {paymentMethod === 'Cash'
                           ? 'Amount given is less than the grand total.'
-                          : 'Money sent is less than the grand total.'}
+                          : paymentMethod === 'Mobile Money'
+                          ? 'Money sent is less than the grand total.'
+                          : paymentMethod === 'Card'
+                          ? 'Card amount is less than the grand total.'
+                          : 'Credit amount is less than the grand total.'}
                       </p>
                     )}
                   </div>

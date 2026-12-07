@@ -154,22 +154,35 @@ export default function App() {
       name: payload.storeName,
       address: payload.location,
       phone: payload.phone,
+      ...(payload.businessType ? { businessType: payload.businessType } : {}),
+      employeeCount: payload.employeeCount,
+      estimatedGoodsCount: payload.estimatedGoodsCount,
+      ...(payload.weeklyTarget ? { weeklyTarget: payload.weeklyTarget } : {}),
+      acceptedPaymentMethods: payload.acceptedPaymentMethods,
     };
 
     const branches: Branch[] = [primaryBranch];
-    if (payload.secondBranchName) {
-      branches.push({
-        id: `${storeId}-branch-2`,
-        name: payload.secondBranchName,
-        address: payload.secondBranchLocation,
-        phone: payload.phone,
-      });
-    }
+    (payload.extraBranches ?? []).forEach((extra, idx) => {
+      if (extra.name.trim()) {
+        branches.push({
+          id: `${storeId}-branch-${idx + 2}`,
+          name: extra.name.trim(),
+          address: extra.location.trim(),
+          phone: extra.phone.trim(),
+          ...(extra.businessType ? { businessType: extra.businessType } : {}),
+          employeeCount: extra.employeeCount,
+          estimatedGoodsCount: extra.estimatedGoodsCount,
+          ...(extra.weeklyTarget ? { weeklyTarget: extra.weeklyTarget } : {}),
+          acceptedPaymentMethods: payload.acceptedPaymentMethods,
+        });
+      }
+    });
 
     const manager: ManagerProfile = {
       id: `${storeId}-mgr`,
       fullName: payload.managerName,
       contact: payload.contact,
+      ...(payload.managerPhone ? { phone: payload.managerPhone } : {}),
       title: 'Manager',
       pin: payload.pin,
     };
@@ -177,9 +190,17 @@ export default function App() {
     const storeConfig: StoreConfig = {
       storeName: payload.storeName,
       location: payload.location,
+      ...(payload.businessType ? { businessType: payload.businessType } : {}),
       employeeCount: payload.employeeCount,
       estimatedGoodsCount: payload.estimatedGoodsCount,
       currency: payload.currency,
+      ...(payload.weeklyTarget ? { weeklyTarget: payload.weeklyTarget } : {}),
+      acceptedPaymentMethods: payload.acceptedPaymentMethods,
+      ...(payload.acceptedMobileMoneyProviders
+        ? { acceptedMobileMoneyProviders: payload.acceptedMobileMoneyProviders }
+        : {}),
+      inventoryStartMode: payload.inventoryStartMode,
+      hardwareSetup: payload.hardwareSetup,
     };
 
     let workers: Worker[] = [];
@@ -191,8 +212,7 @@ export default function App() {
       workers = SEED_WORKERS.map((w, idx) => ({
         ...w,
         id: `${storeId}-wrk-${idx + 1}`,
-        branchId:
-          branches.length > 1 && idx === 2 ? branches[1].id : branches[0].id,
+        branchId: branches[idx % branches.length]?.id ?? branches[0].id,
       }));
 
       products = SEED_PRODUCTS.map((p, idx) => {
@@ -288,14 +308,11 @@ export default function App() {
 
     if (registeringUnderManager) {
       setRegisteringUnderManager(false);
-      setActiveStoreId(storeId);
-      setActiveBranchId(branch1Id);
-      setActiveAssistant(null);
-      setScreen('manager');
-    } else {
-      setLoginRoleTab('manager');
-      setScreen('lock');
     }
+    setActiveStoreId(storeId);
+    setActiveBranchId(branch1Id);
+    setActiveAssistant(null);
+    setScreen('manager');
   };
 
   const handleGoToSignIn = () => {
@@ -769,6 +786,13 @@ export default function App() {
         heldCarts={activeStore.heldCarts}
         sales={activeStore.sales}
         currency={activeStore.storeConfig.currency}
+        acceptedPaymentMethods={
+          activeBranch.acceptedPaymentMethods ??
+          activeStore.storeConfig.acceptedPaymentMethods
+        }
+        acceptedMomoProviders={
+          activeStore.storeConfig.acceptedMobileMoneyProviders
+        }
         onLockTerminal={handleLockTerminal}
         onHoldCart={handleHoldCart}
         onDiscardHeldCart={handleDiscardHeldCart}
@@ -831,6 +855,13 @@ export default function App() {
           heldCarts={activeStore.heldCarts}
           sales={activeStore.sales}
           currency={activeStore.storeConfig.currency}
+          acceptedPaymentMethods={
+            activeBranch.acceptedPaymentMethods ??
+            activeStore.storeConfig.acceptedPaymentMethods
+          }
+          acceptedMomoProviders={
+            activeStore.storeConfig.acceptedMobileMoneyProviders
+          }
           roleSubtitle="Assistant Mgr"
           headerCenter={assistantHeaderSwitcher}
           onLockTerminal={handleLockTerminal}

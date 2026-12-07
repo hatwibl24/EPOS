@@ -1,12 +1,17 @@
 export type WorkerRole = 'Cashier' | 'Supervisor';
 export type WorkerStatus = 'Active' | 'Suspended';
-export type PaymentMethod = 'Cash' | 'Mobile Money';
+export type PaymentMethod = 'Cash' | 'Mobile Money' | 'Card' | 'Credit';
 
 export interface Branch {
   id: string;
   name: string;
   address: string;
   phone: string;
+  businessType?: string;
+  employeeCount?: number;
+  estimatedGoodsCount?: number;
+  weeklyTarget?: number;
+  acceptedPaymentMethods?: PaymentMethod[];
 }
 
 export interface Worker {
@@ -22,6 +27,7 @@ export interface ManagerProfile {
   id: string;
   fullName: string;
   contact: string;
+  phone?: string;
   title: string;
   pin: string;
 }
@@ -35,13 +41,24 @@ export interface AssistantManager {
   branchId: string;
 }
 
+export type InventoryStartMode = 'sample' | 'manual' | 'import';
+
 export interface StoreConfig {
   storeName: string;
   location: string;
+  businessType?: string;
   employeeCount: number;
   estimatedGoodsCount: number;
   currency: string;
   dailyTarget?: number;
+  weeklyTarget?: number;
+  acceptedPaymentMethods?: PaymentMethod[];
+  acceptedMobileMoneyProviders?: ('MTN MoMo' | 'Airtel Money')[];
+  inventoryStartMode?: InventoryStartMode;
+  hardwareSetup?: {
+    cameraBarcodeScanner: boolean;
+    thermalPrinter: boolean;
+  };
 }
 
 export interface Product {

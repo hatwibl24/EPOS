@@ -2754,7 +2754,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 className="rounded-xl bg-[#141416] border border-white/[0.08] px-3 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-[#0A84FF]"
               >
                 <option value="all">All Payments</option>
-                {(['Cash', 'Mobile Money'] as PaymentMethod[]).map((pm) => (
+                {(['Cash', 'Mobile Money', 'Card', 'Credit'] as PaymentMethod[]).map((pm) => (
                   <option key={pm} value={pm}>
                     {pm}
                   </option>

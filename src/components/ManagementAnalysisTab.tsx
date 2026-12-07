@@ -44,7 +44,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
   const [auditStoreId, setAuditStoreId] = useState<string | null>(null);
   const [auditPeriod, setAuditPeriod] = useState<'today' | 'all'>('today');
   const [auditPaymentFilter, setAuditPaymentFilter] = useState<
-    'all' | 'Cash' | 'Mobile Money'
+    'all' | 'Cash' | 'Mobile Money' | 'Card' | 'Credit'
   >('all');
   const [inspectedReceipt, setInspectedReceipt] = useState<SaleRecord | null>(
     null
@@ -353,12 +353,14 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         cashSalesTotal += sale.totalAmount;
         cashTenderedSum += sale.amountTendered;
         changeGivenSum += sale.changeDue;
-      } else if (sale.mobileMoneyProvider === 'MTN MoMo') {
-        mtnTotal += sale.totalAmount;
-      } else if (sale.mobileMoneyProvider === 'Airtel Money') {
-        airtelTotal += sale.totalAmount;
-      } else {
-        otherMomoTotal += sale.totalAmount;
+      } else if (sale.paymentMethod === 'Mobile Money') {
+        if (sale.mobileMoneyProvider === 'MTN MoMo') {
+          mtnTotal += sale.totalAmount;
+        } else if (sale.mobileMoneyProvider === 'Airtel Money') {
+          airtelTotal += sale.totalAmount;
+        } else {
+          otherMomoTotal += sale.totalAmount;
+        }
       }
 
       const workerEntry = staffMap.get(sale.workerId) ?? {
@@ -380,7 +382,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         workerEntry.cashTendered += sale.amountTendered;
         workerEntry.changeGiven += sale.changeDue;
         workerEntry.netCashInDrawer += sale.totalAmount;
-      } else {
+      } else if (sale.paymentMethod === 'Mobile Money') {
         workerEntry.momoCollected += sale.totalAmount;
       }
       staffMap.set(sale.workerId, workerEntry);
@@ -644,7 +646,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
             </div>
 
             <div className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.06] self-start sm:self-auto">
-              {(['all', 'Cash', 'Mobile Money'] as const).map((pm) => (
+              {(['all', 'Cash', 'Mobile Money', 'Card', 'Credit'] as const).map((pm) => (
                 <button
                   key={pm}
                   type="button"

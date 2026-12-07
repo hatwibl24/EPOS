@@ -1010,6 +1010,8 @@ export const AssistantManagerDashboard: React.FC<
                   <option value="all">All Payments</option>
                   <option value="Cash">Cash</option>
                   <option value="Mobile Money">Mobile Money</option>
+                  <option value="Card">Card</option>
+                  <option value="Credit">Credit</option>
                 </select>
               </div>
 
