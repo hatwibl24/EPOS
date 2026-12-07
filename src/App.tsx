@@ -223,7 +223,7 @@ export default function App() {
     let sales: SaleRecord[] = [];
     let heldCarts: HeldCart[] = [];
 
-    if (payload.workers && payload.workers.length > 0) {
+    if (payload.workers !== undefined) {
       workers = payload.workers.map((w, idx) => ({
         id: `${storeId}-wrk-${idx + 1}`,
         fullName: w.fullName,

@@ -209,7 +209,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [workerScopeKey, setWorkerScopeKey] = useState(
     `${activeStoreId}:${managerBranch.id}`
   );
-  const [workerRole, setWorkerRole] = useState<WorkerRole>('Cashier');
   const [workerPin, setWorkerPin] = useState('');
   const [workerFormError, setWorkerFormError] = useState('');
   const [revealedPins, setRevealedPins] = useState<Record<string, boolean>>({});
@@ -774,7 +773,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       {
         fullName,
         branchId: targetScope.branchId,
-        role: workerRole,
+        role: 'Cashier',
         pin,
         status: 'Active',
       },
@@ -783,7 +782,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
     setWorkerName('');
     setWorkerPin('');
-    setWorkerRole('Cashier');
     setWorkerFormError('');
   };
 
@@ -2339,44 +2337,25 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label
-                        htmlFor="worker-role"
-                        className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                      >
-                        Role
-                      </label>
-                      <select
-                        id="worker-role"
-                        value={workerRole}
-                        onChange={(e) => setWorkerRole(e.target.value as WorkerRole)}
-                        className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
-                      >
-                        <option value="Cashier">Cashier</option>
-                        <option value="Supervisor">Supervisor</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label
-                        htmlFor="worker-pin"
-                        className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                      >
-                        4-Digit PIN
-                      </label>
-                      <input
-                        id="worker-pin"
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={4}
-                        value={workerPin}
-                        onChange={(e) =>
-                          setWorkerPin(e.target.value.replace(/\D/g, '').slice(0, 4))
-                        }
-                        placeholder="4567"
-                        className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 py-2.5 text-sm font-mono text-white tabular-nums placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
-                      />
-                    </div>
+                  <div>
+                    <label
+                      htmlFor="worker-pin"
+                      className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                    >
+                      4-Digit PIN
+                    </label>
+                    <input
+                      id="worker-pin"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={workerPin}
+                      onChange={(e) =>
+                        setWorkerPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                      }
+                      placeholder="4567"
+                      className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    />
                   </div>
 
                   {workerFormError && (

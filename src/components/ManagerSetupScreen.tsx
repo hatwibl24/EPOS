@@ -319,6 +319,25 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     [primaryStore, extraBranches]
   );
 
+  const parseEmployeeCount = (val: string): number => {
+    const trimmed = val.trim();
+    if (trimmed === '') return 0;
+    const num = Math.floor(Number(trimmed));
+    return Number.isFinite(num) && num >= 0 ? Math.min(50, num) : 0;
+  };
+
+  const totalEmployeesRequested = useMemo(
+    () =>
+      allBranchUnits.reduce(
+        (sum, unit) => sum + parseEmployeeCount(unit.employeeCount),
+        0
+      ),
+    [allBranchUnits]
+  );
+
+  const hasAnyStaffSlots = totalEmployeesRequested > 0;
+  const totalSteps = hasAnyStaffSlots ? 5 : 4;
+
   const activePhase3Branch =
     allBranchUnits.find((b) => b.id === activePhase3BranchId) ?? primaryStore;
 
@@ -406,17 +425,19 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     setWorkerSlotsByBranch((prev) => {
       const next: Record<string, WorkerSlotDraft[]> = {};
       for (const unit of allBranchUnits) {
-        const count = Math.min(50, parsePositiveInt(unit.employeeCount, 4));
+        const count = parseEmployeeCount(unit.employeeCount);
         const existingSlots = prev[unit.id] ?? [];
         const resized: WorkerSlotDraft[] = [];
         for (let i = 0; i < count; i++) {
           resized.push(
-            existingSlots[i] ?? {
-              id: `${unit.id}-slot-${i + 1}`,
-              fullName: '',
-              role: 'Cashier',
-              pin: '',
-            }
+            existingSlots[i]
+              ? { ...existingSlots[i], role: 'Cashier' }
+              : {
+                  id: `${unit.id}-slot-${i + 1}`,
+                  fullName: '',
+                  role: 'Cashier',
+                  pin: '',
+                }
           );
         }
         next[unit.id] = resized;
@@ -618,6 +639,11 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     }
 
     setError('');
+    if (!hasAnyStaffSlots) {
+      finishSignupSubmission([]);
+      return;
+    }
+
     syncWorkerSlotsForBranches();
     setPhase(5);
   };
@@ -639,7 +665,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
           collectedWorkers.push({
             branchIndex,
             fullName: cleanName,
-            role: slot.role,
+            role: 'Cashier',
             pin: cleanPin,
           });
         }
@@ -654,7 +680,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
         location: b.location.trim(),
         businessType: b.businessType,
         phone: b.phone.trim(),
-        employeeCount: parsePositiveInt(b.employeeCount, 4),
+        employeeCount: parseEmployeeCount(b.employeeCount),
         estimatedGoodsCount: parsePositiveInt(b.estimatedGoodsCount, 120),
         weeklyTarget: parseOptionalTarget(b.weeklyTarget),
         acceptedPaymentMethods: derived.methods,
@@ -682,7 +708,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       location: primaryStore.location.trim(),
       businessType: primaryStore.businessType,
       phone: primaryStore.phone.trim(),
-      employeeCount: parsePositiveInt(primaryStore.employeeCount, 4),
+      employeeCount: parseEmployeeCount(primaryStore.employeeCount),
       estimatedGoodsCount: parsePositiveInt(primaryStore.estimatedGoodsCount, 120),
       currency: DEFAULT_CURRENCY,
       weeklyTarget: parseOptionalTarget(primaryStore.weeklyTarget),
@@ -709,6 +735,9 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
     for (let bIdx = 0; bIdx < allBranchUnits.length; bIdx++) {
       const unit = allBranchUnits[bIdx];
+      const expectedCount = parseEmployeeCount(unit.employeeCount);
+      if (expectedCount === 0) continue;
+
       const branchLabel =
         unit.name.trim() || (bIdx === 0 ? 'Main Store' : `Branch #${bIdx + 1}`);
       const slots = workerSlotsByBranch[unit.id] ?? [];
@@ -723,7 +752,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
         if (!hasName && !hasPin) continue;
 
         if (!hasName) {
-          setError(`Enter a name for Staff #${sIdx + 1} (${branchLabel}).`);
+          setError(`Enter a name for Cashier #${sIdx + 1} (${branchLabel}).`);
           return;
         }
         if (!/^\d{4}$/.test(slot.pin.trim())) {
@@ -734,7 +763,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
         }
         if (seenPins.has(slot.pin.trim())) {
           setError(
-            `Duplicate PIN ${slot.pin.trim()} in ${branchLabel}. Each worker needs a unique PIN.`
+            `Duplicate PIN ${slot.pin.trim()} in ${branchLabel}. Each cashier needs a unique PIN.`
           );
           return;
         }
@@ -743,15 +772,25 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       }
 
       if (filledCount === 0) {
-        setError(`Add at least 1 worker for ${branchLabel} to continue.`);
+        setError(`Add at least 1 cashier for ${branchLabel} to continue.`);
         return;
       }
     }
 
-    // Build sequential assistant manager popup queue (branch-by-branch, store-by-store)
+    const totalStoreUnitsCount =
+      allBranchUnits.length + (isAddingStoreByManager ? existingManagerStores.length : 0);
+
+    // If only 1 store/branch, go straight to the dashboard without Assistant Manager popup
+    if (totalStoreUnitsCount <= 1) {
+      setError('');
+      finishSignupSubmission([]);
+      return;
+    }
+
+    // Multiple stores/branches -> sequential Assistant Manager popup one store after another
     const targets: AssistantPopupTarget[] = [];
 
-    if (isAddingStoreByManager && existingManagerStores.length >= 2) {
+    if (isAddingStoreByManager && existingManagerStores.length >= 1) {
       for (const st of existingManagerStores) {
         if ((st.assistantManagers ?? []).length === 0 && st.workers.length > 0) {
           targets.push({
@@ -786,7 +825,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
           candidates: slots.map((s) => ({
             id: s.id,
             fullName: s.fullName.trim(),
-            role: s.role,
+            role: 'Cashier',
             pin: s.pin.trim(),
           })),
         });
@@ -1001,7 +1040,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
             <input
               id={`${prefix}-emp`}
               type="number"
-              min={1}
+              min={0}
               max={50}
               value={draft.employeeCount}
               onChange={(e) => onChange({ employeeCount: e.target.value })}
@@ -1101,23 +1140,25 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
           )}
         </div>
 
-        {/* 5-Segmented Horizontal Progress Bar */}
+        {/* Segmented Horizontal Progress Bar (4 steps if 0 workers, 5 steps otherwise) */}
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-[#9CA3AF]">
-              Step {phase} of 5 · {PHASE_LABELS[phase - 1]}
+              Step {phase} of {totalSteps} · {PHASE_LABELS[phase - 1]}
             </span>
           </div>
 
           <div
-            className="grid grid-cols-5 gap-1.5 sm:gap-2"
+            className={`grid gap-1.5 sm:gap-2 ${
+              hasAnyStaffSlots ? 'grid-cols-5' : 'grid-cols-4'
+            }`}
             role="progressbar"
             aria-valuenow={phase}
             aria-valuemin={1}
-            aria-valuemax={5}
-            aria-label={`Registration step ${phase} of 5`}
+            aria-valuemax={totalSteps}
+            aria-label={`Registration step ${phase} of ${totalSteps}`}
           >
-            {[1, 2, 3, 4, 5].map((step) => {
+            {Array.from({ length: totalSteps }, (_, idx) => idx + 1).map((step) => {
               const filled = step <= phase;
               return (
                 <div
@@ -1689,13 +1730,13 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               type="submit"
               className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.99] py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
             >
-              <span>Verify</span>
+              <span>{hasAnyStaffSlots ? 'Verify' : 'Verify & Open Dashboard'}</span>
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </form>
         )}
 
-        {/* PHASE 5: LASTLY, YOUR STAFF */}
+        {/* PHASE 5: LASTLY, YOUR STAFF (ALL CASHIERS, NO ROLE DROPDOWN) */}
         {phase === 5 && (
           <form onSubmit={handlePhase5CompleteClick} className="space-y-5">
             <div className="space-y-1">
@@ -1703,13 +1744,15 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                 Lastly, your staff
               </h1>
               <p className="text-xs sm:text-sm text-[#9CA3AF]">
-                Enter names, roles, and 4-digit sign-in PINs for your team.
+                Enter names and 4-digit sign-in PINs for your cashiers.
               </p>
             </div>
 
             <div className="space-y-5">
               {allBranchUnits.map((unit, branchIdx) => {
                 const slots = workerSlotsByBranch[unit.id] ?? [];
+                if (slots.length === 0) return null;
+
                 const branchLabel =
                   unit.name.trim() ||
                   (branchIdx === 0 ? 'Main Store' : `Branch #${branchIdx + 1}`);
@@ -1726,9 +1769,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                           aria-hidden="true"
                         />
                         <span className="text-xs font-semibold text-white truncate">
-                          {allBranchUnits.length > 1
-                            ? branchLabel
-                            : 'Staff Members'}
+                          {allBranchUnits.length > 1 ? branchLabel : 'Cashiers'}
                         </span>
                       </div>
                       <span className="text-[11px] font-mono text-[#9CA3AF] tabular-nums shrink-0">
@@ -1744,7 +1785,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                         >
                           <div className="flex items-center justify-between">
                             <span className="text-[11px] font-medium text-[#9CA3AF]">
-                              Staff #{sIdx + 1}
+                              Cashier #{sIdx + 1}
                             </span>
                             {slot.fullName.trim() && /^\d{4}$/.test(slot.pin.trim()) && (
                               <span className="text-[11px] font-medium text-[#2563EB] inline-flex items-center gap-1">
@@ -1755,7 +1796,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                           </div>
 
                           <div className="grid grid-cols-12 gap-2">
-                            <div className="col-span-12 sm:col-span-5">
+                            <div className="col-span-7 sm:col-span-8">
                               <input
                                 type="text"
                                 value={slot.fullName}
@@ -1764,29 +1805,13 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                                     fullName: e.target.value,
                                   })
                                 }
-                                placeholder="Full name"
-                                aria-label={`${branchLabel} staff ${sIdx + 1} full name`}
+                                placeholder="Cashier full name"
+                                aria-label={`${branchLabel} cashier ${sIdx + 1} full name`}
                                 className="w-full rounded-lg bg-[#1E1E1E] border border-white/[0.08] px-3 py-2 text-xs sm:text-sm text-white placeholder:text-[#6B7280] focus:outline-none focus:border-[#2563EB]"
                               />
                             </div>
 
-                            <div className="col-span-7 sm:col-span-4">
-                              <select
-                                value={slot.role}
-                                onChange={(e) =>
-                                  updateWorkerSlot(unit.id, sIdx, {
-                                    role: e.target.value as WorkerRole,
-                                  })
-                                }
-                                aria-label={`${branchLabel} staff ${sIdx + 1} role`}
-                                className="w-full rounded-lg bg-[#1E1E1E] border border-white/[0.08] px-2.5 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-[#2563EB]"
-                              >
-                                <option value="Cashier">Cashier</option>
-                                <option value="Supervisor">Supervisor</option>
-                              </select>
-                            </div>
-
-                            <div className="col-span-5 sm:col-span-3">
+                            <div className="col-span-5 sm:col-span-4">
                               <input
                                 type="text"
                                 inputMode="numeric"
@@ -1799,8 +1824,8 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                                       .slice(0, 4),
                                   })
                                 }
-                                placeholder="PIN"
-                                aria-label={`${branchLabel} staff ${sIdx + 1} 4-digit PIN`}
+                                placeholder="4-digit PIN"
+                                aria-label={`${branchLabel} cashier ${sIdx + 1} 4-digit PIN`}
                                 className="w-full rounded-lg bg-[#1E1E1E] border border-white/[0.08] px-2.5 py-2 text-center font-mono text-xs sm:text-sm text-white tabular-nums placeholder:text-[#6B7280] focus:outline-none focus:border-[#2563EB]"
                               />
                             </div>
