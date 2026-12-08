@@ -705,7 +705,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               id: matchedAssistant.workerId ?? matchedAssistant.id,
               fullName: matchedAssistant.fullName,
               branchId: branch.id,
-              role: 'Supervisor',
+              role: 'Assistant Manager',
               pin: matchedAssistant.pin,
               status: 'Active',
             };

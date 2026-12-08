@@ -1226,5 +1226,182 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('J. Team tab (Change Assistant, no Supervisor/Make Assistant, workers by store, + Add New Worker modal) & Inventory tab (multi-store filter, Add Inventory store selector, store-specific Restock)', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    // 1. Register Store 1 ("Alpha Market")
+    await registerStoreViaUI(page, {
+      managerName: 'Rachel Kiggundu',
+      managerEmail: 'rachel.multi@example.com',
+      managerPhone: '0704123456',
+      managerPin: '5190',
+      storeName: 'Alpha Market',
+      location: 'Kololo',
+      workers: [
+        { name: 'Zebra Okello', pin: '1414' },
+        { name: 'Abel Kato', pin: '2525' },
+      ],
+    });
+
+    // Single store Inventory: store filter dropdown MUST NOT appear
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Inventory' })
+      .click();
+    await expect(page.getByLabel('Filter inventory by store')).toHaveCount(0);
+
+    // Return to Overview to click Register New Store
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Overview' })
+      .click();
+
+    // 2. Register Store 2 ("Beta Groceries") -> 3-step Register New Store flow
+    await page.getByRole('button', { name: 'Register New Store' }).click();
+    await page.locator('#unit-primary-name').fill('Beta Groceries');
+    await page.locator('#unit-primary-location').fill('Ntinda');
+    await page.locator('#unit-primary-emp').fill('1');
+    await page.locator('#unit-primary-goods').fill('25');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByRole('button', { name: 'Cash', exact: true }).click();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByLabel('Beta Groceries cashier 1 full name').fill('Aaron Ssemakula');
+    await page.getByLabel('Beta Groceries cashier 1 4-digit PIN').fill('3636');
+    await page.getByRole('button', { name: 'Complete Setup' }).click();
+
+    // Assign initial Assistant Managers via sequential per-store prompt (Alpha Market -> Zebra Okello, Beta Groceries -> Aaron Ssemakula)
+    const step1Dialog = page.getByRole('dialog');
+    await expect(step1Dialog).toContainText('Alpha Market');
+    await step1Dialog.getByRole('button', { name: /Zebra Okello/ }).click();
+    await step1Dialog.getByRole('button', { name: 'Confirm & Next' }).click();
+
+    const step2Dialog = page.getByRole('dialog');
+    await expect(step2Dialog).toContainText('Beta Groceries');
+    await step2Dialog.getByRole('button', { name: /Aaron Ssemakula/ }).click();
+    await step2Dialog.getByRole('button', { name: 'Finish Setup' }).click();
+
+    // 3. TEAM TAB checks
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Team' })
+      .click();
+
+    // No "Supervisor" text anywhere, and no "Make Assistant" / "Make Asst" buttons
+    await expect(page.locator('main')).not.toContainText(/supervisor/i);
+    await expect(page.getByRole('button', { name: /Make Asst|Make Assistant/i })).toHaveCount(0);
+
+    // Assistant managers each have a "Change" option; click Change on Alpha Market -> swap from Zebra Okello to Abel Kato
+    const changeAlphaBtn = page.getByRole('button', {
+      name: 'Change assistant manager for Alpha Market',
+    });
+    await expect(changeAlphaBtn).toBeVisible();
+    await changeAlphaBtn.click();
+
+    const changeAsstDialog = page.getByRole('dialog');
+    await expect(changeAsstDialog).toContainText('Change Assistant Manager · Alpha Market');
+    await expect(changeAsstDialog).not.toContainText(/supervisor/i);
+    await changeAsstDialog.locator('select').selectOption({ label: 'Abel Kato (Cashier)' });
+    await changeAsstDialog.getByRole('button', { name: 'Save Assistant Managers' }).click();
+    await expect(changeAsstDialog).toHaveCount(0);
+
+    // Alpha Market assistant updated to Abel Kato while Beta Groceries kept Aaron Ssemakula
+    const asstSection = page.locator('div.rounded-2xl', { hasText: 'Assistant Managers by Store' });
+    await expect(asstSection).toContainText('Abel Kato');
+    await expect(asstSection).toContainText('Aaron Ssemakula');
+
+    // Workers are arranged strictly by store (Alpha Market group vs Beta Groceries group, not alphabetized across stores)
+    const workerGroups = page.locator('section[aria-label^="Workers at "]');
+    await expect(workerGroups).toHaveCount(2);
+    const alphaWorkersGroup = page.locator('section[aria-label="Workers at Alpha Market"]');
+    const betaWorkersGroup = page.locator('section[aria-label="Workers at Beta Groceries"]');
+    await expect(alphaWorkersGroup).toContainText('Zebra Okello');
+    await expect(alphaWorkersGroup).toContainText('Abel Kato');
+    await expect(alphaWorkersGroup).not.toContainText('Aaron Ssemakula');
+    await expect(betaWorkersGroup).toContainText('Aaron Ssemakula');
+    await expect(betaWorkersGroup).not.toContainText('Abel Kato');
+
+    // White "+ Add New Worker" button opens modal with Select Supermarket dropdown
+    const addWorkerBtn = page.getByRole('button', { name: /Add New Worker/i });
+    await expect(addWorkerBtn).toBeVisible();
+    await addWorkerBtn.click();
+
+    const addWorkerDialog = page.getByRole('dialog', { name: 'Add New Worker' });
+    await expect(addWorkerDialog).toBeVisible();
+    await addWorkerDialog.locator('#worker-fullname').fill('Brian Mugisha');
+    const workerStoreSelect = addWorkerDialog.locator('#worker-store');
+    await expect(workerStoreSelect).toBeVisible();
+    await workerStoreSelect.selectOption({ label: 'Beta Groceries' });
+    await addWorkerDialog.locator('#worker-pin').fill('4848');
+    await addWorkerDialog.getByRole('button', { name: 'Add Worker', exact: true }).click();
+
+    // Brian Mugisha appears inside Beta Groceries worker group only
+    await expect(betaWorkersGroup).toContainText('Brian Mugisha');
+    await expect(alphaWorkersGroup).not.toContainText('Brian Mugisha');
+
+    // 4. INVENTORY TAB checks (multi-store)
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Inventory' })
+      .click();
+
+    // Filter dropdown is present and defaults to "All Stores (2)"
+    const invFilter = page.getByLabel('Filter inventory by store');
+    await expect(invFilter).toBeVisible();
+    await expect(invFilter).toHaveValue('all');
+
+    // "+ Add Product" popup has Select Store dropdown -> add "Ntinda Exclusive Honey (500g)" strictly to Beta Groceries
+    await page.getByRole('button', { name: '+ Add Product' }).click();
+    const addProdDialog = page.getByRole('dialog', { name: 'Add Product' });
+    await expect(addProdDialog).toBeVisible();
+    await addProdDialog.locator('#prod-store').selectOption({ label: 'Beta Groceries' });
+    await addProdDialog.locator('#prod-name').fill('Ntinda Exclusive Honey (500g)');
+    await addProdDialog.locator('#prod-category').fill('Pantry');
+    await addProdDialog.locator('#prod-cost').fill('8000');
+    await addProdDialog.locator('#prod-sell').fill('12000');
+    await addProdDialog.locator('#prod-initial-stock').fill('15');
+    await addProdDialog.getByRole('button', { name: 'Save Product' }).click();
+
+    // Verify in All Stores view: Beta Groceries has 15 while Alpha Market has "—"
+    const honeyRow = page.locator('tbody tr', { hasText: 'Ntinda Exclusive Honey (500g)' });
+    await expect(honeyRow).toBeVisible();
+    await expect(honeyRow).toContainText('15');
+    await expect(honeyRow).toContainText('—');
+
+    // Filter Inventory specifically to Alpha Market -> Ntinda Exclusive Honey does NOT belong to Alpha Market
+    await invFilter.selectOption({ label: 'Alpha Market' });
+    await expect(page.locator('tbody tr', { hasText: 'Ntinda Exclusive Honey (500g)' })).toHaveCount(0);
+
+    // Filter Inventory specifically to Beta Groceries -> Ntinda Exclusive Honey is shown with stock 15
+    await invFilter.selectOption({ label: 'Beta Groceries' });
+    await expect(page.locator('tbody tr', { hasText: 'Ntinda Exclusive Honey (500g)' })).toContainText('15');
+
+    // Return to All Stores and click + Restock specifically on Beta Groceries for Fresh Sliced Bread (500g)
+    await invFilter.selectOption('all');
+    const restockBetaBreadBtn = page.getByRole('button', {
+      name: 'Restock Fresh Sliced Bread (500g) at Beta Groceries',
+    });
+    await restockBetaBreadBtn.click();
+
+    const restockDialog = page.getByRole('dialog', { name: /Restock/ });
+    await expect(restockDialog).toContainText('Store: Beta Groceries');
+    await expect(restockDialog).toContainText('Current: 28');
+    await restockDialog.locator('#restock-qty').fill('12');
+    await restockDialog.getByRole('button', { name: 'Confirm' }).click();
+
+    // Verify Beta Groceries bread stock rose 28 -> 40 while Alpha Market remained 28
+    const breadRow = page.locator('tbody tr', { hasText: 'Fresh Sliced Bread (500g)' });
+    const alphaCell = breadRow.locator('td').nth(4);
+    const betaCell = breadRow.locator('td').nth(5);
+    await expect(alphaCell).toContainText('28');
+    await expect(betaCell).toContainText('40');
+
+    expect(errors).toEqual([]);
+  });
 });
+
 

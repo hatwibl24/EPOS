@@ -549,10 +549,7 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
         const store = resolveTargetStore(args.storeName);
         const branchId = store.branches[0]?.id ?? '';
         const fullName = String(args.fullName ?? '').trim();
-        const role: WorkerRole =
-          String(args.role ?? '').toLowerCase() === 'supervisor'
-            ? 'Supervisor'
-            : 'Cashier';
+        const role: WorkerRole = 'Cashier';
         let pin = String(args.pin ?? '').replace(/\D/g, '').slice(0, 4);
 
         if (!fullName) {

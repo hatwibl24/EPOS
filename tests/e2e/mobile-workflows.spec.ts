@@ -646,11 +646,22 @@ for (const vp of MOBILE_VIEWPORTS) {
       await assertDialogFitsViewport(page, `${vp.name} AI Management Assistant Dialog`);
       await page.getByLabel('Close window').tap();
 
-      // Open Add Product modal in Inventory tab and verify dialog fits & closes cleanly
+      // Open Add Product modal in Inventory tab (single store -> no store filter dropdown) and verify dialog fits & closes cleanly
       await mobileMgrNav.getByRole('button', { name: 'Inventory', exact: true }).tap();
+      await expect(page.getByLabel('Filter inventory by store')).toHaveCount(0);
       await page.getByRole('button', { name: /Add Product/i }).tap();
       await assertDialogFitsViewport(page, `${vp.name} Manager Add Product Modal`);
       await assertKeyButtonsAccessibleAndUnclipped(page, `${vp.name} Manager Add Product Modal`);
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).tap();
+      await expect(page.getByRole('dialog')).not.toBeVisible();
+
+      // Open Add New Worker modal in Team tab & confirm zero Supervisor/Make Assistant buttons
+      await mobileMgrNav.getByRole('button', { name: 'Team', exact: true }).tap();
+      await expect(page.locator('main')).not.toContainText(/supervisor/i);
+      await expect(page.getByRole('button', { name: /Make Asst|Make Assistant/i })).toHaveCount(0);
+      await page.getByRole('button', { name: /Add New Worker/i }).tap();
+      await assertDialogFitsViewport(page, `${vp.name} Manager Add New Worker Modal`);
+      await assertKeyButtonsAccessibleAndUnclipped(page, `${vp.name} Manager Add New Worker Modal`);
       await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).tap();
       await expect(page.getByRole('dialog')).not.toBeVisible();
 
@@ -671,9 +682,7 @@ for (const vp of MOBILE_VIEWPORTS) {
       }
       await expect(page.getByRole('heading', { name: 'Nav Mart', level: 1 })).toBeVisible();
 
-      // Sign Out -> Log in via Worker tab as Cashier -> sign out -> inject assistant promotion?
-      // Or promote via Team tab? Wait: Team tab allows adding a cashier or registering second store triggers assistant modal.
-      // Let's verify Register New Store from Manager -> add 2nd store -> assign Grace Akello as Assistant Manager!
+      // Verify Team tab on mobile
       await mobileMgrNav.getByRole('button', { name: 'Team', exact: true }).tap();
       await assertNoHorizontalOverflow(page, `${vp.name} Manager Team`);
 
@@ -737,6 +746,20 @@ for (const vp of MOBILE_VIEWPORTS) {
       if (await secondSkip.isVisible().catch(() => false)) {
         await secondSkip.tap();
       }
+
+      // Now multi-store: verify Team "Change" button & Inventory store filter dropdown on mobile
+      await mobileMgrNav.getByRole('button', { name: 'Team', exact: true }).tap();
+      const notNowBtn = page.getByRole('dialog').getByRole('button', { name: 'Not Now' });
+      if (await notNowBtn.isVisible().catch(() => false)) {
+        await notNowBtn.tap();
+      }
+      await assertNoHorizontalOverflow(page, `${vp.name} Multi-Store Manager Team`);
+      await expect(
+        page.getByRole('button', { name: 'Change assistant manager for Nav Mart' })
+      ).toBeVisible();
+      await mobileMgrNav.getByRole('button', { name: 'Inventory', exact: true }).tap();
+      await expect(page.getByLabel('Filter inventory by store')).toBeVisible();
+      await assertNoHorizontalOverflow(page, `${vp.name} Multi-Store Manager Inventory`);
 
       // Sign out and log in as Assistant Manager via Worker tab -> switch Checkout <-> Store Dashboard
       await page.getByRole('button', { name: 'Sign Out' }).click();

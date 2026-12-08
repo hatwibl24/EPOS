@@ -168,7 +168,7 @@ const managerTools: FunctionDeclaration[] = [
   {
     name: 'add_worker',
     description:
-      'Add a new cashier or supervisor worker to a store. Use when the manager asks to add, hire, or register a new staff member.',
+      'Add a new cashier worker to a store. Use when the manager asks to add, hire, or register a new staff member.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -178,7 +178,7 @@ const managerTools: FunctionDeclaration[] = [
         },
         role: {
           type: Type.STRING,
-          description: 'Either "Cashier" or "Supervisor". Default is Cashier.',
+          description: 'Always "Cashier".',
         },
         pin: {
           type: Type.STRING,
@@ -472,7 +472,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     '',
     'DOING REAL TASKS:',
     '- You CAN actually make changes in the shop when asked! Use your tools immediately whenever the manager asks you to:',
-    '  * add a new worker / cashier / supervisor (add_worker)',
+    '  * add a new worker / cashier (add_worker)',
     '  * suspend or activate a worker (update_worker_status)',
     '  * add or fill in a new product (add_product)',
     '  * restock an existing item (restock_product)',

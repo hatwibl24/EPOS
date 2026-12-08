@@ -282,6 +282,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
   // Inventory state
   const [inventorySearch, setInventorySearch] = useState('');
+  const [inventoryScopeFilter, setInventoryScopeFilter] = useState<string>('all');
   const [showAddProductModal, setShowAddProductModal] = useState(false);
   const [newProdName, setNewProdName] = useState('');
   const [newProdCategory, setNewProdCategory] = useState('Pantry');
@@ -289,9 +290,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [newProdPrice, setNewProdPrice] = useState('');
   const [newProdThreshold, setNewProdThreshold] = useState('10');
   const [newProdQuickPick, setNewProdQuickPick] = useState(false);
-  const [newProdStockByScope, setNewProdStockByScope] = useState<
-    Record<string, string>
-  >({});
+  const [newProdScopeKey, setNewProdScopeKey] = useState(
+    `${activeStoreId}:${managerBranch.id}`
+  );
+  const [newProdInitialStock, setNewProdInitialStock] = useState('20');
   const [productFormError, setProductFormError] = useState('');
 
   // Restock modal state
@@ -307,6 +309,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [editSellingPrice, setEditSellingPrice] = useState('');
 
   // Team state
+  const [showAddWorkerModal, setShowAddWorkerModal] = useState(false);
   const [workerName, setWorkerName] = useState('');
   const [workerScopeKey, setWorkerScopeKey] = useState(
     `${activeStoreId}:${managerBranch.id}`
@@ -333,6 +336,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     isPrimaryMultiStore && storesMissingAssistant.length > 0;
 
   const [showAssistantModal, setShowAssistantModal] = useState(false);
+  const [assistantModalStoreId, setAssistantModalStoreId] = useState<string | null>(
+    null
+  );
   const [dismissedAssistantPrompt, setDismissedAssistantPrompt] =
     useState(false);
   const [assistantDrafts, setAssistantDrafts] = useState<
@@ -347,7 +353,18 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [salesWorkerFilter, setSalesWorkerFilter] = useState<string>('all');
   const [selectedReceipt, setSelectedReceipt] = useState<SaleRecord | null>(null);
 
-  const openAssistantManagerModal = () => {
+  useEffect(() => {
+    if (!isMultiStore) {
+      setInventoryScopeFilter('all');
+    } else if (
+      inventoryScopeFilter !== 'all' &&
+      !comparisonScopes.some((sc) => sc.key === inventoryScopeFilter)
+    ) {
+      setInventoryScopeFilter('all');
+    }
+  }, [isMultiStore, comparisonScopes, inventoryScopeFilter]);
+
+  const openAssistantManagerModal = (targetStoreId?: string) => {
     const initial: Record<string, AssistantDraft> = {};
     for (const st of managerOwnedStores) {
       const existing = st.assistantManagers?.[0];
@@ -383,6 +400,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     }
     setAssistantDrafts(initial);
     setAssistantFormError('');
+    setAssistantModalStoreId(targetStoreId ?? null);
     setShowAssistantModal(true);
   };
 
@@ -864,9 +882,22 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     }));
   }, [canSwitchOverviewStore, comparisonScopes, overviewDateRange]);
 
-  // Dynamic Inventory rows across all scopes
+  // Dynamic Inventory rows across selected store scope or all stores
+  const selectedInventoryScope = useMemo(() => {
+    if (!isMultiStore) return comparisonScopes[0] ?? null;
+    if (inventoryScopeFilter === 'all') return null;
+    return comparisonScopes.find((sc) => sc.key === inventoryScopeFilter) ?? null;
+  }, [isMultiStore, inventoryScopeFilter, comparisonScopes]);
+
+  const inventoryVisibleScopes = useMemo(
+    () => (selectedInventoryScope ? [selectedInventoryScope] : comparisonScopes),
+    [selectedInventoryScope, comparisonScopes]
+  );
+
   const unifiedProducts = useMemo(() => {
-    // Primary products come from active store, plus any unique product names from other owned stores
+    if (selectedInventoryScope) {
+      return [...selectedInventoryScope.products];
+    }
     const byName = new Map<string, Product>();
     for (const p of products) {
       byName.set(p.name.trim().toLowerCase(), p);
@@ -882,7 +913,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       }
     }
     return Array.from(byName.values());
-  }, [products, isMultiStore, comparisonScopes]);
+  }, [selectedInventoryScope, products, isMultiStore, comparisonScopes]);
 
   const filteredProducts = useMemo(() => {
     const q = inventorySearch.trim().toLowerCase();
@@ -894,35 +925,28 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     );
   }, [unifiedProducts, inventorySearch]);
 
-  // Dynamic Workers list across scopes
+  // Workers arranged strictly by store (not alphabetically across stores)
+  const workersByStore = useMemo(() => {
+    return comparisonScopes.map((sc) => ({
+      scopeKey: sc.key,
+      storeId: sc.storeId,
+      branchId: sc.branchId,
+      storeLabel: sc.label,
+      address: sc.address,
+      workers: sc.workers.filter((w) => w.branchId === sc.branchId),
+    }));
+  }, [comparisonScopes]);
+
   const scopedWorkers = useMemo(() => {
-    if (!isMultiStore) {
-      return workers.map((w) => ({
+    return workersByStore.flatMap((group) =>
+      group.workers.map((w) => ({
         worker: w,
-        storeId: activeStoreId,
-        scopeKey: `${activeStoreId}:${w.branchId}`,
-        storeLabel: managerBranch.name,
-      }));
-    }
-    const list: Array<{
-      worker: Worker;
-      storeId: string;
-      scopeKey: string;
-      storeLabel: string;
-    }> = [];
-    for (const st of managerOwnedStores) {
-      for (const w of st.workers) {
-        const br = st.branches.find((b) => b.id === w.branchId) ?? st.branches[0];
-        list.push({
-          worker: w,
-          storeId: st.id,
-          scopeKey: `${st.id}:${w.branchId}`,
-          storeLabel: st.branches.length > 1 ? br?.name ?? st.storeConfig.storeName : st.storeConfig.storeName,
-        });
-      }
-    }
-    return list;
-  }, [isMultiStore, workers, activeStoreId, managerBranch.name, managerOwnedStores]);
+        storeId: group.storeId,
+        scopeKey: group.scopeKey,
+        storeLabel: group.storeLabel,
+      }))
+    );
+  }, [workersByStore]);
 
   // Dynamic Sales History across all scopes (always newest first)
   const scopedSales = useMemo(() => {
@@ -1015,13 +1039,33 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   }, [scopedWorkers, scopedSales]);
 
   const handleOpenAddProductModal = () => {
-    const defaults: Record<string, string> = {};
-    for (const sc of comparisonScopes) {
-      defaults[sc.key] = '20';
-    }
-    setNewProdStockByScope(defaults);
+    const defaultScopeKey =
+      inventoryScopeFilter !== 'all' &&
+      comparisonScopes.some((sc) => sc.key === inventoryScopeFilter)
+        ? inventoryScopeFilter
+        : comparisonScopes.find(
+            (sc) => sc.storeId === activeStoreId && sc.branchId === managerBranch.id
+          )?.key ??
+          comparisonScopes[0]?.key ??
+          `${activeStoreId}:${managerBranch.id}`;
+    setNewProdScopeKey(defaultScopeKey);
+    setNewProdInitialStock('20');
     setProductFormError('');
     setShowAddProductModal(true);
+  };
+
+  const handleOpenAddWorkerModal = () => {
+    const defaultScopeKey =
+      comparisonScopes.find(
+        (sc) => sc.storeId === activeStoreId && sc.branchId === managerBranch.id
+      )?.key ??
+      comparisonScopes[0]?.key ??
+      `${activeStoreId}:${managerBranch.id}`;
+    setWorkerName('');
+    setWorkerPin('');
+    setWorkerScopeKey(defaultScopeKey);
+    setWorkerFormError('');
+    setShowAddWorkerModal(true);
   };
 
   const handleAddProductSubmit = (e: React.FormEvent) => {
@@ -1045,15 +1089,18 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       return;
     }
 
-    const stockByBranch: Record<string, number> = {};
-    const initialStockByScope: Record<string, number> = {};
-    for (const sc of comparisonScopes) {
-      const val = Math.max(0, Math.floor(Number(newProdStockByScope[sc.key]) || 0));
-      initialStockByScope[sc.key] = val;
-      if (sc.storeId === activeStoreId) {
-        stockByBranch[sc.branchId] = val;
-      }
-    }
+    const targetScope =
+      comparisonScopes.find((sc) => sc.key === newProdScopeKey) ??
+      comparisonScopes[0];
+    if (!targetScope) return;
+
+    const initialStock = Math.max(0, Math.floor(Number(newProdInitialStock) || 0));
+    const stockByBranch: Record<string, number> = {
+      [targetScope.branchId]: initialStock,
+    };
+    const initialStockByScope: Record<string, number> = {
+      [targetScope.key]: initialStock,
+    };
 
     onAddProduct(
       {
@@ -1073,6 +1120,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     setNewProdPrice('');
     setNewProdThreshold('10');
     setNewProdQuickPick(false);
+    setNewProdInitialStock('20');
     setProductFormError('');
     setShowAddProductModal(false);
   };
@@ -1163,6 +1211,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     setWorkerName('');
     setWorkerPin('');
     setWorkerFormError('');
+    setShowAddWorkerModal(false);
   };
 
   const handleConfirmPinReset = (e: React.FormEvent) => {
@@ -1213,7 +1262,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       pin: string;
     }> = [];
 
-    for (const st of managerOwnedStores) {
+    const storesToSave = assistantModalStoreId
+      ? managerOwnedStores.filter((st) => st.id === assistantModalStoreId)
+      : managerOwnedStores;
+
+    for (const st of storesToSave) {
       const draft = assistantDrafts[st.id];
       const primaryBranchId = st.branches[0]?.id ?? '';
       if (!draft) {
@@ -1276,6 +1329,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
     setAssistantFormError('');
     setDismissedAssistantPrompt(false);
+    setAssistantModalStoreId(null);
     setShowAssistantModal(false);
     onAssignAssistantManagers(built);
   };
@@ -1373,11 +1427,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     setShowExpenseModal(false);
   };
 
+  const getProductInScope = (product: Product, scope: ComparisonScope): Product | null =>
+    scope.products.find(
+      (p) => p.name.trim().toLowerCase() === product.name.trim().toLowerCase()
+    ) ?? null;
+
   const getProductStockInScope = (product: Product, scope: ComparisonScope): number => {
-    const match =
-      scope.products.find(
-        (p) => p.name.trim().toLowerCase() === product.name.trim().toLowerCase()
-      ) ?? null;
+    const match = getProductInScope(product, scope);
     if (!match) return 0;
     return match.stockByBranch[scope.branchId] ?? 0;
   };
@@ -2509,7 +2565,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           </>
         )}
 
-        {/* TAB 2: INVENTORY (Dynamically 1 column if 1 store, or N columns if N stores) */}
+        {/* TAB 2: INVENTORY (Store filter dropdown only when multiple stores, defaulting to All Stores) */}
         {activeTab === 'inventory' && (
           <section className="space-y-4 sm:space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
@@ -2519,20 +2575,38 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </h1>
                 {isMultiStore && (
                   <p className="text-xs text-[#86868B] mt-0.5 sm:mt-1">
-                    Comparing stock across {comparisonScopes.length} stores
+                    {selectedInventoryScope
+                      ? `Showing stock for ${selectedInventoryScope.label}`
+                      : `Comparing stock across ${comparisonScopes.length} stores`}
                   </p>
                 )}
               </div>
 
-              <div className="flex items-center gap-2 sm:gap-3">
-                <div className="relative flex-1 sm:flex-initial">
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                {isMultiStore && (
+                  <select
+                    aria-label="Filter inventory by store"
+                    value={inventoryScopeFilter}
+                    onChange={(e) => setInventoryScopeFilter(e.target.value)}
+                    className="rounded-xl bg-[#141416] border border-white/[0.12] px-3 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                  >
+                    <option value="all">All Stores ({comparisonScopes.length})</option>
+                    {comparisonScopes.map((sc) => (
+                      <option key={sc.key} value={sc.key}>
+                        {sc.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <div className="relative flex-1 sm:flex-initial min-w-[140px]">
                   <Search className="h-4 w-4 text-[#86868B] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={inventorySearch}
                     onChange={(e) => setInventorySearch(e.target.value)}
                     placeholder="Search products..."
-                    className="w-full sm:w-56 rounded-xl bg-[#141416] border border-white/[0.08] pl-9 pr-3 py-2 text-xs sm:text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    className="w-full sm:w-52 rounded-xl bg-[#141416] border border-white/[0.08] pl-9 pr-3 py-2 text-xs sm:text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
                 </div>
 
@@ -2561,6 +2635,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                       product.costPrice,
                       product.sellingPrice
                     );
+                    const singleScope = inventoryVisibleScopes[0];
 
                     return (
                       <div
@@ -2607,8 +2682,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           </span>
                         </div>
 
-                        <div className="space-y-1 pt-1.5 border-t border-white/[0.06] text-[10px]">
-                          {comparisonScopes.map((sc) => {
+                        <div className="space-y-1.5 pt-1.5 border-t border-white/[0.06] text-[10px]">
+                          {inventoryVisibleScopes.map((sc) => {
+                            const hasItem = Boolean(getProductInScope(product, sc));
                             const qty = getProductStockInScope(product, sc);
                             const isLow = qty <= product.lowStockThreshold;
                             return (
@@ -2617,19 +2693,38 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                 className="flex items-center justify-between gap-1"
                               >
                                 <span className="text-[#86868B] truncate">
-                                  {isMultiStore ? sc.label : 'Stock'}
+                                  {inventoryVisibleScopes.length > 1 ? sc.label : 'Stock'}
                                 </span>
-                                <span
-                                  className={`font-mono font-semibold tabular-nums shrink-0 ${
-                                    qty <= 0
-                                      ? 'text-[#FF453A]'
-                                      : isLow
-                                      ? 'text-[#FF9F0A]'
-                                      : 'text-[#F5F5F7]'
-                                  }`}
-                                >
-                                  {qty}
-                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span
+                                    className={`font-mono font-semibold tabular-nums ${
+                                      !hasItem
+                                        ? 'text-[#6E6E73]'
+                                        : qty <= 0
+                                        ? 'text-[#FF453A]'
+                                        : isLow
+                                        ? 'text-[#FF9F0A]'
+                                        : 'text-[#F5F5F7]'
+                                    }`}
+                                  >
+                                    {hasItem ? qty : '—'}
+                                  </span>
+                                  {inventoryVisibleScopes.length > 1 && (
+                                    <button
+                                      type="button"
+                                      aria-label={`Restock ${product.name} at ${sc.label}`}
+                                      onClick={() =>
+                                        setRestockTarget({
+                                          product: getProductInScope(product, sc) ?? product,
+                                          scopeKey: sc.key,
+                                        })
+                                      }
+                                      className="font-semibold text-[#0A84FF] hover:text-[#409CFF]"
+                                    >
+                                      +
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             );
                           })}
@@ -2647,18 +2742,21 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           >
                             Price
                           </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setRestockTarget({
-                                product,
-                                scopeKey: `${activeStoreId}:${managerBranch.id}`,
-                              })
-                            }
-                            className="font-semibold text-[#0A84FF] hover:text-[#409CFF]"
-                          >
-                            + Restock
-                          </button>
+                          {inventoryVisibleScopes.length === 1 && singleScope && (
+                            <button
+                              type="button"
+                              aria-label={`Restock ${product.name} at ${singleScope.label}`}
+                              onClick={() =>
+                                setRestockTarget({
+                                  product: getProductInScope(product, singleScope) ?? product,
+                                  scopeKey: singleScope.key,
+                                })
+                              }
+                              className="font-semibold text-[#0A84FF] hover:text-[#409CFF]"
+                            >
+                              + Restock
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -2677,8 +2775,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                       <th className="py-3.5 px-3 text-right">Cost</th>
                       <th className="py-3.5 px-3 text-right">Price</th>
                       <th className="py-3.5 px-3 text-right">Margin</th>
-                      {isMultiStore ? (
-                        comparisonScopes.map((sc) => (
+                      {inventoryVisibleScopes.length > 1 ? (
+                        inventoryVisibleScopes.map((sc) => (
                           <th key={sc.key} className="py-3.5 px-3 text-right whitespace-nowrap">
                             {sc.label}
                           </th>
@@ -2694,7 +2792,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     {filteredProducts.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={6 + comparisonScopes.length}
+                          colSpan={6 + inventoryVisibleScopes.length}
                           className="py-12 text-center text-[#86868B]"
                         >
                           {unifiedProducts.length === 0
@@ -2708,6 +2806,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           product.costPrice,
                           product.sellingPrice
                         );
+                        const singleScope = inventoryVisibleScopes[0];
 
                         return (
                           <tr key={product.id} className="hover:bg-white/[0.02]">
@@ -2724,21 +2823,45 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                             <td className="py-3.5 px-3 text-right font-mono text-xs text-[#30D158] tabular-nums whitespace-nowrap">
                               {marginPct.toFixed(1)}%
                             </td>
-                            {comparisonScopes.map((sc) => {
+                            {inventoryVisibleScopes.map((sc) => {
+                              const hasItem = Boolean(getProductInScope(product, sc));
                               const qty = getProductStockInScope(product, sc);
                               const isLow = qty <= product.lowStockThreshold;
                               return (
                                 <td
                                   key={sc.key}
-                                  className={`py-3.5 px-3 text-right font-mono font-medium tabular-nums ${
-                                    qty <= 0
-                                      ? 'text-[#FF453A]'
-                                      : isLow
-                                      ? 'text-[#FF9F0A]'
-                                      : 'text-[#F5F5F7]'
-                                  }`}
+                                  className="py-3.5 px-3 text-right whitespace-nowrap"
                                 >
-                                  {qty}
+                                  <div className="inline-flex items-center justify-end gap-2">
+                                    <span
+                                      className={`font-mono font-medium tabular-nums ${
+                                        !hasItem
+                                          ? 'text-[#6E6E73]'
+                                          : qty <= 0
+                                          ? 'text-[#FF453A]'
+                                          : isLow
+                                          ? 'text-[#FF9F0A]'
+                                          : 'text-[#F5F5F7]'
+                                      }`}
+                                    >
+                                      {hasItem ? qty : '—'}
+                                    </span>
+                                    {inventoryVisibleScopes.length > 1 && (
+                                      <button
+                                        type="button"
+                                        aria-label={`Restock ${product.name} at ${sc.label}`}
+                                        onClick={() =>
+                                          setRestockTarget({
+                                            product: getProductInScope(product, sc) ?? product,
+                                            scopeKey: sc.key,
+                                          })
+                                        }
+                                        className="rounded-md bg-white/[0.06] px-2 py-0.5 text-[11px] font-medium text-[#0A84FF] hover:bg-white/[0.12] hover:text-[#409CFF] transition-colors"
+                                      >
+                                        + Restock
+                                      </button>
+                                    )}
+                                  </div>
                                 </td>
                               );
                             })}
@@ -2778,18 +2901,21 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                 >
                                   Edit Price
                                 </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setRestockTarget({
-                                      product,
-                                      scopeKey: `${activeStoreId}:${managerBranch.id}`,
-                                    })
-                                  }
-                                  className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
-                                >
-                                  + Restock
-                                </button>
+                                {inventoryVisibleScopes.length === 1 && singleScope && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Restock ${product.name} at ${singleScope.label}`}
+                                    onClick={() =>
+                                      setRestockTarget({
+                                        product: getProductInScope(product, singleScope) ?? product,
+                                        scopeKey: singleScope.key,
+                                      })
+                                    }
+                                    className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
+                                  >
+                                    + Restock
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -2811,24 +2937,40 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 <h1 className="text-3xl font-display font-semibold tracking-[-0.025em] text-white">
                   Team
                 </h1>
-                {isPrimaryMultiStore && (
+                {isPrimaryMultiStore ? (
                   <p className="text-xs text-[#86868B] mt-1">
                     Assign an assistant manager to control each store while you oversee all {managerOwnedStores.length} stores
+                  </p>
+                ) : (
+                  <p className="text-xs text-[#86868B] mt-1">
+                    Cashiers arranged by store ({scopedWorkers.length} active roster)
                   </p>
                 )}
               </div>
 
-              {isPrimaryMultiStore && (
-                <button
-                  type="button"
-                  onClick={openAssistantManagerModal}
-                  className="rounded-xl bg-white/[0.08] border border-white/[0.12] px-4 py-2 text-xs font-semibold text-white hover:bg-white/[0.14] transition-colors whitespace-nowrap self-start sm:self-auto"
-                >
-                  {needsAssistantManagers
-                    ? 'Choose Assistant Managers'
-                    : 'Manage Assistant Managers'}
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                {isPrimaryMultiStore && (
+                  <button
+                    type="button"
+                    onClick={() => openAssistantManagerModal()}
+                    className="rounded-xl bg-white/[0.08] border border-white/[0.12] px-4 py-2 text-xs font-semibold text-white hover:bg-white/[0.14] transition-colors whitespace-nowrap"
+                  >
+                    {needsAssistantManagers
+                      ? 'Choose Assistant Managers'
+                      : 'Manage Assistant Managers'}
+                  </button>
+                )}
+                {!assistantManager && (
+                  <button
+                    type="button"
+                    onClick={handleOpenAddWorkerModal}
+                    className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl bg-white px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs sm:text-sm font-bold text-black hover:bg-neutral-200 transition-colors shadow-sm whitespace-nowrap"
+                  >
+                    <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4 stroke-[2.5]" />
+                    Add New Worker
+                  </button>
+                )}
+              </div>
             </div>
 
             {isPrimaryMultiStore && needsAssistantManagers && (
@@ -2843,7 +2985,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={openAssistantManagerModal}
+                  onClick={() => openAssistantManagerModal()}
                   className="rounded-xl bg-[#0A84FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0077ED] transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto"
                 >
                   Assign Now
@@ -2851,7 +2993,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               </div>
             )}
 
-            {isPrimaryMultiStore && (
+            {(isPrimaryMultiStore ||
+              managerOwnedStores.some(
+                (st) => (st.assistantManagers?.length ?? 0) > 0
+              )) && (
               <div className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
                 <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between">
                   <div>
@@ -2859,7 +3004,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                       Assistant Managers by Store
                     </h2>
                     <p className="text-xs text-[#86868B] mt-0.5">
-                      Each assistant manager signs in via Manager Sign In with their store name, contact, and 4-digit PIN
+                      Each assistant manager signs in with their store name, contact, and 4-digit PIN
                     </p>
                   </div>
                 </div>
@@ -2881,7 +3026,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                         </div>
 
                         {asst ? (
-                          <div className="flex flex-wrap items-center gap-5 text-xs">
+                          <div className="flex flex-wrap items-center gap-4 sm:gap-5 text-xs">
                             <div>
                               <span className="text-white font-medium block">
                                 {asst.fullName}
@@ -2896,6 +3041,14 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                             <span className="text-[#30D158] font-medium">
                               Controls 1 store
                             </span>
+                            <button
+                              type="button"
+                              onClick={() => openAssistantManagerModal(st.id)}
+                              aria-label={`Change assistant manager for ${st.storeConfig.storeName}`}
+                              className="rounded-lg border border-white/[0.12] bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-[#0A84FF] hover:bg-white/[0.12] hover:text-white transition-colors whitespace-nowrap"
+                            >
+                              Change
+                            </button>
                           </div>
                         ) : (
                           <div className="flex items-center gap-3">
@@ -2904,7 +3057,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                             </span>
                             <button
                               type="button"
-                              onClick={openAssistantManagerModal}
+                              onClick={() => openAssistantManagerModal(st.id)}
                               className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
                             >
                               Assign
@@ -2918,329 +3071,224 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-              {/* Add Worker */}
-              <div className="xl:col-span-4 rounded-2xl border border-white/[0.08] bg-[#141416] p-6">
-                <h2 className="text-base font-display font-semibold text-white mb-4">
-                  Add Worker
-                </h2>
-
-                <form onSubmit={handleAddWorkerSubmit} className="space-y-4">
-                  <div>
-                    <label
-                      htmlFor="worker-fullname"
-                      className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                    >
-                      Full Name
-                    </label>
-                    <input
-                      id="worker-fullname"
-                      type="text"
-                      value={workerName}
-                      onChange={(e) => setWorkerName(e.target.value)}
-                      placeholder="e.g. Esther Nabirye"
-                      className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
-                    />
+            {/* Workers Arranged By Store (not alphabetically across stores) */}
+            <div className="space-y-5">
+              {workersByStore.map((group) => (
+                <section
+                  key={group.scopeKey}
+                  aria-label={`Workers at ${group.storeLabel}`}
+                  className="space-y-3"
+                >
+                  <div className="flex items-baseline justify-between gap-2 px-1">
+                    <div className="min-w-0">
+                      <h2 className="text-base font-display font-semibold text-white truncate">
+                        {group.storeLabel}
+                      </h2>
+                      <p className="text-xs text-[#86868B] truncate">{group.address}</p>
+                    </div>
+                    <span className="text-xs text-[#86868B] tabular-nums shrink-0">
+                      {group.workers.length}{' '}
+                      {group.workers.length === 1 ? 'cashier' : 'cashiers'}
+                    </span>
                   </div>
 
-                  {isMultiStore && (
-                    <div>
-                      <label
-                        htmlFor="worker-store"
-                        className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                      >
-                        Store
-                      </label>
-                      <select
-                        id="worker-store"
-                        value={workerScopeKey}
-                        onChange={(e) => setWorkerScopeKey(e.target.value)}
-                        className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
-                      >
-                        {comparisonScopes.map((sc) => (
-                          <option key={sc.key} value={sc.key}>
-                            {sc.label}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  )}
+                  {/* Mobile 2-column worker cards */}
+                  <div className="md:hidden">
+                    {group.workers.length === 0 ? (
+                      <div className="rounded-2xl border border-white/[0.08] bg-[#141416] py-8 px-4 text-center text-xs text-[#86868B]">
+                        No cashiers in {group.storeLabel} yet.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {group.workers.map((w) => {
+                          const isActive = w.status === 'Active';
+                          const storeObj = managerOwnedStores.find(
+                            (s) => s.id === group.storeId
+                          );
+                          const storeAssistant =
+                            storeObj?.assistantManagers?.[0] ??
+                            (group.storeId === activeStoreId
+                              ? assistantManagers[0]
+                              : undefined);
+                          const isAssignedAssistant = Boolean(
+                            storeAssistant && areSameStaffMember(w, storeAssistant)
+                          );
 
-                  <div>
-                    <label
-                      htmlFor="worker-pin"
-                      className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                    >
-                      4-Digit PIN
-                    </label>
-                    <input
-                      id="worker-pin"
-                      type="password"
-                      inputMode="numeric"
-                      maxLength={4}
-                      value={workerPin}
-                      onChange={(e) =>
-                        setWorkerPin(e.target.value.replace(/\D/g, '').slice(0, 4))
-                      }
-                      placeholder="••••"
-                      className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono tracking-widest text-white tabular-nums placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
-                    />
-                  </div>
-
-                  {workerFormError && (
-                    <p className="text-xs font-medium text-[#FF453A]">{workerFormError}</p>
-                  )}
-
-                  <button
-                    type="submit"
-                    className="w-full rounded-xl bg-[#0A84FF] py-2.5 px-4 text-sm font-semibold text-white hover:bg-[#0077ED] transition-colors"
-                  >
-                    Add Worker
-                  </button>
-                </form>
-              </div>
-
-              {/* Workers List — Compact 2-col Cards on Phone, Table on Tablet/Desktop */}
-              <div className="xl:col-span-8">
-                <div className="md:hidden">
-                  {scopedWorkers.length === 0 ? (
-                    <div className="rounded-2xl border border-white/[0.08] bg-[#141416] py-10 px-4 text-center text-xs text-[#86868B]">
-                      No workers added yet.
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-2 gap-2.5">
-                      {scopedWorkers.map(({ worker: w, storeId, storeLabel }) => {
-                        const isActive = w.status === 'Active';
-                        const storeObj = managerOwnedStores.find(
-                          (s) => s.id === storeId
-                        );
-                        const storeAssistant =
-                          storeObj?.assistantManagers?.[0] ??
-                          (storeId === activeStoreId
-                            ? assistantManagers[0]
-                            : undefined);
-                        const isAssignedAssistant = Boolean(
-                          storeAssistant && areSameStaffMember(w, storeAssistant)
-                        );
-
-                        return (
-                          <div
-                            key={w.id}
-                            className="rounded-xl border border-white/[0.08] bg-[#141416] p-3 flex flex-col justify-between gap-2"
-                          >
-                            <div className="min-w-0">
-                              <p className="text-xs font-semibold text-white truncate">
-                                {w.fullName}
-                              </p>
-                              <p className="text-[10px] text-[#86868B] truncate">
-                                {w.role}
-                                {isAssignedAssistant ? ' · Asst Mgr' : ''}
-                              </p>
-                              {isMultiStore && (
-                                <p className="text-[10px] text-[#A1A1A6] truncate">
-                                  {storeLabel}
+                          return (
+                            <div
+                              key={w.id}
+                              className="rounded-xl border border-white/[0.08] bg-[#141416] p-3 flex flex-col justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <p className="text-xs font-semibold text-white truncate">
+                                  {w.fullName}
                                 </p>
-                              )}
-                            </div>
+                                <p className="text-[10px] text-[#86868B] truncate">
+                                  Cashier
+                                  {isAssignedAssistant ? ' · Asst Mgr' : ''}
+                                </p>
+                              </div>
 
-                            <div className="flex items-center justify-between gap-1 text-[10px]">
-                              <span className="font-mono text-[#86868B] tabular-nums">
-                                PIN: ••••
-                              </span>
-                              <span
-                                className={`font-medium ${
-                                  isActive ? 'text-[#30D158]' : 'text-[#FF453A]'
-                                }`}
-                              >
-                                {w.status}
-                              </span>
-                            </div>
+                              <div className="flex items-center justify-between gap-1 text-[10px]">
+                                <span className="font-mono text-[#86868B] tabular-nums">
+                                  PIN: ••••
+                                </span>
+                                <span
+                                  className={`font-medium ${
+                                    isActive ? 'text-[#30D158]' : 'text-[#FF453A]'
+                                  }`}
+                                >
+                                  {w.status}
+                                </span>
+                              </div>
 
-                            <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-white/[0.06] text-[10px]">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setResetPinWorker({ worker: w, storeId });
-                                  setNewWorkerPin('');
-                                  setResetPinError('');
-                                }}
-                                className="font-medium text-[#A1A1A6] hover:text-white"
-                              >
-                                Reset PIN
-                              </button>
-                              {!assistantManager && !isAssignedAssistant && (
+                              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-white/[0.06] text-[10px]">
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    onAssignAssistantManagers([
-                                      {
-                                        storeId,
-                                        branchId: w.branchId,
-                                        workerId: w.id,
-                                        fullName: w.fullName,
-                                        contact: '',
-                                        pin: w.pin,
-                                      },
-                                    ]);
+                                    setResetPinWorker({
+                                      worker: w,
+                                      storeId: group.storeId,
+                                    });
+                                    setNewWorkerPin('');
+                                    setResetPinError('');
                                   }}
-                                  className="font-medium text-[#0A84FF]"
+                                  className="font-medium text-[#A1A1A6] hover:text-white"
                                 >
-                                  Make Asst
+                                  Reset PIN
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onUpdateWorker(
-                                    w.id,
-                                    { status: isActive ? 'Suspended' : 'Active' },
-                                    storeId
-                                  )
-                                }
-                                className={`font-medium ${
-                                  isActive ? 'text-[#FF453A]' : 'text-[#30D158]'
-                                }`}
-                              >
-                                {isActive ? 'Suspend' : 'Activate'}
-                              </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateWorker(
+                                      w.id,
+                                      { status: isActive ? 'Suspended' : 'Active' },
+                                      group.storeId
+                                    )
+                                  }
+                                  className={`font-medium ${
+                                    isActive ? 'text-[#FF453A]' : 'text-[#30D158]'
+                                  }`}
+                                >
+                                  {isActive ? 'Suspend' : 'Activate'}
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
 
-                <div className="hidden md:block rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse">
-                      <thead>
-                        <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
-                          <th className="py-3.5 px-6">Worker</th>
-                          {isMultiStore && <th className="py-3.5 px-3">Store</th>}
-                          <th className="py-3.5 px-3">PIN</th>
-                          <th className="py-3.5 px-3">Status</th>
-                          <th className="py-3.5 px-6 text-right">Actions</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-white/[0.06] text-sm">
-                        {scopedWorkers.length === 0 ? (
-                          <tr>
-                            <td
-                              colSpan={isMultiStore ? 5 : 4}
-                              className="py-12 text-center text-[#86868B]"
-                            >
-                              No workers added yet.
-                            </td>
+                  {/* Desktop & Tablet Workers Table for this store */}
+                  <div className="hidden md:block rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
+                            <th className="py-3.5 px-6">Worker</th>
+                            <th className="py-3.5 px-3">PIN</th>
+                            <th className="py-3.5 px-3">Status</th>
+                            <th className="py-3.5 px-6 text-right">Actions</th>
                           </tr>
-                        ) : (
-                          scopedWorkers.map(({ worker: w, storeId, storeLabel }) => {
-                            const isActive = w.status === 'Active';
-                            const storeObj = managerOwnedStores.find(
-                              (s) => s.id === storeId
-                            );
-                            const storeAssistant =
-                              storeObj?.assistantManagers?.[0] ??
-                              (storeId === activeStoreId
-                                ? assistantManagers[0]
-                                : undefined);
-                            const isAssignedAssistant = Boolean(
-                              storeAssistant && areSameStaffMember(w, storeAssistant)
-                            );
+                        </thead>
+                        <tbody className="divide-y divide-white/[0.06] text-sm">
+                          {group.workers.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={4}
+                                className="py-10 text-center text-[#86868B]"
+                              >
+                                No cashiers in {group.storeLabel} yet.
+                              </td>
+                            </tr>
+                          ) : (
+                            group.workers.map((w) => {
+                              const isActive = w.status === 'Active';
+                              const storeObj = managerOwnedStores.find(
+                                (s) => s.id === group.storeId
+                              );
+                              const storeAssistant =
+                                storeObj?.assistantManagers?.[0] ??
+                                (group.storeId === activeStoreId
+                                  ? assistantManagers[0]
+                                  : undefined);
+                              const isAssignedAssistant = Boolean(
+                                storeAssistant && areSameStaffMember(w, storeAssistant)
+                              );
 
-                            return (
-                              <tr key={w.id} className="hover:bg-white/[0.02]">
-                                <td className="py-3.5 px-6">
-                                  <div className="font-medium text-white">{w.fullName}</div>
-                                  <div className="text-xs text-[#86868B] flex items-center gap-1.5">
-                                    <span>{w.role}</span>
-                                    {isAssignedAssistant && (
-                                      <span className="text-[#0A84FF] font-medium">
-                                        · Assistant Manager
-                                      </span>
-                                    )}
-                                  </div>
-                                </td>
-                                {isMultiStore && (
-                                  <td className="py-3.5 px-3 text-xs text-[#A1A1A6]">
-                                    {storeLabel}
+                              return (
+                                <tr key={w.id} className="hover:bg-white/[0.02]">
+                                  <td className="py-3.5 px-6">
+                                    <div className="font-medium text-white">{w.fullName}</div>
+                                    <div className="text-xs text-[#86868B] flex items-center gap-1.5">
+                                      <span>Cashier</span>
+                                      {isAssignedAssistant && (
+                                        <span className="text-[#0A84FF] font-medium">
+                                          · Assistant Manager
+                                        </span>
+                                      )}
+                                    </div>
                                   </td>
-                                )}
-                                <td className="py-3.5 px-3">
-                                  <span className="font-mono text-xs text-[#86868B] tabular-nums">
-                                    ••••
-                                  </span>
-                                </td>
-                                <td className="py-3.5 px-3">
-                                  <span
-                                    className={`text-xs font-medium ${
-                                      isActive ? 'text-[#30D158]' : 'text-[#FF453A]'
-                                    }`}
-                                  >
-                                    {w.status}
-                                  </span>
-                                </td>
-                                <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                                  <div className="inline-flex items-center gap-4">
-                                    {!assistantManager && !isAssignedAssistant && (
+                                  <td className="py-3.5 px-3">
+                                    <span className="font-mono text-xs text-[#86868B] tabular-nums">
+                                      ••••
+                                    </span>
+                                  </td>
+                                  <td className="py-3.5 px-3">
+                                    <span
+                                      className={`text-xs font-medium ${
+                                        isActive ? 'text-[#30D158]' : 'text-[#FF453A]'
+                                      }`}
+                                    >
+                                      {w.status}
+                                    </span>
+                                  </td>
+                                  <td className="py-3.5 px-6 text-right whitespace-nowrap">
+                                    <div className="inline-flex items-center gap-4">
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          onAssignAssistantManagers([
-                                            {
-                                              storeId,
-                                              branchId: w.branchId,
-                                              workerId: w.id,
-                                              fullName: w.fullName,
-                                              contact: '',
-                                              pin: w.pin,
-                                            },
-                                          ]);
+                                          setResetPinWorker({
+                                            worker: w,
+                                            storeId: group.storeId,
+                                          });
+                                          setNewWorkerPin('');
+                                          setResetPinError('');
                                         }}
-                                        className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
+                                        className="text-xs font-medium text-[#A1A1A6] hover:text-white"
                                       >
-                                        Make Assistant
+                                        Reset PIN
                                       </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setResetPinWorker({ worker: w, storeId });
-                                        setNewWorkerPin('');
-                                        setResetPinError('');
-                                      }}
-                                      className="text-xs font-medium text-[#A1A1A6] hover:text-white"
-                                    >
-                                      Reset PIN
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onUpdateWorker(
-                                          w.id,
-                                          { status: isActive ? 'Suspended' : 'Active' },
-                                          storeId
-                                        )
-                                      }
-                                      className={`text-xs font-medium ${
-                                        isActive
-                                          ? 'text-[#FF453A] hover:text-[#FF6961]'
-                                          : 'text-[#30D158] hover:text-[#5DE37D]'
-                                      }`}
-                                    >
-                                      {isActive ? 'Suspend' : 'Activate'}
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })
-                        )}
-                      </tbody>
-                    </table>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateWorker(
+                                            w.id,
+                                            { status: isActive ? 'Suspended' : 'Active' },
+                                            group.storeId
+                                          )
+                                        }
+                                        className={`text-xs font-medium ${
+                                          isActive
+                                            ? 'text-[#FF453A] hover:text-[#FF6961]'
+                                            : 'text-[#30D158] hover:text-[#5DE37D]'
+                                        }`}
+                                      >
+                                        {isActive ? 'Suspend' : 'Activate'}
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
-                </div>
-              </div>
+                </section>
+              ))}
             </div>
           </section>
         )}
@@ -3835,7 +3883,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         </footer>
       </main>
 
-      {/* Add Product Modal */}
+      {/* Add Product Modal (Store dropdown when multi-store) */}
       {showAddProductModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
@@ -3861,6 +3909,29 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             </div>
 
             <form onSubmit={handleAddProductSubmit} className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+              {isMultiStore && (
+                <div>
+                  <label
+                    htmlFor="prod-store"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                  >
+                    Select Store
+                  </label>
+                  <select
+                    id="prod-store"
+                    value={newProdScopeKey}
+                    onChange={(e) => setNewProdScopeKey(e.target.value)}
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                  >
+                    {comparisonScopes.map((sc) => (
+                      <option key={sc.key} value={sc.key}>
+                        {sc.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-2">
                   <label
@@ -3949,34 +4020,21 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </div>
               </div>
 
-              <div
-                className={`grid ${
-                  isMultiStore ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-1'
-                } gap-3`}
-              >
-                {comparisonScopes.map((sc) => (
-                  <div key={sc.key}>
-                    <label
-                      htmlFor={`stock-${sc.key}`}
-                      className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                    >
-                      {isMultiStore ? `${sc.label} Stock` : 'Initial Stock'}
-                    </label>
-                    <input
-                      id={`stock-${sc.key}`}
-                      type="number"
-                      min={0}
-                      value={newProdStockByScope[sc.key] ?? '20'}
-                      onChange={(e) =>
-                        setNewProdStockByScope((prev) => ({
-                          ...prev,
-                          [sc.key]: e.target.value,
-                        }))
-                      }
-                      className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
-                    />
-                  </div>
-                ))}
+              <div>
+                <label
+                  htmlFor="prod-initial-stock"
+                  className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                >
+                  Initial Stock
+                </label>
+                <input
+                  id="prod-initial-stock"
+                  type="number"
+                  min={0}
+                  value={newProdInitialStock}
+                  onChange={(e) => setNewProdInitialStock(e.target.value)}
+                  className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                />
               </div>
 
               <label className="flex items-center gap-3 rounded-xl border border-white/[0.08] bg-black/40 px-4 py-3 cursor-pointer">
@@ -4018,53 +4076,170 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         </div>
       )}
 
-      {/* Restock Modal */}
-      {restockTarget && (
+      {/* Restock Modal (Strictly updates the clicked store) */}
+      {restockTarget && (() => {
+        const restockScope =
+          comparisonScopes.find((sc) => sc.key === restockTarget.scopeKey) ??
+          comparisonScopes[0];
+        const currentStockInTarget = restockScope
+          ? getProductStockInScope(restockTarget.product, restockScope)
+          : 0;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="restock-modal-title"
+          >
+            <div className="w-full max-w-sm rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08]">
+                <div>
+                  <h2 id="restock-modal-title" className="text-base font-semibold text-white">
+                    Restock
+                  </h2>
+                  <p className="text-xs text-[#86868B] mt-0.5">
+                    {restockTarget.product.name}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRestockTarget(null)}
+                  className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <form onSubmit={handleConfirmRestock} className="p-6 space-y-4">
+                {restockScope && (
+                  <div className="rounded-xl border border-white/[0.08] bg-black/40 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#A1A1A6]">
+                      Store:{' '}
+                      <strong className="text-white font-semibold">
+                        {restockScope.label}
+                      </strong>
+                    </span>
+                    <span className="font-mono text-[#86868B] tabular-nums">
+                      Current: {currentStockInTarget}
+                    </span>
+                  </div>
+                )}
+
+                <div>
+                  <label
+                    htmlFor="restock-qty"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                  >
+                    Quantity to Add
+                  </label>
+                  <input
+                    id="restock-qty"
+                    type="number"
+                    min={1}
+                    value={restockQty}
+                    onChange={(e) => setRestockQty(e.target.value)}
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-base font-mono font-medium text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                  />
+                  <div className="grid grid-cols-4 gap-2 mt-2">
+                    {[10, 24, 50, 100].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setRestockQty(String(preset))}
+                        className="rounded-lg bg-white/[0.06] py-1.5 text-xs font-mono text-[#F5F5F7] hover:bg-white/[0.12]"
+                      >
+                        +{preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setRestockTarget(null)}
+                    className="rounded-xl px-4 py-2 text-sm font-medium text-[#A1A1A6] hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-[#0A84FF] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0077ED]"
+                  >
+                    Confirm
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Add New Worker Modal */}
+      {showAddWorkerModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
           role="dialog"
           aria-modal="true"
-          aria-labelledby="restock-modal-title"
+          aria-labelledby="add-worker-modal-title"
         >
-          <div className="w-full max-w-sm rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08]">
+          <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
               <div>
-                <h2 id="restock-modal-title" className="text-base font-semibold text-white">
-                  Restock
+                <h2 id="add-worker-modal-title" className="text-base font-semibold text-white">
+                  Add New Worker
                 </h2>
-                <p className="text-xs text-[#86868B] mt-0.5">{restockTarget.product.name}</p>
+                <p className="text-xs text-[#86868B] mt-0.5">
+                  Create a cashier account with a 4-digit sign-in PIN
+                </p>
               </div>
               <button
                 type="button"
-                onClick={() => setRestockTarget(null)}
+                onClick={() => {
+                  setShowAddWorkerModal(false);
+                  setWorkerFormError('');
+                }}
+                aria-label="Close add worker dialog"
                 className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <form onSubmit={handleConfirmRestock} className="p-6 space-y-4">
+
+            <form onSubmit={handleAddWorkerSubmit} className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+              <div>
+                <label
+                  htmlFor="worker-fullname"
+                  className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                >
+                  Full Name
+                </label>
+                <input
+                  id="worker-fullname"
+                  type="text"
+                  value={workerName}
+                  onChange={(e) => setWorkerName(e.target.value)}
+                  placeholder="e.g. Esther Nabirye"
+                  className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                />
+              </div>
+
               {isMultiStore && (
                 <div>
                   <label
-                    htmlFor="restock-store"
+                    htmlFor="worker-store"
                     className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
                   >
-                    Store
+                    Select Supermarket
                   </label>
                   <select
-                    id="restock-store"
-                    value={restockTarget.scopeKey}
-                    onChange={(e) =>
-                      setRestockTarget((prev) =>
-                        prev ? { ...prev, scopeKey: e.target.value } : null
-                      )
-                    }
+                    id="worker-store"
+                    value={workerScopeKey}
+                    onChange={(e) => setWorkerScopeKey(e.target.value)}
                     className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
                   >
                     {comparisonScopes.map((sc) => (
                       <option key={sc.key} value={sc.key}>
-                        {sc.label} (Current:{' '}
-                        {getProductStockInScope(restockTarget.product, sc)})
+                        {sc.label}
                       </option>
                     ))}
                   </select>
@@ -4073,37 +4248,36 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
               <div>
                 <label
-                  htmlFor="restock-qty"
+                  htmlFor="worker-pin"
                   className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
                 >
-                  Quantity to Add
+                  4-Digit PIN
                 </label>
                 <input
-                  id="restock-qty"
-                  type="number"
-                  min={1}
-                  value={restockQty}
-                  onChange={(e) => setRestockQty(e.target.value)}
-                  className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-base font-mono font-medium text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                  id="worker-pin"
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  value={workerPin}
+                  onChange={(e) =>
+                    setWorkerPin(e.target.value.replace(/\D/g, '').slice(0, 4))
+                  }
+                  placeholder="••••"
+                  className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono tracking-widest text-white tabular-nums placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                 />
-                <div className="grid grid-cols-4 gap-2 mt-2">
-                  {[10, 24, 50, 100].map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => setRestockQty(String(preset))}
-                      className="rounded-lg bg-white/[0.06] py-1.5 text-xs font-mono text-[#F5F5F7] hover:bg-white/[0.12]"
-                    >
-                      +{preset}
-                    </button>
-                  ))}
-                </div>
               </div>
+
+              {workerFormError && (
+                <p className="text-xs font-medium text-[#FF453A]">{workerFormError}</p>
+              )}
 
               <div className="flex items-center justify-end gap-2.5 pt-1">
                 <button
                   type="button"
-                  onClick={() => setRestockTarget(null)}
+                  onClick={() => {
+                    setShowAddWorkerModal(false);
+                    setWorkerFormError('');
+                  }}
                   className="rounded-xl px-4 py-2 text-sm font-medium text-[#A1A1A6] hover:text-white"
                 >
                   Cancel
@@ -4112,7 +4286,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   type="submit"
                   className="rounded-xl bg-[#0A84FF] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0077ED]"
                 >
-                  Confirm
+                  Add Worker
                 </button>
               </div>
             </form>
@@ -4267,7 +4441,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         </div>
       )}
 
-      {/* Choose Assistant Managers Popup Modal (when manager has >1 store) */}
+      {/* Choose / Change Assistant Managers Popup Modal */}
       {showAssistantModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
@@ -4282,18 +4456,22 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   id="assistant-modal-title"
                   className="text-base font-semibold text-white"
                 >
-                  You have more than one store
+                  {assistantModalStoreId
+                    ? `Change Assistant Manager · ${
+                        managerOwnedStores.find((s) => s.id === assistantModalStoreId)
+                          ?.storeConfig.storeName ?? 'Store'
+                      }`
+                    : 'You have more than one store'}
                 </h2>
                 <p className="text-xs text-[#86868B] mt-1">
-                  Choose an assistant manager for each store for easy managing.
-                  Each assistant manager controls only their store while you
-                  oversee and compare all stores.
+                  Choose an assistant manager to control this store while you oversee the business.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => {
                   setDismissedAssistantPrompt(true);
+                  setAssistantModalStoreId(null);
                   setShowAssistantModal(false);
                 }}
                 aria-label="Close assistant managers popup"
@@ -4308,7 +4486,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               className="flex flex-col flex-1 overflow-hidden"
             >
               <div className="flex-1 overflow-y-auto p-6 space-y-4">
-                {managerOwnedStores.map((st) => {
+                {(assistantModalStoreId
+                  ? managerOwnedStores.filter((st) => st.id === assistantModalStoreId)
+                  : managerOwnedStores
+                ).map((st) => {
                   const draft = assistantDrafts[st.id] ?? {
                     mode: 'new',
                     workerId: '',
@@ -4527,6 +4708,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   type="button"
                   onClick={() => {
                     setDismissedAssistantPrompt(true);
+                    setAssistantModalStoreId(null);
                     setShowAssistantModal(false);
                   }}
                   className="rounded-xl px-4 py-2 text-xs font-medium text-[#A1A1A6] hover:text-white"

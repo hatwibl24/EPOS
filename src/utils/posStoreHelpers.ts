@@ -11,6 +11,7 @@ import {
   StoreConfig,
   StoreWorkspace,
   Worker,
+  WorkerRole,
 } from '../types/pos';
 import {
   SEED_BRANCHES,
@@ -372,7 +373,7 @@ export interface NewStoreRegistrationInput {
   workers?: Array<{
     fullName: string;
     branchIndex: number;
-    role: 'Cashier' | 'Supervisor';
+    role: WorkerRole;
     pin: string;
   }>;
   assistantAssignments?: Array<{

@@ -44,7 +44,7 @@ export const SEED_WORKERS: Worker[] = [
     id: 'wrk-2',
     fullName: 'Grace Namukasa',
     branchId: 'branch-downtown',
-    role: 'Supervisor',
+    role: 'Cashier',
     pin: '2345',
     status: 'Active',
   },

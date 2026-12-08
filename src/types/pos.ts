@@ -1,4 +1,4 @@
-export type WorkerRole = 'Cashier' | 'Supervisor';
+export type WorkerRole = 'Cashier' | 'Assistant Manager' | 'Manager';
 export type WorkerStatus = 'Active' | 'Suspended';
 export type PaymentMethod = 'Cash' | 'Mobile Money' | 'Card' | 'Credit';
 

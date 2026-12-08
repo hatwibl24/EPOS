@@ -94,6 +94,10 @@ function normalizeLoadedStore(store: StoreWorkspace): StoreWorkspace {
   );
   return {
     ...store,
+    workers: (store.workers ?? []).map((w) => ({
+      ...w,
+      role: (w.role as string) === 'Supervisor' ? 'Cashier' : w.role,
+    })),
     sales: sortedSales,
     expenses: store.expenses ?? [],
     heldCarts: store.heldCarts ?? [],
@@ -503,7 +507,7 @@ export default function App() {
           }
         }
 
-        if (!hasScopeForStore && s.id !== activeStore.id) {
+        if (!hasScopeForStore) {
           return s;
         }
 
@@ -865,7 +869,7 @@ export default function App() {
         id: activeAssistant.workerId ?? activeAssistant.id,
         fullName: activeAssistant.fullName,
         branchId: activeBranch.id,
-        role: 'Supervisor',
+        role: 'Assistant Manager',
         pin: activeAssistant.pin,
         status: 'Active',
       };
@@ -958,7 +962,7 @@ export default function App() {
         id: activeStore.manager.id,
         fullName: activeStore.manager.fullName,
         branchId: activeBranch.id,
-        role: 'Supervisor',
+        role: 'Manager',
         pin: activeStore.manager.pin,
         status: 'Active',
       };
