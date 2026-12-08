@@ -1,29 +1,41 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowRight,
   Banknote,
   BookOpen,
   Camera,
   Check,
   CreditCard,
+  Download,
   FileSpreadsheet,
   Mail,
   PackagePlus,
   Plus,
   Printer,
   ShoppingBag,
+  SlidersHorizontal,
   Smartphone,
   Trash2,
+  Upload,
   UserCheck,
   Users,
 } from 'lucide-react';
 import {
+  ImportedProductSeed,
   InventoryStartMode,
   ManagerProfile,
   PaymentMethod,
   StoreWorkspace,
   WorkerRole,
 } from '../types/pos';
+import {
+  SpreadsheetImportAnalysis,
+  SystemProductField,
+  analyzeAndArrangeSpreadsheet,
+  downloadProductTemplateXlsx,
+  parseSpreadsheetFile,
+} from '../utils/excelProductImport';
 import { BrandMark } from './BrandMark';
 
 export interface AssistantManagerAssignment {
@@ -48,6 +60,7 @@ export interface ExtraBranchPayload {
   acceptedPaymentMethods: PaymentMethod[];
   acceptedMobileMoneyProviders?: ('MTN MoMo' | 'Airtel Money')[];
   inventoryStartMode?: InventoryStartMode;
+  importedProducts?: ImportedProductSeed[];
   hardwareSetup?: {
     cameraBarcodeScanner: boolean;
     thermalPrinter: boolean;
@@ -77,6 +90,7 @@ export interface ManagerSignupPayload {
   acceptedPaymentMethods: PaymentMethod[];
   acceptedMobileMoneyProviders?: ('MTN MoMo' | 'Airtel Money')[];
   inventoryStartMode: InventoryStartMode;
+  importedProducts?: ImportedProductSeed[];
   hardwareSetup: {
     cameraBarcodeScanner: boolean;
     thermalPrinter: boolean;
@@ -108,8 +122,16 @@ type CheckoutPaymentOption =
 interface BranchCheckoutConfig {
   selectedPaymentOptions: CheckoutPaymentOption[];
   inventoryStartMode: InventoryStartMode;
+  importedProducts?: ImportedProductSeed[];
   cameraBarcodeScanner: boolean;
   thermalPrinter: boolean;
+}
+
+interface BranchSpreadsheetState {
+  fileName: string;
+  rawGrid: unknown[][];
+  manualOverrides: Partial<Record<SystemProductField, number | null>>;
+  analysis: SpreadsheetImportAnalysis;
 }
 
 interface WorkerSlotDraft {
@@ -286,6 +308,12 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   }));
   const [activePhase3BranchId, setActivePhase3BranchId] = useState<string>('primary');
   const [appliedAllNotice, setAppliedAllNotice] = useState('');
+  const [branchSpreadsheets, setBranchSpreadsheets] = useState<
+    Record<string, BranchSpreadsheetState>
+  >({});
+  const [showMappingEditor, setShowMappingEditor] = useState(false);
+  const [excelParseBusy, setExcelParseBusy] = useState(false);
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
 
   // Phase 4: Email OTP Verification (6 digits split 3 - 3)
   const [sentCode, setSentCode] = useState('');
@@ -407,18 +435,101 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
   const handleApplyCheckoutToAllBranches = () => {
     const source = activeCheckoutConfig;
+    const sourceSheet = branchSpreadsheets[activePhase3Branch.id];
     setBranchCheckouts((prev) => {
       const next = { ...prev };
       for (const unit of allBranchUnits) {
         next[unit.id] = {
           ...source,
           selectedPaymentOptions: [...source.selectedPaymentOptions],
+          ...(source.importedProducts
+            ? { importedProducts: [...source.importedProducts] }
+            : {}),
         };
       }
       return next;
     });
+    if (source.inventoryStartMode === 'import' && sourceSheet) {
+      setBranchSpreadsheets((prev) => {
+        const next = { ...prev };
+        for (const unit of allBranchUnits) {
+          next[unit.id] = sourceSheet;
+        }
+        return next;
+      });
+    }
     setError('');
     setAppliedAllNotice('Settings applied to all branches.');
+  };
+
+  const handleSpreadsheetFileSelected = async (
+    file: File | null | undefined
+  ) => {
+    if (!file) return;
+    const branchId = activePhase3Branch.id;
+    setError('');
+    setExcelParseBusy(true);
+    try {
+      const rawGrid = await parseSpreadsheetFile(file);
+      const analysis = analyzeAndArrangeSpreadsheet(rawGrid, file.name);
+      setBranchSpreadsheets((prev) => ({
+        ...prev,
+        [branchId]: {
+          fileName: file.name,
+          rawGrid,
+          manualOverrides: {},
+          analysis,
+        },
+      }));
+      updateActiveBranchCheckout({
+        importedProducts: analysis.isValid ? analysis.arrangedProducts : undefined,
+      });
+      setShowMappingEditor(!analysis.isValid);
+    } catch {
+      setError(
+        'Could not read that file. Upload a valid Excel (.xlsx, .xls) or CSV (.csv) spreadsheet.'
+      );
+    } finally {
+      setExcelParseBusy(false);
+      if (excelInputRef.current) {
+        excelInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleColumnOverrideChange = (
+    field: SystemProductField,
+    colValue: string
+  ) => {
+    const branchId = activePhase3Branch.id;
+    const sheetState = branchSpreadsheets[branchId];
+    if (!sheetState) return;
+
+    const colIndex = colValue === '' ? null : Number(colValue);
+    const nextOverrides: Partial<Record<SystemProductField, number | null>> = {
+      ...sheetState.manualOverrides,
+      [field]: colIndex,
+    };
+    const nextAnalysis = analyzeAndArrangeSpreadsheet(
+      sheetState.rawGrid,
+      sheetState.fileName,
+      nextOverrides
+    );
+
+    setBranchSpreadsheets((prev) => ({
+      ...prev,
+      [branchId]: {
+        ...sheetState,
+        manualOverrides: nextOverrides,
+        analysis: nextAnalysis,
+      },
+    }));
+    updateActiveBranchCheckout({
+      importedProducts: nextAnalysis.isValid
+        ? nextAnalysis.arrangedProducts
+        : undefined,
+    });
+    setError('');
   };
 
   const syncWorkerSlotsForBranches = () => {
@@ -535,14 +646,41 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     for (let i = 0; i < allBranchUnits.length; i++) {
       const unit = allBranchUnits[i];
       const cfg = branchCheckouts[unit.id] ?? createDefaultCheckoutConfig();
+      const branchLabel =
+        allBranchUnits.length === 1
+          ? 'to continue.'
+          : `for ${unit.name.trim() || `Branch #${i + 1}`} to continue.`;
+
       if (cfg.selectedPaymentOptions.length === 0) {
         setActivePhase3BranchId(unit.id);
-        const label =
-          allBranchUnits.length === 1
-            ? 'to continue.'
-            : `for ${unit.name.trim() || `Branch #${i + 1}`} to continue.`;
-        setError(`Select at least one payment method ${label}`);
+        setError(`Select at least one payment method ${branchLabel}`);
         return;
+      }
+
+      if (cfg.inventoryStartMode === 'import') {
+        const sheet = branchSpreadsheets[unit.id];
+        if (!sheet) {
+          setActivePhase3BranchId(unit.id);
+          setError(`Insert your Excel or CSV product file ${branchLabel}`);
+          return;
+        }
+        if (!sheet.analysis.isValid) {
+          setActivePhase3BranchId(unit.id);
+          if (sheet.analysis.missingRequiredFields.length > 0) {
+            const missingNames = sheet.analysis.missingRequiredFields
+              .map((f) => f.label)
+              .join(', ');
+            setError(
+              `Missing required fields (${missingNames}) ${branchLabel}`
+            );
+          } else {
+            setError(
+              sheet.analysis.rowErrors[0]?.message ??
+                `Fix spreadsheet errors ${branchLabel}`
+            );
+          }
+          return;
+        }
       }
     }
     setError('');
@@ -687,6 +825,9 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
         acceptedMobileMoneyProviders:
           derived.momoProviders.length > 0 ? derived.momoProviders : undefined,
         inventoryStartMode: cfg.inventoryStartMode,
+        ...(cfg.inventoryStartMode === 'import' && cfg.importedProducts
+          ? { importedProducts: cfg.importedProducts }
+          : {}),
         hardwareSetup: {
           cameraBarcodeScanner: cfg.cameraBarcodeScanner,
           thermalPrinter: cfg.thermalPrinter,
@@ -718,6 +859,10 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
           ? primaryPayment.momoProviders
           : undefined,
       inventoryStartMode: primaryCheckout.inventoryStartMode,
+      ...(primaryCheckout.inventoryStartMode === 'import' &&
+      primaryCheckout.importedProducts
+        ? { importedProducts: primaryCheckout.importedProducts }
+        : {}),
       hardwareSetup: {
         cameraBarcodeScanner: primaryCheckout.cameraBarcodeScanner,
         thermalPrinter: primaryCheckout.thermalPrinter,
@@ -1478,9 +1623,10 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                         type="button"
                         role="radio"
                         aria-checked={selected}
-                        onClick={() =>
-                          updateActiveBranchCheckout({ inventoryStartMode: id })
-                        }
+                        onClick={() => {
+                          setError('');
+                          updateActiveBranchCheckout({ inventoryStartMode: id });
+                        }}
                         className={`w-full text-left rounded-xl p-3.5 transition-all flex items-center justify-between gap-3 ${
                           selected
                             ? 'bg-[#2563EB]/15 border-2 border-[#2563EB]'
@@ -1524,6 +1670,305 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   }
                 )}
               </div>
+
+              {/* Prompted Excel/CSV Upload & Required-Field Validation + Auto-Arrangement */}
+              {activeCheckoutConfig.inventoryStartMode === 'import' && (() => {
+                const activeSheet = branchSpreadsheets[activePhase3Branch.id];
+                const analysis = activeSheet?.analysis;
+
+                return (
+                  <div
+                    className="rounded-xl bg-[#1E1E1E] border border-[#2563EB]/50 p-3.5 sm:p-4 space-y-3.5"
+                    aria-label="Excel inventory import"
+                  >
+                    <input
+                      ref={excelInputRef}
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      aria-label="Upload product spreadsheet"
+                      onChange={(e) =>
+                        handleSpreadsheetFileSelected(e.target.files?.[0])
+                      }
+                      className="sr-only"
+                    />
+
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="min-w-0">
+                        <p className="text-xs sm:text-sm font-semibold text-white">
+                          Insert your Excel or CSV product file
+                        </p>
+                        <p className="text-[11px] text-[#9CA3AF] mt-0.5 leading-relaxed">
+                          Required fields: Product Name, Buying Price, Selling Price, Stock Quantity. Disorganized columns are automatically arranged to match the system.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={downloadProductTemplateXlsx}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] hover:text-[#3B82F6] transition-colors whitespace-nowrap shrink-0 py-1"
+                      >
+                        <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Template</span>
+                      </button>
+                    </div>
+
+                    <div
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        handleSpreadsheetFileSelected(e.dataTransfer.files?.[0]);
+                      }}
+                      className="rounded-xl border border-dashed border-white/[0.16] bg-[#141416] p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="h-9 w-9 rounded-lg bg-[#2563EB]/15 text-[#2563EB] flex items-center justify-center shrink-0">
+                          <Upload className="w-4 h-4" aria-hidden="true" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-white truncate">
+                            {excelParseBusy
+                              ? 'Checking spreadsheet fields...'
+                              : analysis
+                              ? analysis.fileName
+                              : 'No file selected yet'}
+                          </p>
+                          <p className="text-[11px] text-[#9CA3AF] truncate">
+                            {analysis
+                              ? `${analysis.arrangedProducts.length} valid products detected`
+                              : 'Supports .xlsx, .xls, or .csv'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => excelInputRef.current?.click()}
+                        className="rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] px-3.5 py-2 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+                      >
+                        {analysis ? 'Replace file' : 'Select Excel file'}
+                      </button>
+                    </div>
+
+                    {analysis && (
+                      <div className="space-y-3">
+                        {/* Validation Banner */}
+                        {analysis.isValid ? (
+                          <div className="rounded-xl bg-[#30D158]/10 border border-[#30D158]/30 px-3 py-2.5 space-y-1">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-[#30D158]">
+                              <Check className="w-4 h-4 shrink-0" aria-hidden="true" />
+                              <span>
+                                {analysis.wasDisorganizedAndArranged
+                                  ? `All required fields found & auto-arranged (${analysis.arrangedProducts.length} items)`
+                                  : `All required fields verified (${analysis.arrangedProducts.length} items ready)`}
+                              </span>
+                            </div>
+                            {analysis.wasDisorganizedAndArranged && (
+                              <ul className="pl-6 space-y-0.5 text-[11px] text-[#D1D5DB] list-disc">
+                                {analysis.disorganizedReasons.map((reason) => (
+                                  <li key={reason}>{reason}</li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="rounded-xl bg-[#FF453A]/10 border border-[#FF453A]/35 px-3 py-2.5 space-y-1">
+                            <div className="flex items-start gap-2 text-xs font-semibold text-[#FF453A]">
+                              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                              <div>
+                                {analysis.missingRequiredFields.length > 0 ? (
+                                  <span>
+                                    Missing required{' '}
+                                    {analysis.missingRequiredFields.length === 1
+                                      ? 'field'
+                                      : 'fields'}
+                                    :{' '}
+                                    {analysis.missingRequiredFields
+                                      .map((f) => f.label)
+                                      .join(', ')}
+                                  </span>
+                                ) : (
+                                  <span>
+                                    Found {analysis.rowErrors.length} row{' '}
+                                    {analysis.rowErrors.length === 1 ? 'issue' : 'issues'}{' '}
+                                    requiring attention
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {analysis.rowErrors.slice(0, 3).map((re, idx) => (
+                              <p key={idx} className="pl-6 text-[11px] text-[#FCA5A5]">
+                                {re.message}
+                              </p>
+                            ))}
+                            {analysis.rowErrors.length > 3 && (
+                              <p className="pl-6 text-[11px] text-[#9CA3AF]">
+                                +{analysis.rowErrors.length - 3} more row issues
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        {/* Field Checklist & Column Mapping Toggle */}
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#9CA3AF]">
+                              System Field Check
+                            </span>
+                            {analysis.rawHeaders.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setShowMappingEditor((prev) => !prev)}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#2563EB] hover:text-[#3B82F6]"
+                              >
+                                <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
+                                <span>
+                                  {showMappingEditor ? 'Hide column mapper' : 'Adjust mapping'}
+                                </span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-1.5">
+                            {analysis.fieldStatuses
+                              .filter((fs) => fs.required || fs.columnIndex !== null)
+                              .map((fs) => {
+                                const mapped = fs.columnIndex !== null;
+                                return (
+                                  <div
+                                    key={fs.field}
+                                    className={`rounded-lg px-2.5 py-1.5 border text-[11px] flex items-center justify-between gap-1.5 min-w-0 ${
+                                      mapped
+                                        ? 'bg-[#141416] border-white/[0.08] text-white'
+                                        : 'bg-[#FF453A]/10 border-[#FF453A]/30 text-[#FCA5A5]'
+                                    }`}
+                                  >
+                                    <span className="font-medium truncate">
+                                      {fs.label}
+                                    </span>
+                                    <span className="text-[10px] text-[#9CA3AF] truncate shrink-0 max-w-[90px]">
+                                      {mapped ? `← ${fs.sourceHeader}` : 'Missing'}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                          </div>
+
+                          {showMappingEditor && analysis.rawHeaders.length > 0 && (
+                            <div className="rounded-xl bg-[#141416] border border-white/[0.08] p-3 space-y-2">
+                              <p className="text-[11px] text-[#9CA3AF]">
+                                Assign columns from <span className="text-white font-medium">{analysis.fileName}</span> into each system field:
+                              </p>
+                              <div className="space-y-2">
+                                {analysis.fieldStatuses.map((fs) => (
+                                  <div
+                                    key={fs.field}
+                                    className="grid grid-cols-12 items-center gap-2"
+                                  >
+                                    <label
+                                      htmlFor={`map-${fs.field}`}
+                                      className="col-span-5 text-[11px] font-medium text-white truncate"
+                                    >
+                                      {fs.label}
+                                      {fs.required && (
+                                        <span className="text-[#FF453A] ml-0.5">*</span>
+                                      )}
+                                    </label>
+                                    <select
+                                      id={`map-${fs.field}`}
+                                      value={
+                                        fs.columnIndex !== null
+                                          ? String(fs.columnIndex)
+                                          : ''
+                                      }
+                                      onChange={(e) =>
+                                        handleColumnOverrideChange(
+                                          fs.field,
+                                          e.target.value
+                                        )
+                                      }
+                                      className="col-span-7 rounded-lg bg-[#1E1E1E] border border-white/[0.1] px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-[#2563EB]"
+                                    >
+                                      <option value="">
+                                        {fs.required
+                                          ? '-- Select column --'
+                                          : '-- Not included (default) --'}
+                                      </option>
+                                      {analysis.rawHeaders.map((hdr, colIdx) => (
+                                        <option key={`${hdr}-${colIdx}`} value={String(colIdx)}>
+                                          Col {colIdx + 1}: {hdr}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* System-Arranged Preview Table */}
+                        {analysis.arrangedProducts.length > 0 && (
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-[#9CA3AF]">
+                              Arranged System Order Preview
+                            </p>
+                            <div className="rounded-xl border border-white/[0.08] bg-[#141416] overflow-x-auto">
+                              <table className="w-full text-left border-collapse text-[11px]">
+                                <thead>
+                                  <tr className="border-b border-white/[0.08] text-[#9CA3AF]">
+                                    <th className="py-2 px-2.5 font-semibold whitespace-nowrap">
+                                      Product Name
+                                    </th>
+                                    <th className="py-2 px-2 font-semibold whitespace-nowrap">
+                                      Category
+                                    </th>
+                                    <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">
+                                      Buying
+                                    </th>
+                                    <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">
+                                      Selling
+                                    </th>
+                                    <th className="py-2 px-2.5 font-semibold text-right whitespace-nowrap">
+                                      Stock
+                                    </th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-white/[0.06]">
+                                  {analysis.arrangedProducts
+                                    .slice(0, 4)
+                                    .map((item, idx) => (
+                                      <tr key={`${item.name}-${idx}`}>
+                                        <td className="py-1.5 px-2.5 font-medium text-white max-w-[140px] truncate">
+                                          {item.name}
+                                        </td>
+                                        <td className="py-1.5 px-2 text-[#9CA3AF] whitespace-nowrap">
+                                          {item.category}
+                                        </td>
+                                        <td className="py-1.5 px-2 text-right font-mono tabular-nums text-[#D1D5DB] whitespace-nowrap">
+                                          {item.costPrice.toLocaleString()}
+                                        </td>
+                                        <td className="py-1.5 px-2 text-right font-mono tabular-nums text-white whitespace-nowrap">
+                                          {item.sellingPrice.toLocaleString()}
+                                        </td>
+                                        <td className="py-1.5 px-2.5 text-right font-mono tabular-nums text-[#30D158] whitespace-nowrap">
+                                          {item.stock}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                </tbody>
+                              </table>
+                            </div>
+                            {analysis.arrangedProducts.length > 4 && (
+                              <p className="text-[11px] text-[#9CA3AF]">
+                                Showing 4 of {analysis.arrangedProducts.length} arranged products
+                              </p>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* 3. Quick hardware setup (Toggle switches) */}

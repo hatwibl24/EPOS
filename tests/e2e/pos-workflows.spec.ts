@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import * as XLSX from 'xlsx';
 
 interface StoreSeedConfig {
   managerName: string;
@@ -784,6 +785,169 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(mgrSalesRows).toHaveCount(2);
     await expect(mgrSalesRows.nth(0)).toContainText('POS-1002');
     await expect(mgrSalesRows.nth(1)).toContainText('POS-1001');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('G. Phase 3 Import from Excel: upload prompt, missing required-field check, disorganized column auto-arrangement & manual mapping', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    // Phase 1
+    await page.locator('#mgr-name').fill('Moses Mukasa');
+    await page.locator('#mgr-email').fill('moses.excel@example.com');
+    await page.locator('#mgr-phone').fill('0709112233');
+    await page.locator('#mgr-pin').fill('2580');
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    // Phase 2
+    await page.locator('#unit-primary-name').fill('Mukasa Wholesale');
+    await page.locator('#unit-primary-location').fill('Kikuubo Lane');
+    await page.locator('#unit-primary-emp').fill('1');
+    await page.locator('#unit-primary-goods').fill('30');
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    // Phase 3: Select Cash + Import from Excel
+    await page.getByRole('button', { name: 'Cash', exact: true }).click();
+    await page.getByRole('radio', { name: /Import from Excel/i }).click();
+
+    const excelPanel = page.getByLabel('Excel inventory import');
+    await expect(excelPanel).toBeVisible();
+    await expect(
+      excelPanel.getByText('Insert your Excel or CSV product file')
+    ).toBeVisible();
+
+    // Continuing without inserting a file should block and prompt for file
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(
+      page.getByText('Insert your Excel or CSV product file to continue.')
+    ).toBeVisible();
+
+    const fileInput = page.getByLabel('Upload product spreadsheet');
+
+    // 1) Incomplete spreadsheet missing Buying Price and Selling Price -> blocked
+    const incompleteWb = XLSX.utils.book_new();
+    const incompleteWs = XLSX.utils.aoa_to_sheet([
+      ['Product Name', 'Stock Quantity'],
+      ['Basmati Rice 5kg', 12],
+    ]);
+    XLSX.utils.book_append_sheet(incompleteWb, incompleteWs, 'Sheet1');
+    const incompleteBuf = XLSX.write(incompleteWb, {
+      type: 'buffer',
+      bookType: 'xlsx',
+    }) as Buffer;
+
+    await fileInput.setInputFiles({
+      name: 'missing-prices.xlsx',
+      mimeType:
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: incompleteBuf,
+    });
+
+    await expect(
+      excelPanel.getByText(/Missing required fields: Buying Price, Selling Price/)
+    ).toBeVisible();
+
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('heading', { name: 'Checkout & launch setup' })).toBeVisible();
+
+    // 2) Weird headers ("Field A".."Field D") -> manual column mapper fixes & arranges
+    const customHeaderCsv = Buffer.from(
+      'Col A,Col B,Col C,Col D\nMatooke Bunch,15000,20000,10\n',
+      'utf8'
+    );
+    await fileInput.setInputFiles({
+      name: 'custom-headers.csv',
+      mimeType: 'text/csv',
+      buffer: customHeaderCsv,
+    });
+    await expect(
+      excelPanel.getByText(/Missing required fields:/i)
+    ).toBeVisible();
+    await excelPanel.locator('#map-name').selectOption('0');
+    await excelPanel.locator('#map-costPrice').selectOption('1');
+    await excelPanel.locator('#map-sellingPrice').selectOption('2');
+    await excelPanel.locator('#map-stock').selectOption('3');
+    await expect(
+      excelPanel.getByText(/All required fields .* \(1 items/i)
+    ).toBeVisible();
+
+    // 3) Disorganized real .xlsx file: title banner row, blank row, scrambled synonym columns & formatted strings
+    const disorganizedWb = XLSX.utils.book_new();
+    const disorganizedWs = XLSX.utils.aoa_to_sheet([
+      ['MUKASA WHOLESALE - INVENTORY SHEET'],
+      [],
+      ['Qty On Hand', 'Retail Rate', 'Department', 'Purchase Cost', 'Goods Name'],
+      ['24 pcs', 'UGX 18,500', 'Grains', 'UGX 14,000', 'Basmati Rice (5kg)'],
+      ['15', 'UGX 9,200', 'Beverages', '7,000/=', 'Roasted Coffee Beans (250g)'],
+    ]);
+    XLSX.utils.book_append_sheet(disorganizedWb, disorganizedWs, 'Inventory');
+    const disorganizedBuf = XLSX.write(disorganizedWb, {
+      type: 'buffer',
+      bookType: 'xlsx',
+    }) as Buffer;
+
+    await fileInput.setInputFiles({
+      name: 'disorganized-stock.xlsx',
+      mimeType:
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: disorganizedBuf,
+    });
+
+    await expect(
+      excelPanel.getByText('All required fields found & auto-arranged (2 items)')
+    ).toBeVisible();
+    await expect(
+      excelPanel.getByText('Reordered columns into standard system sequence')
+    ).toBeVisible();
+    await expect(excelPanel.getByRole('table')).toContainText('Basmati Rice (5kg)');
+    await expect(excelPanel.getByRole('table')).toContainText('Roasted Coffee Beans (250g)');
+
+    // Proceed cleanly through Email Verification & Cashier setup
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('heading', { name: 'Verify email' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Send code' }).click();
+    const otpText = await page.locator('text=/\\d{3}-\\d{3}/').first().innerText();
+    const otpMatch = otpText.match(/(\d{3})-(\d{3})/);
+    const otp = `${otpMatch![1]}${otpMatch![2]}`;
+    for (let i = 0; i < 6; i++) {
+      await page.getByLabel(`Verification digit ${i + 1}`).fill(otp[i]);
+    }
+    await page.getByRole('button', { name: 'Verify', exact: true }).click();
+
+    await page.getByLabel('Mukasa Wholesale cashier 1 full name').fill('David Ssemwogerere');
+    await page.getByLabel('Mukasa Wholesale cashier 1 4-digit PIN').fill('6421');
+    await page.getByRole('button', { name: 'Complete Setup' }).click();
+
+    // Manager Inventory should have ONLY the imported arranged products (NOT demo Bread)
+    await expect(page.getByRole('heading', { name: 'Mukasa Wholesale', level: 1 })).toBeVisible();
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Inventory' })
+      .click();
+
+    const invTable = page.getByRole('table');
+    await expect(invTable).toContainText('Basmati Rice (5kg)');
+    await expect(invTable).toContainText('UGX 18,500');
+    await expect(invTable).toContainText('24');
+    await expect(invTable).toContainText('Roasted Coffee Beans (250g)');
+    await expect(invTable).not.toContainText('Fresh Sliced Bread (500g)');
+
+    // Verify Cashier can sell the arranged imported product immediately
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsWorker(page, 'Mukasa Wholesale', 'Kikuubo Lane', '6421');
+    const searchInput = page.getByLabel('Search products manually');
+    await searchInput.fill('Basmati');
+    await page.getByRole('button', { name: /Basmati Rice \(5kg\)/ }).click();
+    await page.locator('#cash-tendered-input').fill('20000');
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+    await expect(page.getByRole('dialog')).toContainText('Receipt POS-1001');
+    await expect(page.getByRole('dialog')).toContainText('UGX 18,500');
+    await expect(page.getByRole('dialog')).toContainText('UGX 1,500');
 
     expect(errors).toEqual([]);
   });

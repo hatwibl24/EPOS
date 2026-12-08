@@ -78,6 +78,16 @@ export interface Product {
   stockByBranch: Record<string, number>;
 }
 
+export interface ImportedProductSeed {
+  name: string;
+  category: string;
+  costPrice: number;
+  sellingPrice: number;
+  stock: number;
+  lowStockThreshold: number;
+  isQuickPick: boolean;
+}
+
 export interface CartItem {
   id: string;
   productId: string | null;

@@ -3,6 +3,7 @@ import {
   Branch,
   CartItem,
   HeldCart,
+  ImportedProductSeed,
   ManagerProfile,
   PaymentMethod,
   Product,
@@ -344,6 +345,7 @@ export interface NewStoreRegistrationInput {
   acceptedPaymentMethods: PaymentMethod[];
   acceptedMobileMoneyProviders?: ('MTN MoMo' | 'Airtel Money')[];
   inventoryStartMode: 'sample' | 'manual' | 'import';
+  importedProducts?: ImportedProductSeed[];
   hardwareSetup: {
     cameraBarcodeScanner: boolean;
     thermalPrinter: boolean;
@@ -360,6 +362,7 @@ export interface NewStoreRegistrationInput {
     acceptedPaymentMethods: PaymentMethod[];
     acceptedMobileMoneyProviders?: ('MTN MoMo' | 'Airtel Money')[];
     inventoryStartMode?: 'sample' | 'manual' | 'import';
+    importedProducts?: ImportedProductSeed[];
     hardwareSetup?: {
       cameraBarcodeScanner: boolean;
       thermalPrinter: boolean;
@@ -475,29 +478,71 @@ export function buildNewStoreWorkspace(
     }));
   }
 
-  let products: Product[] = [];
-  if (payload.includeSampleData) {
-    products = SEED_PRODUCTS.map((p, idx) => {
-      const stockByBranch: Record<string, number> = {};
-      branches.forEach((b, bIdx) => {
-        const branchWantsSample =
-          (b.inventoryStartMode ?? payload.inventoryStartMode) === 'sample';
-        if (branchWantsSample) {
-          stockByBranch[b.id] =
-            bIdx === 0
-              ? p.stockByBranch['branch-downtown'] ?? 20
-              : p.stockByBranch['branch-kisementi'] ?? 15;
+  const productMap = new Map<string, Product>();
+  let prodSeq = 1;
+
+  branches.forEach((b, bIdx) => {
+    const branchMode = b.inventoryStartMode ?? payload.inventoryStartMode;
+    const branchImported =
+      bIdx === 0
+        ? payload.importedProducts
+        : payload.extraBranches?.[bIdx - 1]?.importedProducts;
+
+    if (branchMode === 'import' && branchImported && branchImported.length > 0) {
+      for (const item of branchImported) {
+        const key = item.name.trim().toLowerCase();
+        const existing = productMap.get(key);
+        if (existing) {
+          existing.stockByBranch[b.id] =
+            (existing.stockByBranch[b.id] ?? 0) + item.stock;
         } else {
-          stockByBranch[b.id] = 0;
+          productMap.set(key, {
+            id: `${storeId}-prod-${prodSeq++}`,
+            name: item.name.trim(),
+            category: item.category.trim() || 'General',
+            costPrice: item.costPrice,
+            sellingPrice: item.sellingPrice,
+            isQuickPick: item.isQuickPick,
+            lowStockThreshold: item.lowStockThreshold,
+            stockByBranch: {
+              [b.id]: item.stock,
+            },
+          });
         }
-      });
-      return {
-        ...p,
-        id: `${storeId}-prod-${idx + 1}`,
-        stockByBranch,
-      };
-    });
-  }
+      }
+    } else if (branchMode === 'sample' || (payload.includeSampleData && branchMode !== 'manual' && branchMode !== 'import')) {
+      for (const p of SEED_PRODUCTS) {
+        const key = p.name.trim().toLowerCase();
+        const sampleQty =
+          bIdx === 0
+            ? p.stockByBranch['branch-downtown'] ?? 20
+            : p.stockByBranch['branch-kisementi'] ?? 15;
+        const existing = productMap.get(key);
+        if (existing) {
+          existing.stockByBranch[b.id] = sampleQty;
+        } else {
+          productMap.set(key, {
+            ...p,
+            id: `${storeId}-prod-${prodSeq++}`,
+            stockByBranch: {
+              [b.id]: sampleQty,
+            },
+          });
+        }
+      }
+    }
+  });
+
+  const products: Product[] = Array.from(productMap.values()).map((product) => {
+    const completeStock: Record<string, number> = {};
+    for (const b of branches) {
+      completeStock[b.id] = product.stockByBranch[b.id] ?? 0;
+    }
+    return {
+      ...product,
+      stockByBranch: completeStock,
+    };
+  });
 
   // Brand-new registered stores MUST always start with zero sales, zero held carts,
   // and receiptCounter at 1001. Never inject fake sales or held carts into new stores.
