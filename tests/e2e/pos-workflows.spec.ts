@@ -243,8 +243,10 @@ test.describe('POS Live Browser Integration Workflows', () => {
     // Single store opens straight into dashboard with zero sales and zero revenue
     await expect(page.getByRole('heading', { name: 'Kampala Fresh Mart', level: 1 })).toBeVisible();
     await expect(page.getByRole('button', { name: /Today's Revenue/i })).toContainText('UGX 0');
-    await expect(page.getByRole('button', { name: /Transactions/i })).toContainText('0');
-    await expect(page.getByRole('button', { name: /Transactions/i })).toContainText('Avg UGX 0');
+    await expect(page.getByRole('button', { name: /^Profit/i })).toContainText('UGX 0');
+    await expect(page.getByRole('button', { name: /^Orders/i })).toContainText('0');
+    await expect(page.getByRole('button', { name: /^Orders/i })).toContainText('Avg UGX 0');
+    await expect(page.getByRole('heading', { name: 'Store Sales Summary' })).toHaveCount(0);
 
     // Starter products exist in Inventory tab
     await page
@@ -764,9 +766,10 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(page.getByRole('button', { name: /Today's Revenue/i })).toContainText(
       'UGX 10,000'
     );
-    await expect(page.getByRole('button', { name: /Transactions/i })).toContainText('2');
+    await expect(page.getByRole('button', { name: /^Orders/i })).toContainText('2');
 
     await page.getByRole('button', { name: /Today's Revenue/i }).click();
+    await expect(page.locator('text=Cash vs. Mobile Money split')).toBeVisible();
     await expect(page.locator('text=Items sold and staff attribution')).toBeVisible();
     const graceCards = page.locator('div.rounded-xl', { hasText: 'Grace Akello' }).filter({
       hasText: '1 sale',
@@ -1019,7 +1022,22 @@ test.describe('POS Live Browser Integration Workflows', () => {
     }
 
     await expect(page.getByRole('heading', { name: 'Grace Uptown', level: 1 })).toBeVisible();
-    await expect(page.getByLabel('Switch store')).toBeVisible();
+    const storeSwitcher = page.getByLabel('Switch store');
+    await expect(storeSwitcher).toHaveCount(1);
+    await expect(storeSwitcher).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Focus' })).toHaveCount(0);
+
+    // Switch to "All Stores" to view combined totals across both stores
+    await storeSwitcher.selectOption('all');
+    await expect(page.getByRole('heading', { name: 'All Stores', level: 1 })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Today's Revenue/i })).toContainText('UGX 0');
+    await expect(page.getByRole('button', { name: /^Profit/i })).toContainText('UGX 0');
+    await expect(page.getByRole('button', { name: /^Orders/i })).toContainText('0');
+    await expect(page.getByRole('button', { name: /^Low Stock/i })).toBeVisible();
+
+    // Expanding Today's Revenue shows Cash vs. Mobile Money split
+    await page.getByRole('button', { name: /Today's Revenue/i }).click();
+    await expect(page.getByText('Cash vs. Mobile Money split', { exact: false })).toBeVisible();
 
     expect(errors).toEqual([]);
   });

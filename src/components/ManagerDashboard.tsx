@@ -21,7 +21,6 @@ import {
 } from '../utils/format';
 import {
   areSameStaffMember,
-  isSaleAttributedToWorker,
   resolveCanonicalStaffId,
   sortSalesNewestFirst,
 } from '../utils/posStoreHelpers';
@@ -31,7 +30,7 @@ import { FloatingManagerAiChat } from './FloatingManagerAiChat';
 import { BrandMark } from './BrandMark';
 
 type ManagerTab = 'overview' | 'inventory' | 'team' | 'sales' | 'ma';
-type OverviewCardDetail = 'revenue' | 'transactions' | 'lowStock' | 'staff' | null;
+type OverviewCardDetail = 'revenue' | 'profit' | 'orders' | 'lowStock' | null;
 
 interface ComparisonScope {
   key: string;
@@ -42,6 +41,7 @@ interface ComparisonScope {
   products: Product[];
   sales: SaleRecord[];
   workers: Worker[];
+  assistantManagers: AssistantManager[];
   currency: string;
 }
 
@@ -127,8 +127,14 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [activeTab, setActiveTab] = useState<ManagerTab>('overview');
   const [selectedOverviewDetail, setSelectedOverviewDetail] =
     useState<OverviewCardDetail>(null);
-  const [showBranchSaleSummary, setShowBranchSaleSummary] = useState(false);
+  const [overviewScopeSelection, setOverviewScopeSelection] = useState<'all' | string>(
+    () => activeStoreId
+  );
   const [confirmResetDemo, setConfirmResetDemo] = useState(false);
+
+  useEffect(() => {
+    setOverviewScopeSelection((prev) => (prev === 'all' ? 'all' : activeStoreId));
+  }, [activeStoreId]);
 
   // Branch that this logged-in manager belongs to
   const managerBranch = useMemo(
@@ -149,6 +155,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           products,
           sales,
           workers,
+          assistantManagers,
           currency: storeConfig.currency,
         },
       ];
@@ -166,6 +173,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           products: st.products,
           sales: st.sales,
           workers: st.workers,
+          assistantManagers: st.assistantManagers ?? [],
           currency: st.storeConfig.currency,
         });
       }
@@ -178,6 +186,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     products,
     sales,
     workers,
+    assistantManagers,
     storeConfig.currency,
     managerOwnedStores,
   ]);
@@ -302,65 +311,296 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab, needsAssistantManagers, dismissedAssistantPrompt]);
 
-  // Today's sales strictly for the manager's active branch, newest first
-  const branchTodaysSales = useMemo(
-    () =>
-      sortSalesNewestFirst(
-        sales.filter(
-          (s) => s.branchId === managerBranch.id && isSameDay(s.createdAt)
+  const canSwitchOverviewStore =
+    !assistantManager && (managerOwnedStores.length > 1 || branches.length > 1);
+
+  const overviewIncludedScopes = useMemo(() => {
+    if (assistantManager || !canSwitchOverviewStore) {
+      return comparisonScopes.filter(
+        (sc) => sc.storeId === activeStoreId && sc.branchId === managerBranch.id
+      );
+    }
+    if (overviewScopeSelection === 'all') {
+      return comparisonScopes;
+    }
+    if (overviewScopeSelection.startsWith('branch:')) {
+      const targetBranchId = overviewScopeSelection.slice('branch:'.length);
+      const matched = comparisonScopes.filter(
+        (sc) => sc.storeId === activeStoreId && sc.branchId === targetBranchId
+      );
+      return matched.length > 0 ? matched : comparisonScopes.slice(0, 1);
+    }
+    const matchedStore = comparisonScopes.filter(
+      (sc) => sc.storeId === overviewScopeSelection
+    );
+    return matchedStore.length > 0
+      ? matchedStore
+      : comparisonScopes.filter((sc) => sc.storeId === activeStoreId);
+  }, [
+    assistantManager,
+    canSwitchOverviewStore,
+    comparisonScopes,
+    overviewScopeSelection,
+    activeStoreId,
+    managerBranch.id,
+  ]);
+
+  const isViewingAllStores =
+    canSwitchOverviewStore && overviewScopeSelection === 'all';
+
+  const overviewHeaderInfo = useMemo(() => {
+    if (isViewingAllStores) {
+      const totalStaff = overviewIncludedScopes.reduce((sum, sc) => {
+        const count = sc.workers.filter((w) => w.branchId === sc.branchId).length;
+        return sum + count;
+      }, 0);
+      const totalGoods = Array.from(
+        new Set(
+          overviewIncludedScopes.flatMap((sc) =>
+            sc.products.map((p) => p.name.trim().toLowerCase())
+          )
         )
-      ),
-    [sales, managerBranch.id]
+      ).length;
+      const scopeDescriptor =
+        managerOwnedStores.length > 1
+          ? `${managerOwnedStores.length} stores · ${overviewIncludedScopes.length} branches`
+          : `${overviewIncludedScopes.length} branches`;
+      return {
+        title: 'All Stores',
+        subtitle: `${scopeDescriptor} · ${totalStaff} staff · ${totalGoods} products · ${storeConfig.currency}`,
+      };
+    }
+
+    const firstScope = overviewIncludedScopes[0];
+    const matchedStore = managerOwnedStores.find(
+      (s) => s.id === (firstScope?.storeId ?? activeStoreId)
+    );
+    if (overviewIncludedScopes.length > 1 && matchedStore) {
+      return {
+        title: matchedStore.storeConfig.storeName,
+        subtitle: `${overviewIncludedScopes.length} branches · ${matchedStore.workers.length} staff · ${matchedStore.storeConfig.currency}`,
+      };
+    }
+
+    const singleLabel = firstScope?.label ?? managerBranch.name;
+    const singleAddress = firstScope?.address ?? managerBranch.address;
+    const branchStaffCount = firstScope
+      ? firstScope.workers.filter((w) => w.branchId === firstScope.branchId).length
+      : workers.filter((w) => w.branchId === managerBranch.id).length;
+    const estGoods =
+      matchedStore?.storeConfig.estimatedGoodsCount ??
+      storeConfig.estimatedGoodsCount;
+    const curr = matchedStore?.storeConfig.currency ?? storeConfig.currency;
+
+    return {
+      title: singleLabel,
+      subtitle: `${singleAddress} · ${branchStaffCount} staff · Est. ${estGoods} goods · ${curr}`,
+    };
+  }, [
+    isViewingAllStores,
+    overviewIncludedScopes,
+    managerOwnedStores,
+    storeConfig.currency,
+    storeConfig.estimatedGoodsCount,
+    activeStoreId,
+    managerBranch.name,
+    managerBranch.address,
+    managerBranch.id,
+    workers,
+  ]);
+
+  // Today's sales across selected Overview scope(s), newest first
+  const overviewTodaysSales = useMemo(() => {
+    const scopeByBranchId = new Map<string, ComparisonScope>();
+    for (const sc of overviewIncludedScopes) {
+      scopeByBranchId.set(sc.branchId, sc);
+    }
+
+    const seenSaleIds = new Set<string>();
+    const combined: Array<{ sale: SaleRecord; scope: ComparisonScope }> = [];
+
+    for (const sc of overviewIncludedScopes) {
+      for (const s of sc.sales) {
+        if (
+          s.branchId === sc.branchId &&
+          isSameDay(s.createdAt) &&
+          !seenSaleIds.has(s.id)
+        ) {
+          seenSaleIds.add(s.id);
+          combined.push({ sale: s, scope: sc });
+        }
+      }
+    }
+
+    return combined.sort((a, b) => {
+      const tA = new Date(a.sale.createdAt).getTime();
+      const tB = new Date(b.sale.createdAt).getTime();
+      if (tB !== tA) return tB - tA;
+      return b.sale.receiptNumber.localeCompare(a.sale.receiptNumber);
+    });
+  }, [overviewIncludedScopes]);
+
+  const overviewTodaysRevenue = useMemo(
+    () => overviewTodaysSales.reduce((sum, entry) => sum + entry.sale.totalAmount, 0),
+    [overviewTodaysSales]
   );
 
-  const branchTodaysRevenue = useMemo(
-    () => branchTodaysSales.reduce((sum, s) => sum + s.totalAmount, 0),
-    [branchTodaysSales]
-  );
+  // Payment breakdown (Cash vs Mobile Money vs others) for expandable Revenue detail
+  const overviewPaymentBreakdown = useMemo(() => {
+    let cashTotal = 0;
+    let cashCount = 0;
+    let momoTotal = 0;
+    let momoCount = 0;
+    let mtnTotal = 0;
+    let airtelTotal = 0;
+    let cardTotal = 0;
+    let creditTotal = 0;
+    let unitsSold = 0;
 
-  // Low stock alerts for the manager's branch
-  const branchLowStockAlerts = useMemo(() => {
-    const alerts: Array<{ product: Product; branch: Branch; stock: number }> = [];
-    for (const product of products) {
-      const stock = product.stockByBranch[managerBranch.id] ?? 0;
-      if (stock <= product.lowStockThreshold) {
-        alerts.push({ product, branch: managerBranch, stock });
+    for (const { sale } of overviewTodaysSales) {
+      for (const item of sale.items) {
+        unitsSold += item.quantity;
+      }
+      if (sale.paymentMethod === 'Cash') {
+        cashTotal += sale.totalAmount;
+        cashCount += 1;
+      } else if (sale.paymentMethod === 'Mobile Money') {
+        momoTotal += sale.totalAmount;
+        momoCount += 1;
+        if (sale.mobileMoneyProvider === 'MTN MoMo') {
+          mtnTotal += sale.totalAmount;
+        } else if (sale.mobileMoneyProvider === 'Airtel Money') {
+          airtelTotal += sale.totalAmount;
+        }
+      } else if (sale.paymentMethod === 'Card') {
+        cardTotal += sale.totalAmount;
+      } else if (sale.paymentMethod === 'Credit') {
+        creditTotal += sale.totalAmount;
+      }
+    }
+
+    return {
+      cashTotal,
+      cashCount,
+      momoTotal,
+      momoCount,
+      mtnTotal,
+      airtelTotal,
+      cardTotal,
+      creditTotal,
+      unitsSold,
+    };
+  }, [overviewTodaysSales]);
+
+  // Today's Profit & Item Margin breakdown across selected Overview scope(s)
+  const overviewProfitMetrics = useMemo(() => {
+    let totalRevenue = 0;
+    let totalCost = 0;
+    const byProductMap = new Map<
+      string,
+      {
+        name: string;
+        qty: number;
+        revenue: number;
+        cost: number;
+        profit: number;
+      }
+    >();
+
+    for (const { sale, scope } of overviewTodaysSales) {
+      const productById = new Map(scope.products.map((p) => [p.id, p]));
+      const productByName = new Map(
+        scope.products.map((p) => [p.name.trim().toLowerCase(), p])
+      );
+
+      for (const item of sale.items) {
+        const prod =
+          (item.productId ? productById.get(item.productId) : undefined) ??
+          productByName.get(item.name.trim().toLowerCase());
+        const unitCost = prod
+          ? prod.costPrice
+          : Math.round(item.unitPrice * 0.78);
+        const itemCost = unitCost * item.quantity;
+        const itemRev = item.subtotal;
+        const itemProfit = itemRev - itemCost;
+
+        totalRevenue += itemRev;
+        totalCost += itemCost;
+
+        const key = item.name.trim().toLowerCase();
+        const prev = byProductMap.get(key) ?? {
+          name: item.name,
+          qty: 0,
+          revenue: 0,
+          cost: 0,
+          profit: 0,
+        };
+        prev.qty += item.quantity;
+        prev.revenue += itemRev;
+        prev.cost += itemCost;
+        prev.profit += itemProfit;
+        byProductMap.set(key, prev);
+      }
+    }
+
+    const netProfit = totalRevenue - totalCost;
+    const marginPercent =
+      totalRevenue > 0 ? Math.round((netProfit / totalRevenue) * 100) : 0;
+    const topProfitItems = Array.from(byProductMap.values()).sort(
+      (a, b) => b.profit - a.profit
+    );
+
+    return {
+      totalRevenue,
+      totalCost,
+      netProfit,
+      marginPercent,
+      topProfitItems,
+    };
+  }, [overviewTodaysSales]);
+
+  // Low stock alerts across selected Overview scope(s)
+  const overviewLowStockAlerts = useMemo(() => {
+    const alerts: Array<{
+      product: Product;
+      scope: ComparisonScope;
+      stock: number;
+    }> = [];
+    for (const scope of overviewIncludedScopes) {
+      for (const product of scope.products) {
+        const stock = product.stockByBranch[scope.branchId] ?? 0;
+        if (stock <= product.lowStockThreshold) {
+          alerts.push({ product, scope, stock });
+        }
       }
     }
     return alerts.sort((a, b) => a.stock - b.stock);
-  }, [products, managerBranch]);
+  }, [overviewIncludedScopes]);
 
-  // Workers assigned to the manager's branch
-  const branchWorkers = useMemo(
-    () => workers.filter((w) => w.branchId === managerBranch.id),
-    [workers, managerBranch.id]
-  );
-
-  const activeBranchWorkerCount = useMemo(
-    () => branchWorkers.filter((w) => w.status === 'Active').length,
-    [branchWorkers]
-  );
-
-  // Detailed breakdowns for clickable Overview cards
-  const revenueByWorker = useMemo(() => {
+  // Staff revenue attribution across selected Overview scope(s)
+  const overviewRevenueByWorker = useMemo(() => {
     const map = new Map<
       string,
       { workerId: string; workerName: string; revenue: number; txCount: number }
     >();
-    for (const sale of branchTodaysSales) {
+    for (const { sale, scope } of overviewTodaysSales) {
+      const scopeWorkers = scope.workers.filter(
+        (w) => w.branchId === scope.branchId
+      );
       const canonicalId = resolveCanonicalStaffId(
         sale.workerId,
-        branchWorkers,
-        assistantManagers
+        scopeWorkers,
+        scope.assistantManagers
       );
-      const matchedWorker = branchWorkers.find((w) => w.id === canonicalId);
-      const existing = map.get(canonicalId);
+      const matchedWorker = scopeWorkers.find((w) => w.id === canonicalId);
+      const mapKey = `${scope.storeId}:${canonicalId}`;
+      const existing = map.get(mapKey);
       if (existing) {
         existing.revenue += sale.totalAmount;
         existing.txCount += 1;
       } else {
-        map.set(canonicalId, {
-          workerId: canonicalId,
+        map.set(mapKey, {
+          workerId: mapKey,
           workerName: matchedWorker?.fullName ?? sale.workerName,
           revenue: sale.totalAmount,
           txCount: 1,
@@ -368,157 +608,75 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       }
     }
     return Array.from(map.values()).sort((a, b) => b.revenue - a.revenue);
-  }, [branchTodaysSales, branchWorkers, assistantManagers]);
+  }, [overviewTodaysSales]);
 
-  const itemizedTodaysRevenue = useMemo(() => {
+  // Itemized sales rows for Revenue expansion
+  const overviewItemizedRevenue = useMemo(() => {
     const rows: Array<{
       id: string;
       receiptNumber: string;
+      storeLabel: string;
       itemName: string;
       quantity: number;
       subtotal: number;
       workerName: string;
       paymentMethod: PaymentMethod;
+      mobileMoneyProvider?: string;
       createdAt: string;
     }> = [];
 
-    for (const sale of branchTodaysSales) {
+    for (const { sale, scope } of overviewTodaysSales) {
       sale.items.forEach((item, idx) => {
         rows.push({
           id: `${sale.id}-item-${idx}`,
           receiptNumber: sale.receiptNumber,
+          storeLabel: scope.label,
           itemName: item.name,
           quantity: item.quantity,
           subtotal: item.subtotal,
           workerName: sale.workerName,
           paymentMethod: sale.paymentMethod,
+          mobileMoneyProvider: sale.mobileMoneyProvider,
           createdAt: sale.createdAt,
         });
       });
     }
 
     return rows;
-  }, [branchTodaysSales]);
+  }, [overviewTodaysSales]);
 
-  const branchSalesSummary = useMemo(() => {
-    const revenue = branchTodaysRevenue;
-    const count = branchTodaysSales.length;
-    const avgBasket = count > 0 ? revenue / count : 0;
-    const cashTotal = branchTodaysSales
-      .filter((s) => s.paymentMethod === 'Cash')
-      .reduce((sum, s) => sum + s.totalAmount, 0);
-    const momoTotal = branchTodaysSales
-      .filter((s) => s.paymentMethod === 'Mobile Money')
-      .reduce((sum, s) => sum + s.totalAmount, 0);
-    const mtnTotal = branchTodaysSales
-      .filter(
-        (s) =>
-          s.paymentMethod === 'Mobile Money' &&
-          s.mobileMoneyProvider === 'MTN MoMo'
-      )
-      .reduce((sum, s) => sum + s.totalAmount, 0);
-    const airtelTotal = branchTodaysSales
-      .filter(
-        (s) =>
-          s.paymentMethod === 'Mobile Money' &&
-          s.mobileMoneyProvider === 'Airtel Money'
-      )
-      .reduce((sum, s) => sum + s.totalAmount, 0);
-    const unitsSold = branchTodaysSales.reduce(
-      (sum, s) => sum + s.items.reduce((iSum, it) => iSum + it.quantity, 0),
-      0
-    );
+  // Read-only branch/store breakdown rows when viewing All Stores
+  const allStoresBreakdownRows = useMemo(() => {
+    if (!isViewingAllStores) return [];
 
-    const topItemMap = new Map<
-      string,
-      { name: string; quantity: number; revenue: number }
-    >();
-    for (const s of branchTodaysSales) {
-      for (const item of s.items) {
-        const k = item.name.trim().toLowerCase();
-        const prev = topItemMap.get(k) ?? {
-          name: item.name,
-          quantity: 0,
-          revenue: 0,
-        };
-        prev.quantity += item.quantity;
-        prev.revenue += item.subtotal;
-        topItemMap.set(k, prev);
-      }
-    }
-    const topItems = Array.from(topItemMap.values())
-      .sort((a, b) => b.revenue - a.revenue)
-      .slice(0, 5);
-
-    const assignedAssistant = assistantManagers.find(
-      (am) => am.branchId === managerBranch.id
-    );
-
-    return {
-      branch: managerBranch,
-      revenue,
-      count,
-      avgBasket,
-      cashTotal,
-      momoTotal,
-      mtnTotal,
-      airtelTotal,
-      unitsSold,
-      topItems,
-      assignedAssistant,
-    };
-  }, [branchTodaysRevenue, branchTodaysSales, managerBranch, assistantManagers]);
-
-  // Multi-store Overview comparison (only when primary manager owns 2+ stores)
-  const multiStoreOverview = useMemo(() => {
-    if (!isPrimaryMultiStore) return null;
-
-    const rows = managerOwnedStores.map((st) => {
-      const primaryBranch = st.branches[0];
-      const todays = st.sales.filter((s) => isSameDay(s.createdAt));
+    return overviewIncludedScopes.map((sc) => {
+      const todays = sc.sales.filter(
+        (s) => s.branchId === sc.branchId && isSameDay(s.createdAt)
+      );
       const revenue = todays.reduce((sum, s) => sum + s.totalAmount, 0);
-      const txCount = todays.length;
       const cash = todays
         .filter((s) => s.paymentMethod === 'Cash')
         .reduce((sum, s) => sum + s.totalAmount, 0);
       const momo = todays
         .filter((s) => s.paymentMethod === 'Mobile Money')
         .reduce((sum, s) => sum + s.totalAmount, 0);
-      const lowStockCount = st.products.filter((p) => {
-        const branchId = primaryBranch?.id ?? '';
-        return (p.stockByBranch[branchId] ?? 0) <= p.lowStockThreshold;
-      }).length;
-      const activeWorkers = st.workers.filter((w) => w.status === 'Active').length;
-      const assignedAssistant = st.assistantManagers?.[0] ?? null;
+      const lowStockCount = sc.products.filter(
+        (p) => (p.stockByBranch[sc.branchId] ?? 0) <= p.lowStockThreshold
+      ).length;
 
       return {
-        storeId: st.id,
-        storeName: st.storeConfig.storeName,
-        location: st.storeConfig.location,
-        currency: st.storeConfig.currency,
+        key: sc.key,
+        label: sc.label,
+        address: sc.address,
+        currency: sc.currency,
         revenue,
-        txCount,
+        txCount: todays.length,
         cash,
         momo,
         lowStockCount,
-        activeWorkers,
-        assignedAssistant,
       };
     });
-
-    const combinedRevenue = rows.reduce((sum, r) => sum + r.revenue, 0);
-    const combinedTx = rows.reduce((sum, r) => sum + r.txCount, 0);
-    const combinedLowStock = rows.reduce((sum, r) => sum + r.lowStockCount, 0);
-    const maxRevenue = Math.max(1, ...rows.map((r) => r.revenue));
-
-    return {
-      rows,
-      combinedRevenue,
-      combinedTx,
-      combinedLowStock,
-      maxRevenue,
-    };
-  }, [isPrimaryMultiStore, managerOwnedStores]);
+  }, [isViewingAllStores, overviewIncludedScopes]);
 
   // Dynamic Inventory rows across all scopes
   const unifiedProducts = useMemo(() => {
@@ -1041,42 +1199,57 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         </nav>
       </div>
 
-      <main className="flex-1 max-w-[1280px] w-full mx-auto px-3.5 sm:px-6 pt-5 pb-24 sm:pt-10 sm:pb-16 space-y-6 sm:space-y-10">
+      <main className="flex-1 max-w-[1280px] w-full mx-auto px-3.5 sm:px-6 pt-5 pb-36 sm:pt-10 sm:pb-32 space-y-6 sm:space-y-10">
         {/* TAB 1: OVERVIEW */}
         {activeTab === 'overview' && (
           <>
             <section>
-              {/* Header with Bold Register New Store CTA */}
+              {/* Header with Unified Store Switcher (incl. All Stores) + Register New Store CTA */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 mb-5 sm:mb-8">
                 <div>
                   <h1 className="text-2xl sm:text-4xl font-display font-semibold tracking-[-0.025em] text-white">
-                    {managerBranch.name}
+                    {overviewHeaderInfo.title}
                   </h1>
                   <p className="text-[11px] sm:text-xs text-[#86868B] mt-1">
-                    {managerBranch.address} <span aria-hidden="true">·</span>{' '}
-                    {storeConfig.employeeCount} staff{' '}
-                    <span aria-hidden="true">·</span> Est.{' '}
-                    {storeConfig.estimatedGoodsCount} goods{' '}
-                    <span aria-hidden="true">·</span> {storeConfig.currency}
+                    {overviewHeaderInfo.subtitle}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 sm:gap-3 shrink-0">
-                  {!assistantManager && managerOwnedStores.length > 1 && (
+                  {canSwitchOverviewStore && (
                     <select
                       aria-label="Switch store"
-                      value={activeStoreId}
+                      value={
+                        overviewScopeSelection === 'all'
+                          ? 'all'
+                          : managerOwnedStores.length === 1 && branches.length > 1
+                          ? overviewScopeSelection.startsWith('branch:')
+                            ? overviewScopeSelection
+                            : `branch:${managerBranch.id}`
+                          : overviewScopeSelection
+                      }
                       onChange={(e) => {
+                        const nextVal = e.target.value;
                         setSelectedOverviewDetail(null);
-                        onSelectOwnedStore(e.target.value);
+                        setOverviewScopeSelection(nextVal);
+                        if (nextVal !== 'all' && !nextVal.startsWith('branch:')) {
+                          onSelectOwnedStore(nextVal);
+                        }
                       }}
                       className="rounded-xl bg-[#141416] border border-white/[0.12] px-3 py-2 sm:px-3.5 sm:py-2.5 text-xs font-medium text-white focus:outline-none focus:border-[#0A84FF]"
                     >
-                      {managerOwnedStores.map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {st.storeConfig.storeName}
-                        </option>
-                      ))}
+                      <option value="all">All Stores</option>
+                      {managerOwnedStores.length > 1
+                        ? managerOwnedStores.map((st) => (
+                            <option key={st.id} value={st.id}>
+                              {st.storeConfig.storeName}
+                            </option>
+                          ))
+                        : branches.map((br) => (
+                            <option key={br.id} value={`branch:${br.id}`}>
+                              {br.name}
+                            </option>
+                          ))}
                     </select>
                   )}
 
@@ -1093,7 +1266,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </div>
               </div>
 
-              {/* 4 Clickable Summary Cards — 2x2 side-by-side on mobile, 4-col on desktop */}
+              {/* 4 Clickable Summary Cards: Revenue, Profit, Orders, Low Stock */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
                 <button
                   type="button"
@@ -1117,42 +1290,84 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     />
                   </div>
                   <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
-                    {formatCurrency(branchTodaysRevenue, storeConfig.currency)}
+                    {formatCurrency(overviewTodaysRevenue, storeConfig.currency)}
                   </p>
                   <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 truncate">
-                    Tap for items &amp; workers
+                    Tap for Cash &amp; MoMo split
                   </p>
                 </button>
 
                 <button
                   type="button"
-                  onClick={() => toggleDetail('transactions')}
+                  onClick={() => toggleDetail('profit')}
                   className={`text-left rounded-xl sm:rounded-2xl border p-3.5 sm:p-6 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] ${
-                    selectedOverviewDetail === 'transactions'
+                    selectedOverviewDetail === 'profit'
                       ? 'bg-[#1C1C1E] border-[#0A84FF]'
                       : 'bg-[#141416] border-white/[0.08] hover:bg-[#1C1C1E] hover:border-white/[0.18]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1">
                     <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
-                      Transactions
+                      Profit
                     </p>
                     <ChevronRight
                       className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 transition-transform ${
-                        selectedOverviewDetail === 'transactions'
+                        selectedOverviewDetail === 'profit'
+                          ? 'rotate-90 text-[#0A84FF]'
+                          : 'text-[#6E6E73]'
+                      }`}
+                    />
+                  </div>
+                  <p
+                    className={`text-base sm:text-2xl font-display font-semibold tabular-nums mt-1.5 sm:mt-2 truncate ${
+                      overviewProfitMetrics.netProfit > 0
+                        ? 'text-[#30D158]'
+                        : overviewProfitMetrics.netProfit < 0
+                        ? 'text-[#FF453A]'
+                        : 'text-white'
+                    }`}
+                  >
+                    {formatCurrency(
+                      overviewProfitMetrics.netProfit,
+                      storeConfig.currency
+                    )}
+                  </p>
+                  <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 tabular-nums truncate">
+                    {overviewProfitMetrics.totalRevenue > 0
+                      ? `${overviewProfitMetrics.marginPercent}% margin`
+                      : 'Net profit today'}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => toggleDetail('orders')}
+                  className={`text-left rounded-xl sm:rounded-2xl border p-3.5 sm:p-6 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] ${
+                    selectedOverviewDetail === 'orders'
+                      ? 'bg-[#1C1C1E] border-[#0A84FF]'
+                      : 'bg-[#141416] border-white/[0.08] hover:bg-[#1C1C1E] hover:border-white/[0.18]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
+                      Orders
+                    </p>
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 transition-transform ${
+                        selectedOverviewDetail === 'orders'
                           ? 'rotate-90 text-[#0A84FF]'
                           : 'text-[#6E6E73]'
                       }`}
                     />
                   </div>
                   <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2">
-                    {branchTodaysSales.length}
+                    {overviewTodaysSales.length}
                   </p>
                   <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 tabular-nums truncate">
                     Avg{' '}
                     {formatCurrency(
-                      branchTodaysSales.length > 0
-                        ? branchTodaysRevenue / branchTodaysSales.length
+                      overviewTodaysSales.length > 0
+                        ? overviewTodaysRevenue / overviewTodaysSales.length
                         : 0,
                       storeConfig.currency
                     )}
@@ -1170,7 +1385,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 >
                   <div className="flex items-center justify-between gap-1">
                     <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
-                      Low-Stock Alerts
+                      Low Stock
                     </p>
                     <ChevronRight
                       className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 transition-transform ${
@@ -1182,61 +1397,32 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   </div>
                   <p
                     className={`text-base sm:text-2xl font-display font-semibold tabular-nums mt-1.5 sm:mt-2 ${
-                      branchLowStockAlerts.length > 0
+                      overviewLowStockAlerts.length > 0
                         ? 'text-[#FF9F0A]'
                         : 'text-[#30D158]'
                     }`}
                   >
-                    {branchLowStockAlerts.length}
+                    {overviewLowStockAlerts.length}
                   </p>
                   <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 truncate">
-                    {branchLowStockAlerts.length > 0
+                    {overviewLowStockAlerts.length > 0
                       ? 'Tap to restock'
                       : 'All stocked'}
                   </p>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => toggleDetail('staff')}
-                  className={`text-left rounded-xl sm:rounded-2xl border p-3.5 sm:p-6 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF] ${
-                    selectedOverviewDetail === 'staff'
-                      ? 'bg-[#1C1C1E] border-[#0A84FF]'
-                      : 'bg-[#141416] border-white/[0.08] hover:bg-[#1C1C1E] hover:border-white/[0.18]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
-                      Active Staff
-                    </p>
-                    <ChevronRight
-                      className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 transition-transform ${
-                        selectedOverviewDetail === 'staff'
-                          ? 'rotate-90 text-[#0A84FF]'
-                          : 'text-[#6E6E73]'
-                      }`}
-                    />
-                  </div>
-                  <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2">
-                    {activeBranchWorkerCount} / {branchWorkers.length}
-                  </p>
-                  <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 truncate">
-                    Tap to manage staff
-                  </p>
-                </button>
               </div>
 
-              {/* Drill-Down Detail Panel */}
+              {/* Drill-Down Detail Panel: Revenue (Cash vs Mobile Money + Staff + Items) */}
               {selectedOverviewDetail === 'revenue' && (
                 <div className="mt-4 rounded-2xl border border-white/[0.1] bg-[#141416] overflow-hidden">
                   <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <h2 className="text-sm sm:text-base font-display font-semibold text-white truncate">
                         Today's Revenue —{' '}
-                        {formatCurrency(branchTodaysRevenue, storeConfig.currency)}
+                        {formatCurrency(overviewTodaysRevenue, storeConfig.currency)}
                       </h2>
                       <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
-                        Items sold and staff attribution at {managerBranch.name}
+                        Cash vs. Mobile Money split, items sold and staff attribution ({overviewHeaderInfo.title})
                       </p>
                     </div>
                     <button
@@ -1249,9 +1435,80 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </button>
                   </div>
 
-                  {revenueByWorker.length > 0 && (
+                  {/* Cash vs Mobile Money Breakdown */}
+                  <div className="px-3.5 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 bg-black/25">
+                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
+                      <span className="text-[11px] sm:text-xs text-[#86868B] block">
+                        Cash
+                      </span>
+                      <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums mt-1 block truncate">
+                        {formatCurrency(
+                          overviewPaymentBreakdown.cashTotal,
+                          storeConfig.currency
+                        )}
+                      </span>
+                      <span className="text-[10px] sm:text-[11px] text-[#6E6E73] tabular-nums mt-0.5 block">
+                        {overviewPaymentBreakdown.cashCount}{' '}
+                        {overviewPaymentBreakdown.cashCount === 1 ? 'order' : 'orders'}
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
+                      <span className="text-[11px] sm:text-xs text-[#86868B] block">
+                        Mobile Money
+                      </span>
+                      <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums mt-1 block truncate">
+                        {formatCurrency(
+                          overviewPaymentBreakdown.momoTotal,
+                          storeConfig.currency
+                        )}
+                      </span>
+                      <span className="text-[10px] sm:text-[11px] text-[#6E6E73] tabular-nums mt-0.5 block truncate">
+                        {overviewPaymentBreakdown.mtnTotal > 0 ||
+                        overviewPaymentBreakdown.airtelTotal > 0
+                          ? `MTN ${formatCurrency(overviewPaymentBreakdown.mtnTotal, storeConfig.currency)} · Airtel ${formatCurrency(overviewPaymentBreakdown.airtelTotal, storeConfig.currency)}`
+                          : `${overviewPaymentBreakdown.momoCount} ${overviewPaymentBreakdown.momoCount === 1 ? 'order' : 'orders'}`}
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
+                      <span className="text-[11px] sm:text-xs text-[#86868B] block">
+                        Card &amp; Credit
+                      </span>
+                      <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums mt-1 block truncate">
+                        {formatCurrency(
+                          overviewPaymentBreakdown.cardTotal +
+                            overviewPaymentBreakdown.creditTotal,
+                          storeConfig.currency
+                        )}
+                      </span>
+                      <span className="text-[10px] sm:text-[11px] text-[#6E6E73] tabular-nums mt-0.5 block truncate">
+                        Card {formatCurrency(overviewPaymentBreakdown.cardTotal, storeConfig.currency)} · Credit {formatCurrency(overviewPaymentBreakdown.creditTotal, storeConfig.currency)}
+                      </span>
+                    </div>
+
+                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
+                      <span className="text-[11px] sm:text-xs text-[#86868B] block">
+                        Units Sold Today
+                      </span>
+                      <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums mt-1 block">
+                        {overviewPaymentBreakdown.unitsSold}
+                      </span>
+                      <span className="text-[10px] sm:text-[11px] text-[#6E6E73] tabular-nums mt-0.5 block truncate">
+                        Avg{' '}
+                        {formatCurrency(
+                          overviewTodaysSales.length > 0
+                            ? overviewTodaysRevenue / overviewTodaysSales.length
+                            : 0,
+                          storeConfig.currency
+                        )}
+                      </span>
+                    </div>
+                  </div>
+
+                  {overviewRevenueByWorker.length > 0 && (
                     <div className="px-3.5 sm:px-6 py-3 sm:py-4 border-b border-white/[0.06] grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-3 bg-black/30">
-                      {revenueByWorker.map((w) => (
+                      {overviewRevenueByWorker.map((w) => (
                         <div
                           key={w.workerId}
                           className="rounded-xl border border-white/[0.06] bg-[#141416] px-3 py-2.5 sm:px-4 sm:py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-1 sm:gap-3"
@@ -1272,9 +1529,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </div>
                   )}
 
-                  {itemizedTodaysRevenue.length === 0 ? (
+                  {overviewItemizedRevenue.length === 0 ? (
                     <div className="px-6 py-10 text-center text-sm text-[#86868B]">
-                      No sales recorded today at {managerBranch.name}.
+                      No sales recorded today in {overviewHeaderInfo.title}.
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
@@ -1283,6 +1540,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
                             <th className="py-3 px-6">Item Sold</th>
                             <th className="py-3 px-3 text-center">Qty</th>
+                            {isViewingAllStores && (
+                              <th className="py-3 px-3">Store</th>
+                            )}
                             <th className="py-3 px-3">Sold By (Worker)</th>
                             <th className="py-3 px-3">Receipt</th>
                             <th className="py-3 px-3">Method</th>
@@ -1291,7 +1551,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-white/[0.06] text-sm">
-                          {itemizedTodaysRevenue.map((row) => (
+                          {overviewItemizedRevenue.map((row) => (
                             <tr key={row.id} className="hover:bg-white/[0.02]">
                               <td className="py-3 px-6 font-medium text-white">
                                 {row.itemName}
@@ -1299,12 +1559,17 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                               <td className="py-3 px-3 text-center font-mono text-xs text-[#A1A1A6] tabular-nums">
                                 {row.quantity}
                               </td>
+                              {isViewingAllStores && (
+                                <td className="py-3 px-3 text-xs text-[#A1A1A6] whitespace-nowrap">
+                                  {row.storeLabel}
+                                </td>
+                              )}
                               <td className="py-3 px-3 text-white">{row.workerName}</td>
                               <td className="py-3 px-3 font-mono text-xs text-[#86868B]">
                                 {row.receiptNumber}
                               </td>
                               <td className="py-3 px-3 text-xs text-[#A1A1A6]">
-                                {row.paymentMethod}
+                                {row.mobileMoneyProvider ?? row.paymentMethod}
                               </td>
                               <td className="py-3 px-3 text-xs text-[#86868B] tabular-nums whitespace-nowrap">
                                 {formatTime(row.createdAt)}
@@ -1321,30 +1586,131 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </div>
               )}
 
-              {selectedOverviewDetail === 'transactions' && (
+              {/* Drill-Down Detail Panel: Today's Profit */}
+              {selectedOverviewDetail === 'profit' && (
                 <div className="mt-4 rounded-2xl border border-white/[0.1] bg-[#141416] overflow-hidden">
-                  <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
-                    <div>
-                      <h2 className="text-base font-display font-semibold text-white">
-                        Today's Transactions ({branchTodaysSales.length})
+                  <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
+                    <div className="min-w-0">
+                      <h2 className="text-sm sm:text-base font-display font-semibold text-white truncate">
+                        Today's Profit —{' '}
+                        {formatCurrency(
+                          overviewProfitMetrics.netProfit,
+                          storeConfig.currency
+                        )}
                       </h2>
-                      <p className="text-xs text-[#86868B] mt-0.5">
-                        Receipts completed today at {managerBranch.name}, who made each sale, and items sold
+                      <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
+                        Revenue minus cost of goods sold in {overviewHeaderInfo.title}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => setSelectedOverviewDetail(null)}
-                      aria-label="Close transactions details"
+                      aria-label="Close profit details"
+                      className="rounded-full p-1.5 text-[#86868B] hover:bg-white/[0.08] hover:text-white shrink-0"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  <div className="px-3.5 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] grid grid-cols-3 gap-2.5 sm:gap-3 bg-black/25">
+                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3">
+                      <span className="text-[11px] text-[#86868B] block">Revenue</span>
+                      <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums mt-1 block truncate">
+                        {formatCurrency(
+                          overviewProfitMetrics.totalRevenue,
+                          storeConfig.currency
+                        )}
+                      </span>
+                    </div>
+                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3">
+                      <span className="text-[11px] text-[#86868B] block">Cost (COGS)</span>
+                      <span className="font-mono text-xs sm:text-sm font-semibold text-[#A1A1A6] tabular-nums mt-1 block truncate">
+                        {formatCurrency(
+                          overviewProfitMetrics.totalCost,
+                          storeConfig.currency
+                        )}
+                      </span>
+                    </div>
+                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3">
+                      <span className="text-[11px] text-[#86868B] block">Margin</span>
+                      <span className="font-mono text-xs sm:text-sm font-semibold text-[#30D158] tabular-nums mt-1 block">
+                        {overviewProfitMetrics.marginPercent}%
+                      </span>
+                    </div>
+                  </div>
+
+                  {overviewProfitMetrics.topProfitItems.length === 0 ? (
+                    <div className="px-6 py-10 text-center text-sm text-[#86868B]">
+                      No sales recorded today to calculate profit.
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
+                            <th className="py-3 px-6">Product</th>
+                            <th className="py-3 px-3 text-center">Qty</th>
+                            <th className="py-3 px-3 text-right">Revenue</th>
+                            <th className="py-3 px-3 text-right">Cost</th>
+                            <th className="py-3 px-6 text-right">Profit</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/[0.06] text-sm">
+                          {overviewProfitMetrics.topProfitItems.map((item) => (
+                            <tr key={item.name} className="hover:bg-white/[0.02]">
+                              <td className="py-3 px-6 font-medium text-white">
+                                {item.name}
+                              </td>
+                              <td className="py-3 px-3 text-center font-mono text-xs text-[#A1A1A6] tabular-nums">
+                                {item.qty}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono text-xs text-white tabular-nums whitespace-nowrap">
+                                {formatCurrency(item.revenue, storeConfig.currency)}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono text-xs text-[#86868B] tabular-nums whitespace-nowrap">
+                                {formatCurrency(item.cost, storeConfig.currency)}
+                              </td>
+                              <td
+                                className={`py-3 px-6 text-right font-mono font-medium tabular-nums whitespace-nowrap ${
+                                  item.profit >= 0 ? 'text-[#30D158]' : 'text-[#FF453A]'
+                                }`}
+                              >
+                                {formatCurrency(item.profit, storeConfig.currency)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Drill-Down Detail Panel: Orders */}
+              {selectedOverviewDetail === 'orders' && (
+                <div className="mt-4 rounded-2xl border border-white/[0.1] bg-[#141416] overflow-hidden">
+                  <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
+                    <div>
+                      <h2 className="text-base font-display font-semibold text-white">
+                        Today's Orders ({overviewTodaysSales.length})
+                      </h2>
+                      <p className="text-xs text-[#86868B] mt-0.5">
+                        Receipts completed today in {overviewHeaderInfo.title}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedOverviewDetail(null)}
+                      aria-label="Close orders details"
                       className="rounded-full p-1.5 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
                     >
                       <X className="h-4 w-4" />
                     </button>
                   </div>
 
-                  {branchTodaysSales.length === 0 ? (
+                  {overviewTodaysSales.length === 0 ? (
                     <div className="px-6 py-10 text-center text-sm text-[#86868B]">
-                      No transactions completed today at {managerBranch.name}.
+                      No orders completed today in {overviewHeaderInfo.title}.
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
@@ -1353,6 +1719,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
                             <th className="py-3 px-6">Receipt</th>
                             <th className="py-3 px-3">Time</th>
+                            {isViewingAllStores && (
+                              <th className="py-3 px-3">Store</th>
+                            )}
                             <th className="py-3 px-3">Worker</th>
                             <th className="py-3 px-3">Items Sold</th>
                             <th className="py-3 px-3">Payment</th>
@@ -1363,7 +1732,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-white/[0.06] text-sm">
-                          {branchTodaysSales.map((sale) => (
+                          {overviewTodaysSales.map(({ sale, scope }) => (
                             <tr key={sale.id} className="hover:bg-white/[0.02]">
                               <td className="py-3 px-6 font-mono text-xs font-medium text-white">
                                 {sale.receiptNumber}
@@ -1371,6 +1740,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                               <td className="py-3 px-3 text-xs text-[#86868B] tabular-nums whitespace-nowrap">
                                 {formatTime(sale.createdAt)}
                               </td>
+                              {isViewingAllStores && (
+                                <td className="py-3 px-3 text-xs text-[#A1A1A6] whitespace-nowrap">
+                                  {scope.label}
+                                </td>
+                              )}
                               <td className="py-3 px-3 text-white whitespace-nowrap">
                                 {sale.workerName}
                               </td>
@@ -1380,10 +1754,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                   .join(', ')}
                               </td>
                               <td className="py-3 px-3 text-xs text-[#A1A1A6] whitespace-nowrap">
-                                {sale.paymentMethod}
+                                {sale.mobileMoneyProvider ?? sale.paymentMethod}
                               </td>
                               <td className="py-3 px-4 text-right font-mono font-medium text-white tabular-nums whitespace-nowrap">
-                                {formatCurrency(sale.totalAmount, storeConfig.currency)}
+                                {formatCurrency(sale.totalAmount, scope.currency)}
                               </td>
                               <td className="py-3 px-6 text-right">
                                 <button
@@ -1403,15 +1777,16 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </div>
               )}
 
+              {/* Drill-Down Detail Panel: Low Stock */}
               {selectedOverviewDetail === 'lowStock' && (
                 <div className="mt-4 rounded-2xl border border-white/[0.1] bg-[#141416] overflow-hidden">
                   <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
                     <div>
                       <h2 className="text-base font-display font-semibold text-white">
-                        Low-Stock Alerts ({branchLowStockAlerts.length})
+                        Low Stock Alerts ({overviewLowStockAlerts.length})
                       </h2>
                       <p className="text-xs text-[#86868B] mt-0.5">
-                        Products at or below alert threshold in {managerBranch.name}
+                        Products at or below alert threshold in {overviewHeaderInfo.title}
                       </p>
                     </div>
                     <button
@@ -1424,9 +1799,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </button>
                   </div>
 
-                  {branchLowStockAlerts.length === 0 ? (
+                  {overviewLowStockAlerts.length === 0 ? (
                     <div className="px-6 py-10 text-center text-sm text-[#86868B]">
-                      All products in {managerBranch.name} are well stocked.
+                      All products in {overviewHeaderInfo.title} are well stocked.
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
@@ -1434,6 +1809,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                         <thead>
                           <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
                             <th className="py-3 px-6">Product</th>
+                            {isViewingAllStores && (
+                              <th className="py-3 px-3">Store</th>
+                            )}
                             <th className="py-3 px-3">Category</th>
                             <th className="py-3 px-3 text-right">Current Stock</th>
                             <th className="py-3 px-3 text-right">Threshold</th>
@@ -1441,11 +1819,19 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-white/[0.06] text-sm">
-                          {branchLowStockAlerts.map(({ product, branch, stock }) => (
-                            <tr key={product.id} className="hover:bg-white/[0.02]">
+                          {overviewLowStockAlerts.map(({ product, scope, stock }) => (
+                            <tr
+                              key={`${scope.key}-${product.id}`}
+                              className="hover:bg-white/[0.02]"
+                            >
                               <td className="py-3.5 px-6 font-medium text-white">
                                 {product.name}
                               </td>
+                              {isViewingAllStores && (
+                                <td className="py-3.5 px-3 text-xs text-[#A1A1A6] whitespace-nowrap">
+                                  {scope.label}
+                                </td>
+                              )}
                               <td className="py-3.5 px-3 text-xs text-[#86868B]">
                                 {product.category}
                               </td>
@@ -1465,7 +1851,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                   onClick={() =>
                                     setRestockTarget({
                                       product,
-                                      scopeKey: `${activeStoreId}:${branch.id}`,
+                                      scopeKey: scope.key,
                                     })
                                   }
                                   className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
@@ -1481,412 +1867,72 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   )}
                 </div>
               )}
-
-              {selectedOverviewDetail === 'staff' && (
-                <div className="mt-4 rounded-2xl border border-white/[0.1] bg-[#141416] overflow-hidden">
-                  <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
-                    <div>
-                      <h2 className="text-base font-display font-semibold text-white">
-                        Staff at {managerBranch.name} ({branchWorkers.length})
-                      </h2>
-                      <p className="text-xs text-[#86868B] mt-0.5">
-                        Today's sales performance and access status per worker
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedOverviewDetail(null)}
-                      aria-label="Close staff details"
-                      className="rounded-full p-1.5 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-
-                  {branchWorkers.length === 0 ? (
-                    <div className="px-6 py-10 text-center text-sm text-[#86868B]">
-                      No workers assigned to {managerBranch.name} yet.
-                    </div>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left border-collapse">
-                        <thead>
-                          <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
-                            <th className="py-3 px-6">Worker</th>
-                            <th className="py-3 px-3">Role</th>
-                            <th className="py-3 px-3 text-right">Sales Today</th>
-                            <th className="py-3 px-3 text-right">Revenue Today</th>
-                            <th className="py-3 px-3">Status</th>
-                            <th className="py-3 px-6 text-right">Access</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-white/[0.06] text-sm">
-                          {branchWorkers.map((w) => {
-                            const workerSales = branchTodaysSales.filter((s) =>
-                              isSaleAttributedToWorker(s, w, assistantManagers)
-                            );
-                            const workerRev = workerSales.reduce(
-                              (sum, s) => sum + s.totalAmount,
-                              0
-                            );
-                            const isActive = w.status === 'Active';
-
-                            return (
-                              <tr key={w.id} className="hover:bg-white/[0.02]">
-                                <td className="py-3.5 px-6 font-medium text-white">
-                                  {w.fullName}
-                                </td>
-                                <td className="py-3.5 px-3 text-xs text-[#A1A1A6]">
-                                  {w.role}
-                                </td>
-                                <td className="py-3.5 px-3 text-right font-mono text-xs text-white tabular-nums">
-                                  {workerSales.length}
-                                </td>
-                                <td className="py-3.5 px-3 text-right font-mono text-xs text-[#30D158] tabular-nums">
-                                  {formatCurrency(workerRev, storeConfig.currency)}
-                                </td>
-                                <td className="py-3.5 px-3">
-                                  <span
-                                    className={`text-xs font-medium ${
-                                      isActive ? 'text-[#30D158]' : 'text-[#FF453A]'
-                                    }`}
-                                  >
-                                    {w.status}
-                                  </span>
-                                </td>
-                                <td className="py-3.5 px-6 text-right">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onUpdateWorker(w.id, {
-                                        status: isActive ? 'Suspended' : 'Active',
-                                      })
-                                    }
-                                    className={`text-xs font-medium ${
-                                      isActive
-                                        ? 'text-[#FF453A] hover:text-[#FF6961]'
-                                        : 'text-[#30D158] hover:text-[#5DE37D]'
-                                    }`}
-                                  >
-                                    {isActive ? 'Suspend' : 'Activate'}
-                                  </button>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-              )}
             </section>
 
-            {/* Sales for the Branch in which the Manager belongs — Clickable Store Sales Summary */}
-            <section className="space-y-3 sm:space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base sm:text-lg font-display font-semibold tracking-tight text-white">
-                  Store Sales Summary
-                </h2>
-                <span className="text-xs text-[#86868B]">
-                  {branchSalesSummary.branch.name}
-                </span>
-              </div>
-
-              <div className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => setShowBranchSaleSummary((prev) => !prev)}
-                  className="w-full text-left p-4 sm:p-6 hover:bg-white/[0.02] transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-sm sm:text-base font-medium text-white">
-                        {branchSalesSummary.branch.name}
-                      </h3>
-                      <ChevronRight
-                        className={`h-4 w-4 text-[#86868B] transition-transform ${
-                          showBranchSaleSummary ? 'rotate-90 text-white' : ''
-                        }`}
-                      />
-                    </div>
-                    <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
-                      {branchSalesSummary.branch.address}
-                      {branchSalesSummary.assignedAssistant && (
-                        <>
-                          {' '}
-                          <span aria-hidden="true">·</span> Assistant:{' '}
-                          <span className="text-[#F5F5F7]">
-                            {branchSalesSummary.assignedAssistant.fullName}
-                          </span>
-                        </>
-                      )}
-                    </p>
-                  </div>
-
-                  <div className="flex items-baseline justify-between sm:block sm:text-right">
-                    <span className="font-display text-xl sm:text-3xl font-semibold text-white tabular-nums block">
-                      {formatCurrency(
-                        branchSalesSummary.revenue,
-                        storeConfig.currency
-                      )}
-                    </span>
-                    <span className="text-[11px] sm:text-xs text-[#86868B] tabular-nums sm:mt-0.5 block">
-                      {branchSalesSummary.count}{' '}
-                      {branchSalesSummary.count === 1 ? 'sale' : 'sales'} today ·{' '}
-                      {showBranchSaleSummary ? 'Hide' : 'View details'}
-                    </span>
-                  </div>
-                </button>
-
-                {showBranchSaleSummary && (
-                  <div className="border-t border-white/[0.08] bg-black/30 p-3.5 sm:p-6 space-y-4 sm:space-y-6">
-                    {/* Payment & Basket Metrics */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-4 text-xs">
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
-                        <span className="text-[11px] sm:text-xs text-[#86868B] block">Cash</span>
-                        <span className="font-mono text-xs sm:text-sm font-medium text-white tabular-nums mt-1 block truncate">
-                          {formatCurrency(
-                            branchSalesSummary.cashTotal,
-                            storeConfig.currency
-                          )}
-                        </span>
-                      </div>
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
-                        <span className="text-[11px] sm:text-xs text-[#86868B] block">
-                          Mobile Money
-                        </span>
-                        <span className="font-mono text-xs sm:text-sm font-medium text-white tabular-nums mt-1 block truncate">
-                          {formatCurrency(
-                            branchSalesSummary.momoTotal,
-                            storeConfig.currency
-                          )}
-                        </span>
-                        {(branchSalesSummary.mtnTotal > 0 ||
-                          branchSalesSummary.airtelTotal > 0) && (
-                          <span className="text-[10px] sm:text-[11px] text-[#6E6E73] tabular-nums mt-0.5 block truncate">
-                            MTN {formatCurrency(branchSalesSummary.mtnTotal, storeConfig.currency)} · Airtel{' '}
-                            {formatCurrency(branchSalesSummary.airtelTotal, storeConfig.currency)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
-                        <span className="text-[11px] sm:text-xs text-[#86868B] block">
-                          Avg Basket
-                        </span>
-                        <span className="font-mono text-xs sm:text-sm font-medium text-white tabular-nums mt-1 block truncate">
-                          {formatCurrency(
-                            branchSalesSummary.avgBasket,
-                            storeConfig.currency
-                          )}
-                        </span>
-                      </div>
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
-                        <span className="text-[11px] sm:text-xs text-[#86868B] block">
-                          Units Sold Today
-                        </span>
-                        <span className="font-mono text-xs sm:text-sm font-medium text-white tabular-nums mt-1 block">
-                          {branchSalesSummary.unitsSold}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Top Sold Items + Staff Contribution — side-by-side even on mobile */}
-                    <div className="grid grid-cols-2 gap-2.5 sm:gap-5">
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-4 space-y-2 sm:space-y-3">
-                        <h4 className="text-[11px] sm:text-xs font-medium text-[#86868B]">
-                          Top Items Today
-                        </h4>
-                        {branchSalesSummary.topItems.length === 0 ? (
-                          <p className="text-[11px] sm:text-xs text-[#6E6E73]">
-                            No items sold today.
-                          </p>
-                        ) : (
-                          <div className="divide-y divide-white/[0.06]">
-                            {branchSalesSummary.topItems.map((item) => (
-                              <div
-                                key={item.name}
-                                className="py-1.5 sm:py-2 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs"
-                              >
-                                <div className="min-w-0">
-                                  <span className="text-white font-medium truncate block">
-                                    {item.name}
-                                  </span>
-                                  <span className="text-[10px] sm:text-[11px] text-[#86868B] tabular-nums">
-                                    ×{item.quantity}
-                                  </span>
-                                </div>
-                                <span className="font-mono text-white tabular-nums shrink-0">
-                                  {formatCurrency(
-                                    item.revenue,
-                                    storeConfig.currency
-                                  )}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-4 space-y-2 sm:space-y-3">
-                        <div className="flex items-center justify-between gap-1">
-                          <h4 className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
-                            Staff Sales
-                          </h4>
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab('sales')}
-                            className="text-[11px] sm:text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] shrink-0"
-                          >
-                            All
-                          </button>
-                        </div>
-                        {revenueByWorker.length === 0 ? (
-                          <p className="text-[11px] sm:text-xs text-[#6E6E73]">
-                            No staff sales today.
-                          </p>
-                        ) : (
-                          <div className="divide-y divide-white/[0.06]">
-                            {revenueByWorker.map((rw) => (
-                              <div
-                                key={rw.workerId}
-                                className="py-1.5 sm:py-2 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs"
-                              >
-                                <div className="min-w-0">
-                                  <span className="text-white font-medium truncate block">
-                                    {rw.workerName}
-                                  </span>
-                                  <span className="text-[10px] sm:text-[11px] text-[#86868B] tabular-nums">
-                                    {rw.txCount}{' '}
-                                    {rw.txCount === 1 ? 'sale' : 'sales'}
-                                  </span>
-                                </div>
-                                <span className="font-mono text-[#30D158] tabular-nums shrink-0">
-                                  {formatCurrency(
-                                    rw.revenue,
-                                    storeConfig.currency
-                                  )}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </section>
-
-            {/* Multi-Store Overview Comparison (only when primary manager owns 2+ stores) */}
-            {multiStoreOverview && (
+            {/* Read-only per-store breakdown shown only when "All Stores" is selected */}
+            {isViewingAllStores && allStoresBreakdownRows.length > 0 && (
               <section className="space-y-3 sm:space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1.5 sm:gap-2">
                   <div>
                     <h2 className="text-base sm:text-lg font-display font-semibold tracking-tight text-white">
-                      Multi-Store Comparison
+                      Breakdown by Branch
                     </h2>
                     <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
-                      Side-by-side overview across all {multiStoreOverview.rows.length} stores
+                      Individual store contributions inside your combined All Stores view
                     </p>
-                  </div>
-                  <div className="text-[11px] sm:text-xs text-[#86868B] tabular-nums">
-                    Combined:{' '}
-                    <span className="font-mono text-white font-semibold">
-                      {formatCurrency(
-                        multiStoreOverview.combinedRevenue,
-                        storeConfig.currency
-                      )}
-                    </span>{' '}
-                    <span aria-hidden="true">·</span>{' '}
-                    {multiStoreOverview.combinedTx} sales{' '}
-                    <span aria-hidden="true">·</span>{' '}
-                    {multiStoreOverview.combinedLowStock} low-stock
                   </div>
                 </div>
 
-                {/* Compact side-by-side 2-column grid even on mobile phones */}
                 <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
-                  {multiStoreOverview.rows.map((row) => {
-                    const isCurrent = row.storeId === activeStoreId;
-                    return (
-                      <div
-                        key={row.storeId}
-                        className={`rounded-xl sm:rounded-2xl border p-3.5 sm:p-6 space-y-2.5 sm:space-y-4 transition-colors ${
-                          isCurrent
-                            ? 'bg-[#1C1C1E] border-white/[0.16]'
-                            : 'bg-[#141416] border-white/[0.08]'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-1.5 sm:gap-3">
-                          <div className="min-w-0">
-                            <h3 className="text-xs sm:text-base font-medium text-white truncate">
-                              {row.storeName}
-                            </h3>
-                            <p className="text-[10px] sm:text-xs text-[#86868B] mt-0.5 truncate">
-                              {row.location}
-                            </p>
-                          </div>
-                          {!isCurrent ? (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedOverviewDetail(null);
-                                onSelectOwnedStore(row.storeId);
-                              }}
-                              className="text-[11px] sm:text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] whitespace-nowrap shrink-0"
-                            >
-                              Focus
-                            </button>
-                          ) : (
-                            <span className="text-[10px] sm:text-[11px] font-medium text-[#A1A1A6] whitespace-nowrap shrink-0">
-                              Viewing
-                            </span>
-                          )}
-                        </div>
+                  {allStoresBreakdownRows.map((row) => (
+                    <div
+                      key={row.key}
+                      className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-6 space-y-2.5 sm:space-y-3"
+                    >
+                      <div className="min-w-0">
+                        <h3 className="text-xs sm:text-base font-medium text-white truncate">
+                          {row.label}
+                        </h3>
+                        <p className="text-[10px] sm:text-xs text-[#86868B] mt-0.5 truncate">
+                          {row.address}
+                        </p>
+                      </div>
 
-                        <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-0.5">
-                          <span className="font-display text-base sm:text-2xl font-semibold text-white tabular-nums truncate">
-                            {formatCurrency(row.revenue, row.currency)}
-                          </span>
-                          <span className="text-[10px] sm:text-xs text-[#86868B] tabular-nums">
-                            {row.txCount} {row.txCount === 1 ? 'sale' : 'sales'}
+                      <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-0.5">
+                        <span className="font-display text-base sm:text-2xl font-semibold text-white tabular-nums truncate">
+                          {formatCurrency(row.revenue, row.currency)}
+                        </span>
+                        <span className="text-[10px] sm:text-xs text-[#86868B] tabular-nums">
+                          {row.txCount} {row.txCount === 1 ? 'order' : 'orders'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 pt-2.5 border-t border-white/[0.06] text-[10px] sm:text-xs">
+                        <div>
+                          <span className="text-[#86868B] block">Cash</span>
+                          <span className="font-mono text-white tabular-nums mt-0.5 block truncate">
+                            {formatCurrency(row.cash, row.currency)}
                           </span>
                         </div>
-
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-2 gap-y-1.5 sm:gap-3 pt-2.5 sm:pt-3 border-t border-white/[0.06] text-[10px] sm:text-xs">
-                          <div className="col-span-2 sm:col-span-1 min-w-0">
-                            <span className="text-[#86868B] block">Assistant Mgr</span>
-                            <span
-                              className={`mt-0.5 block truncate font-medium ${
-                                row.assignedAssistant ? 'text-white' : 'text-[#FF9F0A]'
-                              }`}
-                            >
-                              {row.assignedAssistant
-                                ? row.assignedAssistant.fullName
-                                : 'Unassigned'}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-[#86868B] block">Low Stock</span>
-                            <span
-                              className={`font-mono tabular-nums mt-0.5 block ${
-                                row.lowStockCount > 0 ? 'text-[#FF9F0A]' : 'text-[#30D158]'
-                              }`}
-                            >
-                              {row.lowStockCount}
-                            </span>
-                          </div>
-                          <div>
-                            <span className="text-[#86868B] block">Staff</span>
-                            <span className="font-mono text-white tabular-nums mt-0.5 block">
-                              {row.activeWorkers}
-                            </span>
-                          </div>
+                        <div>
+                          <span className="text-[#86868B] block">MoMo</span>
+                          <span className="font-mono text-white tabular-nums mt-0.5 block truncate">
+                            {formatCurrency(row.momo, row.currency)}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#86868B] block">Low Stock</span>
+                          <span
+                            className={`font-mono tabular-nums mt-0.5 block ${
+                              row.lowStockCount > 0 ? 'text-[#FF9F0A]' : 'text-[#30D158]'
+                            }`}
+                          >
+                            {row.lowStockCount}
+                          </span>
                         </div>
                       </div>
-                    );
-                  })}
+                    </div>
+                  ))}
                 </div>
               </section>
             )}
@@ -2861,8 +2907,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           />
         )}
 
-        {/* Quiet Footer */}
-        <footer className="pt-6 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-4 text-xs text-[#6E6E73]">
+        {/* Quiet Footer with right & bottom breathing room so floating AI bubble never covers Reset sample data */}
+        <footer className="pt-6 pb-8 pr-16 sm:pr-20 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-4 text-xs text-[#6E6E73]">
           <span>Point of Sale</span>
           <div className="flex items-center gap-5">
             {confirmResetDemo ? (
