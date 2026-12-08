@@ -1041,7 +1041,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         </nav>
       </div>
 
-      <main className="flex-1 max-w-[1280px] w-full mx-auto px-3.5 sm:px-6 py-5 sm:py-10 space-y-6 sm:space-y-10">
+      <main className="flex-1 max-w-[1280px] w-full mx-auto px-3.5 sm:px-6 pt-5 pb-24 sm:pt-10 sm:pb-16 space-y-6 sm:space-y-10">
         {/* TAB 1: OVERVIEW */}
         {activeTab === 'overview' && (
           <>

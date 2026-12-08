@@ -1,4 +1,8 @@
+import { existsSync } from 'node:fs';
 import { defineConfig, devices } from '@playwright/test';
+
+const SYSTEM_CHROME_HEADLESS_SHELL =
+  '/ms-playwright/chrome-headless-shell-linux64/chrome-headless-shell';
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -16,6 +20,13 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     trace: 'retain-on-failure',
     actionTimeout: 10_000,
+    ...(existsSync(SYSTEM_CHROME_HEADLESS_SHELL)
+      ? {
+          launchOptions: {
+            executablePath: SYSTEM_CHROME_HEADLESS_SHELL,
+          },
+        }
+      : {}),
   },
   projects: [
     {

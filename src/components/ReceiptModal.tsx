@@ -374,11 +374,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 px-6 py-4 border-t border-white/[0.08] bg-[#1C1C1E] shrink-0">
+          <div className="flex items-center gap-3 px-4 sm:px-6 py-4 border-t border-white/[0.08] bg-[#1C1C1E] shrink-0">
             <button
               type="button"
               onClick={handlePrint}
-              className="flex-1 inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.08] px-4 py-2.5 text-sm font-medium text-white hover:bg-white/[0.14] transition-colors whitespace-nowrap"
+              className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.08] px-3 sm:px-4 py-2.5 text-sm font-medium text-white hover:bg-white/[0.14] transition-colors whitespace-nowrap"
             >
               <Printer className="h-4 w-4" />
               Print Receipt
@@ -386,7 +386,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 inline-flex items-center justify-center rounded-xl bg-[#0A84FF] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0077ED] transition-colors whitespace-nowrap"
+              className="flex-1 min-h-[42px] inline-flex items-center justify-center rounded-xl bg-[#0A84FF] px-3 sm:px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0077ED] transition-colors whitespace-nowrap"
             >
               {primaryButtonLabel}
             </button>

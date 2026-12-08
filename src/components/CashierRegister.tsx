@@ -1065,7 +1065,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                                   type="button"
                                   onClick={() => removeCartItem(item.id)}
                                   aria-label={`Remove ${item.name}`}
-                                  className="h-9 w-9 rounded-lg flex items-center justify-center text-[#6E6E73] hover:text-[#FF453A] active:bg-white/[0.06] transition-colors"
+                                  className="h-10 w-10 min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-[#6E6E73] hover:text-[#FF453A] active:bg-white/[0.06] transition-colors"
                                 >
                                   <Trash2 className="h-4 w-4" />
                                 </button>
@@ -1077,7 +1077,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                                 type="button"
                                 onClick={() => updateCartQty(item.id, -1)}
                                 aria-label={`Decrease ${item.name} quantity`}
-                                className="h-10 w-10 rounded-xl bg-white/[0.08] flex items-center justify-center text-white active:scale-95 transition-transform"
+                                className="h-10 w-10 min-h-[40px] min-w-[40px] rounded-xl bg-white/[0.08] flex items-center justify-center text-white active:scale-95 transition-transform"
                               >
                                 <Minus className="h-4 w-4" />
                               </button>
@@ -1090,13 +1090,13 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                                 }
                                 onBlur={() => handleDirectQtyBlur(item)}
                                 aria-label={`Quantity for ${item.name}`}
-                                className="w-14 h-10 rounded-xl bg-black/60 border border-white/[0.12] text-center font-mono text-sm font-semibold text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                                className="w-14 h-10 min-h-[40px] rounded-xl bg-black/60 border border-white/[0.12] text-center font-mono text-sm font-semibold text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
                               />
                               <button
                                 type="button"
                                 onClick={() => updateCartQty(item.id, 1)}
                                 aria-label={`Increase ${item.name} quantity`}
-                                className={`h-10 w-10 rounded-xl bg-white/[0.08] flex items-center justify-center active:scale-95 transition-transform ${
+                                className={`h-10 w-10 min-h-[40px] min-w-[40px] rounded-xl bg-white/[0.08] flex items-center justify-center active:scale-95 transition-transform ${
                                   atMaxStock ? 'text-[#6E6E73]' : 'text-white'
                                 }`}
                               >
@@ -1652,7 +1652,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                     type="button"
                     onClick={() => setShowMobileCheckoutSheet(false)}
                     aria-label="Close payment sheet"
-                    className="h-10 w-10 rounded-full flex items-center justify-center text-[#86868B] hover:text-white hover:bg-white/[0.08]"
+                    className="h-10 w-10 min-h-[40px] min-w-[40px] rounded-full flex items-center justify-center text-[#86868B] hover:text-white hover:bg-white/[0.08]"
                   >
                     <X className="h-4 w-4" />
                   </button>
