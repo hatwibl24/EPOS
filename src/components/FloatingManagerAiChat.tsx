@@ -196,6 +196,7 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [nudgeBannerDismissed, setNudgeBannerDismissed] = useState(false);
 
   // Smooth ChatGPT-like output typing animation state
   const [animatingMsgId, setAnimatingMsgId] = useState<string | null>(null);
@@ -362,6 +363,17 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
             })),
           }));
 
+          const expensesToday = (st.expenses ?? []).filter((ex) =>
+          isSameDay(ex.createdAt)
+        );
+        const totalExpensesToday = expensesToday.reduce(
+          (sum, ex) => sum + ex.amount,
+          0
+        );
+        const cashDrawerExpensesToday = expensesToday
+          .filter((ex) => ex.paidFrom === 'Cash Drawer')
+          .reduce((sum, ex) => sum + ex.amount, 0);
+
         return {
           storeName: st.storeConfig.storeName,
           location: st.storeConfig.location,
@@ -375,6 +387,8 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
             revenue: todayRevenue,
             salesCount: todaySales.length,
             cashTotal: cashToday,
+            expectedCashInDrawer: cashToday - cashDrawerExpensesToday,
+            expensesToday: totalExpensesToday,
             mtnMoMoTotal: mtnMomoToday,
             airtelMoneyTotal: airtelMoneyToday,
           },
@@ -387,6 +401,130 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
       }),
     };
   }, [stores, activeStoreId]);
+
+  const smartNudges = useMemo(() => {
+    const list: Array<{
+      id: string;
+      tone: 'warning' | 'info' | 'success';
+      title: string;
+      prompt: string;
+    }> = [];
+
+    const now = new Date();
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+
+    const isYesterday = (iso: string) => {
+      const d = new Date(iso);
+      return (
+        d.getFullYear() === yesterday.getFullYear() &&
+        d.getMonth() === yesterday.getMonth() &&
+        d.getDate() === yesterday.getDate()
+      );
+    };
+
+    let totalLowItems = 0;
+    let firstLowStoreName = '';
+    for (const st of stores) {
+      let storeLow = 0;
+      for (const p of st.products) {
+        const stock = st.branches.reduce(
+          (sum, b) => sum + (p.stockByBranch[b.id] ?? 0),
+          0
+        );
+        if (stock <= p.lowStockThreshold) {
+          storeLow += 1;
+        }
+      }
+      if (storeLow > 0) {
+        totalLowItems += storeLow;
+        if (!firstLowStoreName) firstLowStoreName = st.storeConfig.storeName;
+      }
+    }
+
+    if (totalLowItems > 0) {
+      list.push({
+        id: 'low-stock',
+        tone: 'warning',
+        title:
+          stores.length > 1
+            ? `${totalLowItems} items low on stock (check ${firstLowStoreName})`
+            : `${totalLowItems} ${totalLowItems === 1 ? 'item' : 'items'} running low on stock`,
+        prompt: 'Which items are low on stock and need restocking first?',
+      });
+    }
+
+    // Mobile Money trend vs yesterday or share today
+    for (const st of stores) {
+      const todaySales = st.sales.filter((s) => isSameDay(s.createdAt));
+      const yesterdaySales = st.sales.filter((s) => isYesterday(s.createdAt));
+      const todayMomo = todaySales
+        .filter((s) => s.paymentMethod === 'Mobile Money')
+        .reduce((sum, s) => sum + s.totalAmount, 0);
+      const yesterdayMomo = yesterdaySales
+        .filter((s) => s.paymentMethod === 'Mobile Money')
+        .reduce((sum, s) => sum + s.totalAmount, 0);
+      const todayTotal = todaySales.reduce((sum, s) => sum + s.totalAmount, 0);
+
+      if (yesterdayMomo > 0 && todayMomo > yesterdayMomo) {
+        const pctUp = Math.round(((todayMomo - yesterdayMomo) / yesterdayMomo) * 100);
+        if (pctUp >= 5) {
+          list.push({
+            id: `momo-up-${st.id}`,
+            tone: 'info',
+            title: `Mobile Money is up ${pctUp}% at ${st.storeConfig.storeName}`,
+            prompt: `Explain today's Mobile Money surge at ${st.storeConfig.storeName}`,
+          });
+          break;
+        }
+      } else if (todayTotal > 0 && todayMomo > 0) {
+        const momoShare = Math.round((todayMomo / todayTotal) * 100);
+        list.push({
+          id: `momo-share-${st.id}`,
+          tone: 'info',
+          title: `Mobile Money is ${momoShare}% of ${st.storeConfig.storeName} sales today`,
+          prompt: `Compare Cash vs Mobile Money at ${st.storeConfig.storeName} today`,
+        });
+        break;
+      }
+    }
+
+    // Cash drawer & profit check nudge if any sales or expenses happened today
+    const totalSalesToday = stores.reduce(
+      (sum, st) => sum + st.sales.filter((s) => isSameDay(s.createdAt)).length,
+      0
+    );
+    const totalExpensesToday = stores.reduce(
+      (sum, st) =>
+        sum + (st.expenses ?? []).filter((ex) => isSameDay(ex.createdAt)).length,
+      0
+    );
+    if (totalSalesToday > 0 || totalExpensesToday > 0) {
+      list.push({
+        id: 'cash-audit',
+        tone: 'success',
+        title: `Audit today's cash drawer & net profit (${totalSalesToday} ${
+          totalSalesToday === 1 ? 'sale' : 'sales'
+        })`,
+        prompt: 'Balance my books, check net profit and cash drawer today',
+      });
+    }
+
+    // Daily target nudge if missing
+    const storeWithoutTarget = stores.find(
+      (st) => !st.storeConfig.dailyTarget || st.storeConfig.dailyTarget <= 0
+    );
+    if (storeWithoutTarget && list.length < 3) {
+      list.push({
+        id: 'set-target',
+        tone: 'info',
+        title: `Set a daily revenue target for ${storeWithoutTarget.storeConfig.storeName}`,
+        prompt: `Suggest and set a daily revenue target for ${storeWithoutTarget.storeConfig.storeName}`,
+      });
+    }
+
+    return list.slice(0, 3);
+  }, [stores]);
 
   const resolveTargetStore = (storeNameHint?: unknown): StoreWorkspace => {
     if (typeof storeNameHint === 'string' && storeNameHint.trim()) {
@@ -1003,19 +1141,63 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
   const firstName = managerName.trim().split(/\s+/)[0] || managerName;
 
   if (!isOpen) {
+    const topNudge = smartNudges[0];
     const floatingTrigger = (
-      <button
-        type="button"
-        onClick={() => {
-          setIsOpen(true);
-          setIsMinimized(false);
-        }}
-        aria-label="Open AI Management Assistant"
-        title="AI Management"
-        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 sm:bottom-5 sm:right-5 z-[60] h-12 w-12 rounded-full border border-white/[0.14] bg-[#1C1C1E]/95 backdrop-blur-xl text-white shadow-[0_8px_30px_rgba(0,0,0,0.65)] hover:bg-[#252528] hover:border-white/[0.26] hover:scale-[1.03] active:scale-[0.98] transition-[background-color,border-color,transform] duration-150 flex items-center justify-center touch-manipulation [transform:translate3d(0,0,0)]"
-      >
-        <AiManagementIcon className="h-5 w-5" />
-      </button>
+      <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 sm:bottom-5 sm:right-5 z-[60] flex items-center gap-2.5 [transform:translate3d(0,0,0)]">
+        {topNudge && !nudgeBannerDismissed && (
+          <div className="hidden sm:flex items-center gap-1.5 rounded-full border border-white/[0.14] bg-[#1C1C1E]/95 backdrop-blur-xl pl-3 pr-1.5 py-1.5 shadow-[0_8px_24px_rgba(0,0,0,0.65)] max-w-[260px]">
+            <button
+              type="button"
+              onClick={() => {
+                setIsOpen(true);
+                setIsMinimized(false);
+                sendMessage(topNudge.prompt);
+              }}
+              className="text-[11px] font-medium text-[#E5E5EA] hover:text-white truncate text-left"
+              title={topNudge.title}
+            >
+              {topNudge.title}
+            </button>
+            <button
+              type="button"
+              onClick={() => setNudgeBannerDismissed(true)}
+              aria-label="Dismiss AI nudge"
+              className="rounded-full p-1 text-[#86868B] hover:text-white hover:bg-white/[0.08] shrink-0"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+        )}
+
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => {
+              setIsOpen(true);
+              setIsMinimized(false);
+            }}
+            aria-label={
+              smartNudges.length > 0
+                ? `Open AI Management Assistant (${smartNudges.length} smart ${
+                    smartNudges.length === 1 ? 'nudge' : 'nudges'
+                  })`
+                : 'Open AI Management Assistant'
+            }
+            title="AI Management"
+            className="h-12 w-12 rounded-full border border-white/[0.14] bg-[#1C1C1E]/95 backdrop-blur-xl text-white shadow-[0_8px_30px_rgba(0,0,0,0.65)] hover:bg-[#252528] hover:border-white/[0.26] hover:scale-[1.03] active:scale-[0.98] transition-[background-color,border-color,transform] duration-150 flex items-center justify-center touch-manipulation"
+          >
+            <AiManagementIcon className="h-5 w-5" />
+          </button>
+          {smartNudges.length > 0 && (
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute -top-1 -right-1 h-5 min-w-5 px-1 rounded-full bg-[#FF9F0A] text-black text-[10px] font-bold flex items-center justify-center shadow-sm"
+            >
+              {smartNudges.length}
+            </span>
+          )}
+        </div>
+      </div>
     );
     return typeof document !== 'undefined'
       ? createPortal(floatingTrigger, document.body)
@@ -1144,6 +1326,36 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
           </form>
 
           {error && <p className="mt-3 text-xs text-[#FF453A]">{error}</p>}
+
+          {smartNudges.length > 0 && (
+            <div className="w-full mt-4 space-y-1.5 text-left">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-[#86868B] px-1">
+                Smart Nudges
+              </p>
+              {smartNudges.map((nudge) => (
+                <button
+                  key={nudge.id}
+                  type="button"
+                  onClick={() => sendMessage(nudge.prompt)}
+                  className="w-full flex items-center justify-between gap-2 rounded-xl border border-white/[0.09] bg-[#1C1C1E] px-3 py-2 text-xs text-white hover:border-[#0A84FF]/60 hover:bg-[#252528] transition-colors text-left"
+                >
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`h-2 w-2 rounded-full shrink-0 ${
+                        nudge.tone === 'warning'
+                          ? 'bg-[#FF9F0A]'
+                          : nudge.tone === 'success'
+                          ? 'bg-[#30D158]'
+                          : 'bg-[#0A84FF]'
+                      }`}
+                    />
+                    <span className="truncate">{nudge.title}</span>
+                  </span>
+                  <ArrowUp className="h-3.5 w-3.5 text-[#86868B] rotate-45 shrink-0" />
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="mt-4 flex flex-wrap justify-center gap-1.5">
             {quickPrompts.map((q) => (

@@ -605,25 +605,33 @@ for (const vp of MOBILE_VIEWPORTS) {
         await assertKeyButtonsAccessibleAndUnclipped(page, `${vp.name} Manager Tab ${tabLabel}`);
       }
 
-      // Verify scrolling to bottom of Manager Overview clears the floating AI assistant button
+      // Verify Reset sample data is moved out of main footer into Settings, and Settings clears the floating AI button
+      await expect(page.locator('footer').getByRole('button', { name: 'Reset sample data' })).toHaveCount(0);
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
       const fabClearance = await page.evaluate(() => {
-        const resetBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-          b.textContent?.includes('Reset sample data')
+        const settingsBtn = Array.from(document.querySelectorAll('footer button')).find((b) =>
+          b.textContent?.includes('Settings')
         );
-        const fabBtn = document.querySelector('button[aria-label="Open AI Management Assistant"]');
-        if (!resetBtn || !fabBtn) return { ok: true };
-        const a = resetBtn.getBoundingClientRect();
+        const fabBtn = document.querySelector('button[aria-label^="Open AI Management Assistant"]');
+        if (!settingsBtn || !fabBtn) return { ok: false };
+        const a = settingsBtn.getBoundingClientRect();
         const b = fabBtn.getBoundingClientRect();
         const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
         const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
         return { ok: !(overlapX > 0 && overlapY > 0), aBottom: a.bottom, bTop: b.top };
       });
-      expect(fabClearance.ok, `${vp.name} Reset sample data overlaps AI FAB at bottom scroll`).toBe(true);
+      expect(fabClearance.ok, `${vp.name} Footer Settings overlaps AI FAB at bottom scroll`).toBe(true);
       await page.evaluate(() => window.scrollTo(0, 0));
 
+      // Verify Settings dialog fits viewport & contains Reset sample data
+      await page.locator('footer').getByRole('button', { name: 'Settings' }).tap();
+      await assertDialogFitsViewport(page, `${vp.name} Store Settings Dialog`);
+      await expect(page.getByRole('dialog').getByRole('button', { name: 'Reset sample data' })).toBeVisible();
+      await page.getByRole('dialog').getByRole('button', { name: 'Done' }).tap();
+      await expect(page.getByRole('dialog')).not.toBeVisible();
+
       // Verify AI Assistant drawer opens, fits mobile viewport, and closes cleanly
-      await page.getByLabel('Open AI Management Assistant').tap();
+      await page.getByRole('button', { name: /^Open AI Management Assistant/ }).tap();
       await assertDialogFitsViewport(page, `${vp.name} AI Management Assistant Dialog`);
       await page.getByLabel('Close window').tap();
 

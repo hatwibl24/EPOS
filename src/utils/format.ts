@@ -58,3 +58,26 @@ export function isSameDay(isoA: string, dateB: Date = new Date()): boolean {
     d.getDate() === dateB.getDate()
   );
 }
+
+export type DateRangeFilter = 'today' | 'week' | 'month';
+
+export function isWithinDateRange(
+  isoString: string,
+  range: DateRangeFilter,
+  now: Date = new Date()
+): boolean {
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return false;
+  if (range === 'today') {
+    return isSameDay(isoString, now);
+  }
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  if (range === 'week') {
+    const dayOfWeek = (startOfToday.getDay() + 6) % 7; // Mon=0 .. Sun=6
+    const weekStart = new Date(startOfToday);
+    weekStart.setDate(startOfToday.getDate() - dayOfWeek);
+    return d.getTime() >= weekStart.getTime();
+  }
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  return d.getTime() >= monthStart.getTime();
+}

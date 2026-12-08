@@ -26,6 +26,7 @@ import {
   AppScreen,
   AssistantManager,
   CartItem,
+  ExpenseRecord,
   HeldCart,
   PaymentMethod,
   Product,
@@ -62,6 +63,7 @@ function normalizeLoadedStore(store: StoreWorkspace): StoreWorkspace {
   return {
     ...store,
     sales: sortedSales,
+    expenses: store.expenses ?? [],
     heldCarts: store.heldCarts ?? [],
     receiptCounter: normalizedCounter,
   };
@@ -102,6 +104,7 @@ export default function App() {
   const [activeWorkerId, setActiveWorkerId] = useState<string | null>(null);
   const [activeAssistant, setActiveAssistant] = useState<AssistantManager | null>(null);
   const [assistantPage, setAssistantPage] = useState<'checkout' | 'dashboard'>('checkout');
+  const [managerOnTill, setManagerOnTill] = useState(false);
   const [registeringUnderManager, setRegisteringUnderManager] = useState(false);
 
   useEffect(() => {
@@ -236,6 +239,7 @@ export default function App() {
 
   const handleSignOut = () => {
     setRegisteringUnderManager(false);
+    setManagerOnTill(false);
     setActiveStoreId(null);
     setActiveBranchId(null);
     setActiveWorkerId(null);
@@ -299,6 +303,12 @@ export default function App() {
         ? {
             id: activeAssistant.workerId ?? activeAssistant.id,
             fullName: activeAssistant.fullName,
+          }
+        : null) ??
+      (managerOnTill
+        ? {
+            id: activeStore.manager.id,
+            fullName: activeStore.manager.fullName,
           }
         : null) ??
       activeStore.workers[0] ?? {
@@ -554,6 +564,7 @@ export default function App() {
         return {
           ...s,
           sales: [],
+          expenses: [],
           heldCarts: [],
           receiptCounter: 1001,
         };
@@ -561,7 +572,28 @@ export default function App() {
     }));
   };
 
+  const handleAddExpense = (
+    expenseData: Omit<ExpenseRecord, 'id' | 'createdAt'>,
+    targetStoreId?: string
+  ) => {
+    const storeIdToUpdate = targetStoreId || activeStore.id;
+    const newExpense: ExpenseRecord = {
+      ...expenseData,
+      id: createUniqueId('exp'),
+      createdAt: new Date().toISOString(),
+    };
+    setPersisted((prev) => ({
+      ...prev,
+      stores: prev.stores.map((s) =>
+        s.id === storeIdToUpdate
+          ? { ...s, expenses: [newExpense, ...(s.expenses ?? [])] }
+          : s
+      ),
+    }));
+  };
+
   const handleRegisterNewStoreFromDashboard = () => {
+    setManagerOnTill(false);
     setRegisteringUnderManager(true);
     setScreen('signup');
   };
@@ -767,6 +799,42 @@ export default function App() {
   }
 
   if (screen === 'manager') {
+    if (managerOnTill) {
+      const managerWorkerProfile: Worker = {
+        id: activeStore.manager.id,
+        fullName: activeStore.manager.fullName,
+        branchId: activeBranch.id,
+        role: 'Supervisor',
+        pin: activeStore.manager.pin,
+        status: 'Active',
+      };
+      return (
+        <CashierRegister
+          branch={activeBranch}
+          worker={managerWorkerProfile}
+          assistantManagers={activeStore.assistantManagers}
+          products={activeStore.products}
+          heldCarts={activeStore.heldCarts}
+          sales={activeStore.sales}
+          currency={activeStore.storeConfig.currency}
+          acceptedPaymentMethods={
+            activeBranch.acceptedPaymentMethods ??
+            activeStore.storeConfig.acceptedPaymentMethods
+          }
+          acceptedMomoProviders={
+            activeBranch.acceptedMobileMoneyProviders ??
+            activeStore.storeConfig.acceptedMobileMoneyProviders
+          }
+          roleSubtitle="Manager"
+          exitLabel="Back to Dashboard"
+          onLockTerminal={() => setManagerOnTill(false)}
+          onHoldCart={handleHoldCart}
+          onDiscardHeldCart={handleDiscardHeldCart}
+          onCompleteSale={handleCompleteSale}
+        />
+      );
+    }
+
     return (
       <ManagerDashboard
         manager={activeStore.manager}
@@ -780,17 +848,20 @@ export default function App() {
         workers={activeStore.workers}
         products={activeStore.products}
         sales={activeStore.sales}
+        expenses={activeStore.expenses ?? []}
         onSelectOwnedStore={(storeId) => {
           const target = persisted.stores.find((s) => s.id === storeId);
           setActiveStoreId(storeId);
           setActiveBranchId(target?.branches[0]?.id ?? null);
         }}
         onExitToTerminal={handleSignOut}
+        onOpenTill={() => setManagerOnTill(true)}
         onAddWorker={handleAddWorker}
         onUpdateWorker={handleUpdateWorker}
         onAddProduct={handleAddProduct}
         onUpdateProduct={handleUpdateProduct}
         onRestockProduct={handleRestockProduct}
+        onAddExpense={handleAddExpense}
         onResetDemoData={handleResetDemoData}
         onRegisterNewStore={handleRegisterNewStoreFromDashboard}
         onAssignAssistantManagers={handleAssignAssistantManagers}

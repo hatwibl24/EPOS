@@ -324,6 +324,7 @@ export function createDemoStore(): StoreWorkspace {
       },
     })),
     sales: demoSales,
+    expenses: [],
     heldCarts: createSeedHeldCarts().filter((h) => h.branchId === primaryBranch.id),
     receiptCounter: nextCounter,
   };
@@ -586,6 +587,7 @@ export function buildNewStoreWorkspace(
     workers,
     products,
     sales,
+    expenses: [],
     heldCarts,
     receiptCounter: 1001,
   };

@@ -243,7 +243,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     // Single store opens straight into dashboard with zero sales and zero revenue
     await expect(page.getByRole('heading', { name: 'Kampala Fresh Mart', level: 1 })).toBeVisible();
     await expect(page.getByRole('button', { name: /Today's Revenue/i })).toContainText('UGX 0');
-    await expect(page.getByRole('button', { name: /^Profit/i })).toContainText('UGX 0');
+    await expect(page.getByRole('button', { name: /Today's Profit/i })).toContainText('UGX 0');
     await expect(page.getByRole('button', { name: /^Orders/i })).toContainText('0');
     await expect(page.getByRole('button', { name: /^Orders/i })).toContainText('Avg UGX 0');
     await expect(page.getByRole('heading', { name: 'Store Sales Summary' })).toHaveCount(0);
@@ -1031,7 +1031,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await storeSwitcher.selectOption('all');
     await expect(page.getByRole('heading', { name: 'All Stores', level: 1 })).toBeVisible();
     await expect(page.getByRole('button', { name: /Today's Revenue/i })).toContainText('UGX 0');
-    await expect(page.getByRole('button', { name: /^Profit/i })).toContainText('UGX 0');
+    await expect(page.getByRole('button', { name: /Today's Profit/i })).toContainText('UGX 0');
     await expect(page.getByRole('button', { name: /^Orders/i })).toContainText('0');
     await expect(page.getByRole('button', { name: /^Low Stock/i })).toBeVisible();
 
@@ -1041,4 +1041,136 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('I. Manager Overview upgrades: Quick Actions, Profit & Expenses, Cash-Up Reconciliation, Date Filter, Open Till, Smart AI Nudges, Settings & Best Performing Store badge', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    await registerStoreViaUI(page, {
+      managerName: 'David Ssebaggala',
+      managerEmail: 'david.overview@example.com',
+      managerPhone: '0703556677',
+      managerPin: '4826',
+      storeName: 'Nakasero Shop',
+      location: 'Nakasero Market',
+      workers: [{ name: 'Moses Kato', pin: '2233' }],
+    });
+
+    // Single store: Multi-store Comparison is hidden & Reset sample data is NOT in footer
+    await expect(page.getByRole('heading', { name: 'Breakdown by Branch' })).toHaveCount(0);
+    await expect(page.locator('footer').getByRole('button', { name: 'Reset sample data' })).toHaveCount(0);
+
+    // 1. Open Till / Sell -> complete Cash sale of 2x Fresh Sliced Bread (500g) (UGX 9,000 total, cost 6,400 -> profit 2,600)
+    await page.getByRole('button', { name: 'Open Till / Sell' }).click();
+    await expect(page.getByRole('button', { name: 'Back to Dashboard' })).toBeVisible();
+
+    await page.getByLabel('Search products manually').fill('Fresh Sliced Bread');
+    const breadItemBtn = page
+      .getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ })
+      .first();
+    await breadItemBtn.click();
+    await breadItemBtn.click();
+    await page.locator('#cash-tendered-input').fill('10000');
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+    await expect(page.getByRole('dialog')).toContainText('Receipt POS-1001');
+    await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
+
+    await page.getByRole('button', { name: 'Back to Dashboard' }).click();
+    await expect(page.getByRole('heading', { name: 'Nakasero Shop', level: 1 })).toBeVisible();
+
+    // Revenue = UGX 9,000, Profit = UGX 2,200 (cost 3,400 x 2 = 6,800), Expected Cash in Drawer = UGX 9,000
+    await expect(page.getByRole('button', { name: /Today's Revenue/i })).toContainText('UGX 9,000');
+    await expect(page.getByRole('button', { name: /Today's Profit/i })).toContainText('UGX 2,200');
+    const cashUpSection = page.getByRole('region', { name: 'Cash-up and shift reconciliation' });
+    await expect(cashUpSection).toContainText('UGX 9,000');
+
+    // 2. Record Expense from Cash Drawer (UGX 1,000 boda) -> reduces Profit to UGX 1,200 and Expected Cash to UGX 8,000
+    await page.getByRole('button', { name: 'Record Expense' }).click();
+    const expenseDialog = page.getByRole('dialog', { name: 'Record Expense' });
+    await expenseDialog.locator('input[type="text"]').fill('Boda delivery');
+    await expenseDialog.locator('input[type="number"]').fill('1000');
+    await expenseDialog.getByRole('button', { name: 'Cash Drawer' }).click();
+    await expenseDialog.getByRole('button', { name: 'Save Expense' }).click();
+
+    await expect(page.getByRole('button', { name: /Today's Profit/i })).toContainText('UGX 1,200');
+    await expect(page.getByRole('button', { name: /Today's Profit/i })).toContainText('After UGX 1,000 expenses');
+    await expect(cashUpSection).toContainText('UGX 8,000');
+
+    // 3. Cash-Up drawer count reconciliation
+    await cashUpSection.getByRole('button', { name: 'Count Drawer' }).click();
+    await cashUpSection.locator('#counted-cash-input').fill('7500');
+    await expect(cashUpSection.getByText('Short by UGX 500')).toBeVisible();
+    await cashUpSection.locator('#counted-cash-input').fill('8000');
+    await expect(cashUpSection.getByText('Drawer Balanced')).toBeVisible();
+
+    // 4. + Add Stock Quick Action increases stock of Fresh Sliced Bread (started 28 - 2 sold = 26; + 7 = 33)
+    await page.getByRole('button', { name: '+ Add Stock' }).click();
+    const restockDialog = page.getByRole('dialog', { name: 'Add Stock' });
+    await restockDialog.locator('input[type="number"]').fill('7');
+    await restockDialog.getByRole('button', { name: 'Update Stock' }).click();
+
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Inventory' })
+      .click();
+    const breadRow = page.locator('tbody tr', { hasText: 'Fresh Sliced Bread (500g)' });
+    await expect(breadRow).toContainText('33');
+
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Overview' })
+      .click();
+
+    // 5. Date Filter pills (Today / This Week / This Month)
+    const dateFilter = page.getByRole('group', { name: 'Date range filter' });
+    await dateFilter.getByRole('button', { name: 'This Week' }).click();
+    await expect(page.getByRole('button', { name: /This Week's Revenue/i })).toContainText('UGX 9,000');
+    await expect(page.getByRole('button', { name: /Week's Profit/i })).toContainText('UGX 1,200');
+    await dateFilter.getByRole('button', { name: 'This Month' }).click();
+    await expect(page.getByRole('button', { name: /This Month's Revenue/i })).toContainText('UGX 9,000');
+    await dateFilter.getByRole('button', { name: 'Today' }).click();
+
+    // 6. Smart AI Nudges in Floating AI Assistant
+    await page.getByRole('button', { name: /^Open AI Management Assistant/ }).click();
+    const aiDialog = page.getByRole('dialog', { name: 'AI Management Assistant' });
+    await expect(aiDialog.getByText('Smart Nudges')).toBeVisible();
+    await expect(aiDialog.getByText(/Audit today's cash drawer & net profit/i)).toBeVisible();
+    await aiDialog.getByLabel('Close window').click();
+
+    // 7. Settings dialog hosts Reset sample data
+    await page.locator('footer').getByRole('button', { name: 'Settings' }).click();
+    const settingsDialog = page.getByRole('dialog', { name: 'Store Settings' });
+    await expect(settingsDialog.getByRole('button', { name: 'Reset sample data' })).toBeVisible();
+    await settingsDialog.getByRole('button', { name: 'Done' }).click();
+
+    // 8. Register 2nd store -> Multi-store Breakdown shows Best Performing Store badge on Nakasero Shop
+    await page.getByRole('button', { name: 'Register New Store' }).click();
+    await page.locator('#unit-primary-name').fill('Entebbe Branch');
+    await page.locator('#unit-primary-location').fill('Entebbe Road');
+    await page.locator('#unit-primary-emp').fill('1');
+    await page.locator('#unit-primary-goods').fill('20');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByRole('button', { name: 'Cash', exact: true }).click();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByLabel('Entebbe Branch cashier 1 full name').fill('Ruth Namazzi');
+    await page.getByLabel('Entebbe Branch cashier 1 4-digit PIN').fill('7890');
+    await page.getByRole('button', { name: 'Complete Setup' }).click();
+
+    for (let i = 0; i < 2; i++) {
+      const skipBtn = page.getByRole('dialog').getByRole('button', { name: /Skip/ });
+      if (await skipBtn.isVisible().catch(() => false)) {
+        await skipBtn.click();
+      }
+    }
+
+    const breakdownHeading = page.getByRole('heading', { name: 'Breakdown by Branch' });
+    await expect(breakdownHeading).toBeVisible();
+    await expect(page.getByText('Best Performing Store')).toHaveCount(1);
+
+    expect(errors).toEqual([]);
+  });
 });
+

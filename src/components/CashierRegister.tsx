@@ -49,6 +49,7 @@ interface CashierRegisterProps {
   acceptedMomoProviders?: ('MTN MoMo' | 'Airtel Money')[];
   roleSubtitle?: string;
   headerCenter?: React.ReactNode;
+  exitLabel?: string;
   onLockTerminal: () => void;
   onHoldCart: (items: CartItem[], note: string) => void;
   onDiscardHeldCart: (heldCartId: string) => void;
@@ -121,6 +122,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   acceptedMomoProviders,
   roleSubtitle,
   headerCenter,
+  exitLabel = 'Sign Out',
   onLockTerminal,
   onHoldCart,
   onDiscardHeldCart,
@@ -686,7 +688,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
             className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
           >
             <LogOut className="h-3.5 w-3.5" />
-            Sign Out
+            {exitLabel}
           </button>
         </div>
       </header>

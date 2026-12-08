@@ -131,6 +131,27 @@ export interface SaleRecord {
   createdAt: string;
 }
 
+export type ExpenseSource = 'Cash Drawer' | 'Mobile Money' | 'Bank / Other';
+
+export type ExpenseCategory =
+  | 'Delivery / Boda'
+  | 'Utilities / Yaka'
+  | 'Staff / Lunch'
+  | 'Supplies'
+  | 'Other';
+
+export interface ExpenseRecord {
+  id: string;
+  branchId: string;
+  branchName: string;
+  description: string;
+  category: ExpenseCategory;
+  amount: number;
+  paidFrom: ExpenseSource;
+  recordedBy: string;
+  createdAt: string;
+}
+
 export interface StoreWorkspace {
   id: string;
   storeConfig: StoreConfig;
@@ -140,6 +161,7 @@ export interface StoreWorkspace {
   workers: Worker[];
   products: Product[];
   sales: SaleRecord[];
+  expenses?: ExpenseRecord[];
   heldCarts: HeldCart[];
   receiptCounter: number;
 }

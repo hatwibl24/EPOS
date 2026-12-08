@@ -1,8 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronRight, Plus, Search, Star, X } from 'lucide-react';
+import {
+  Award,
+  ChevronRight,
+  PackagePlus,
+  Plus,
+  Receipt,
+  Search,
+  Settings,
+  ShoppingBag,
+  Star,
+  Wallet,
+  X,
+} from 'lucide-react';
 import {
   AssistantManager,
   Branch,
+  ExpenseCategory,
+  ExpenseRecord,
+  ExpenseSource,
   ManagerProfile,
   PaymentMethod,
   Product,
@@ -14,10 +29,11 @@ import {
 } from '../types/pos';
 import {
   calculateMarginPercent,
+  DateRangeFilter,
   formatCurrency,
   formatDateTime,
   formatTime,
-  isSameDay,
+  isWithinDateRange,
 } from '../utils/format';
 import {
   areSameStaffMember,
@@ -40,6 +56,7 @@ interface ComparisonScope {
   address: string;
   products: Product[];
   sales: SaleRecord[];
+  expenses: ExpenseRecord[];
   workers: Worker[];
   assistantManagers: AssistantManager[];
   currency: string;
@@ -57,8 +74,14 @@ interface ManagerDashboardProps {
   workers: Worker[];
   products: Product[];
   sales: SaleRecord[];
+  expenses?: ExpenseRecord[];
   onSelectOwnedStore: (storeId: string) => void;
   onExitToTerminal: () => void;
+  onOpenTill?: () => void;
+  onAddExpense?: (
+    expense: Omit<ExpenseRecord, 'id' | 'createdAt'>,
+    targetStoreId?: string
+  ) => void;
   onAddWorker: (worker: Omit<Worker, 'id'>, targetStoreId?: string) => void;
   onUpdateWorker: (
     workerId: string,
@@ -112,8 +135,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   workers,
   products,
   sales,
+  expenses = [],
   onSelectOwnedStore,
   onExitToTerminal,
+  onOpenTill,
+  onAddExpense,
   onAddWorker,
   onUpdateWorker,
   onAddProduct,
@@ -130,6 +156,28 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [overviewScopeSelection, setOverviewScopeSelection] = useState<'all' | string>(
     () => activeStoreId
   );
+  const [overviewDateRange, setOverviewDateRange] = useState<DateRangeFilter>('today');
+  const [showDrawerCountInput, setShowDrawerCountInput] = useState(false);
+  const [countedCashStr, setCountedCashStr] = useState('');
+
+  // Quick Action Modals & Settings Modal state
+  const [showQuickRestockModal, setShowQuickRestockModal] = useState(false);
+  const [quickRestockScopeKey, setQuickRestockScopeKey] = useState('');
+  const [quickRestockProductId, setQuickRestockProductId] = useState('');
+  const [quickRestockQty, setQuickRestockQty] = useState('10');
+  const [quickRestockError, setQuickRestockError] = useState('');
+
+  const [showExpenseModal, setShowExpenseModal] = useState(false);
+  const [expenseCategory, setExpenseCategory] =
+    useState<ExpenseCategory>('Delivery / Boda');
+  const [expenseDescription, setExpenseDescription] = useState('');
+  const [expenseAmount, setExpenseAmount] = useState('');
+  const [expensePaidFrom, setExpensePaidFrom] =
+    useState<ExpenseSource>('Cash Drawer');
+  const [expenseScopeKey, setExpenseScopeKey] = useState('');
+  const [expenseError, setExpenseError] = useState('');
+
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [confirmResetDemo, setConfirmResetDemo] = useState(false);
 
   useEffect(() => {
@@ -154,6 +202,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           address: managerBranch.address,
           products,
           sales,
+          expenses,
           workers,
           assistantManagers,
           currency: storeConfig.currency,
@@ -172,6 +221,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           address: br.address,
           products: st.products,
           sales: st.sales,
+          expenses: st.expenses ?? [],
           workers: st.workers,
           assistantManagers: st.assistantManagers ?? [],
           currency: st.storeConfig.currency,
@@ -185,6 +235,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     managerBranch,
     products,
     sales,
+    expenses,
     workers,
     assistantManagers,
     storeConfig.currency,
@@ -409,13 +460,36 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     workers,
   ]);
 
-  // Today's sales across selected Overview scope(s), newest first
-  const overviewTodaysSales = useMemo(() => {
-    const scopeByBranchId = new Map<string, ComparisonScope>();
-    for (const sc of overviewIncludedScopes) {
-      scopeByBranchId.set(sc.branchId, sc);
+  const periodLabels = useMemo(() => {
+    if (overviewDateRange === 'week') {
+      return {
+        revenueTitle: "This Week's Revenue",
+        profitTitle: "Week's Profit",
+        ordersTitle: "This Week's Orders",
+        phrase: 'this week',
+        emptyNetSub: 'Net profit this week',
+      };
     }
+    if (overviewDateRange === 'month') {
+      return {
+        revenueTitle: "This Month's Revenue",
+        profitTitle: "Month's Profit",
+        ordersTitle: "This Month's Orders",
+        phrase: 'this month',
+        emptyNetSub: 'Net profit this month',
+      };
+    }
+    return {
+      revenueTitle: "Today's Revenue",
+      profitTitle: "Today's Profit",
+      ordersTitle: "Today's Orders",
+      phrase: 'today',
+      emptyNetSub: 'Net profit today',
+    };
+  }, [overviewDateRange]);
 
+  // Period sales across selected Overview scope(s), newest first
+  const overviewTodaysSales = useMemo(() => {
     const seenSaleIds = new Set<string>();
     const combined: Array<{ sale: SaleRecord; scope: ComparisonScope }> = [];
 
@@ -423,7 +497,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       for (const s of sc.sales) {
         if (
           s.branchId === sc.branchId &&
-          isSameDay(s.createdAt) &&
+          isWithinDateRange(s.createdAt, overviewDateRange) &&
           !seenSaleIds.has(s.id)
         ) {
           seenSaleIds.add(s.id);
@@ -438,14 +512,37 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       if (tB !== tA) return tB - tA;
       return b.sale.receiptNumber.localeCompare(a.sale.receiptNumber);
     });
-  }, [overviewIncludedScopes]);
+  }, [overviewIncludedScopes, overviewDateRange]);
+
+  // Period expenses across selected Overview scope(s), newest first
+  const overviewPeriodExpenses = useMemo(() => {
+    const seenIds = new Set<string>();
+    const combined: Array<{ expense: ExpenseRecord; scope: ComparisonScope }> = [];
+
+    for (const sc of overviewIncludedScopes) {
+      for (const exp of sc.expenses) {
+        if (seenIds.has(exp.id)) continue;
+        if (exp.branchId && exp.branchId !== sc.branchId) continue;
+        if (isWithinDateRange(exp.createdAt, overviewDateRange)) {
+          seenIds.add(exp.id);
+          combined.push({ expense: exp, scope: sc });
+        }
+      }
+    }
+
+    return combined.sort(
+      (a, b) =>
+        new Date(b.expense.createdAt).getTime() -
+        new Date(a.expense.createdAt).getTime()
+    );
+  }, [overviewIncludedScopes, overviewDateRange]);
 
   const overviewTodaysRevenue = useMemo(
     () => overviewTodaysSales.reduce((sum, entry) => sum + entry.sale.totalAmount, 0),
     [overviewTodaysSales]
   );
 
-  // Payment breakdown (Cash vs Mobile Money vs others) for expandable Revenue detail
+  // Payment breakdown (Cash vs Mobile Money vs Expenses) for expandable Revenue detail & Cash-Up card
   const overviewPaymentBreakdown = useMemo(() => {
     let cashTotal = 0;
     let cashCount = 0;
@@ -479,6 +576,21 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       }
     }
 
+    let cashDrawerExpenses = 0;
+    let momoExpenses = 0;
+    let totalExpenses = 0;
+
+    for (const { expense } of overviewPeriodExpenses) {
+      totalExpenses += expense.amount;
+      if (expense.paidFrom === 'Cash Drawer') {
+        cashDrawerExpenses += expense.amount;
+      } else if (expense.paidFrom === 'Mobile Money') {
+        momoExpenses += expense.amount;
+      }
+    }
+
+    const expectedCashInDrawer = cashTotal - cashDrawerExpenses;
+
     return {
       cashTotal,
       cashCount,
@@ -489,10 +601,14 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       cardTotal,
       creditTotal,
       unitsSold,
+      cashDrawerExpenses,
+      momoExpenses,
+      totalExpenses,
+      expectedCashInDrawer,
     };
-  }, [overviewTodaysSales]);
+  }, [overviewTodaysSales, overviewPeriodExpenses]);
 
-  // Today's Profit & Item Margin breakdown across selected Overview scope(s)
+  // Period Profit & Item Margin breakdown (Revenue - COGS - Recorded Expenses)
   const overviewProfitMetrics = useMemo(() => {
     let totalRevenue = 0;
     let totalCost = 0;
@@ -543,7 +659,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       }
     }
 
-    const netProfit = totalRevenue - totalCost;
+    const totalExpenses = overviewPaymentBreakdown.totalExpenses;
+    const grossProfit = totalRevenue - totalCost;
+    const netProfit = grossProfit - totalExpenses;
     const marginPercent =
       totalRevenue > 0 ? Math.round((netProfit / totalRevenue) * 100) : 0;
     const topProfitItems = Array.from(byProductMap.values()).sort(
@@ -553,11 +671,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     return {
       totalRevenue,
       totalCost,
+      totalExpenses,
+      grossProfit,
       netProfit,
       marginPercent,
       topProfitItems,
     };
-  }, [overviewTodaysSales]);
+  }, [overviewTodaysSales, overviewPaymentBreakdown.totalExpenses]);
 
   // Low stock alerts across selected Overview scope(s)
   const overviewLowStockAlerts = useMemo(() => {
@@ -645,19 +765,21 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     return rows;
   }, [overviewTodaysSales]);
 
-  // Read-only branch/store breakdown rows when viewing All Stores
-  const allStoresBreakdownRows = useMemo(() => {
-    if (!isViewingAllStores) return [];
+  // Multi-store / multi-branch comparison rows with Best Performing Store leader badge
+  const multiStoreBreakdownRows = useMemo(() => {
+    if (!canSwitchOverviewStore || comparisonScopes.length <= 1) return [];
 
-    return overviewIncludedScopes.map((sc) => {
-      const todays = sc.sales.filter(
-        (s) => s.branchId === sc.branchId && isSameDay(s.createdAt)
+    const rows = comparisonScopes.map((sc) => {
+      const periodSales = sc.sales.filter(
+        (s) =>
+          s.branchId === sc.branchId &&
+          isWithinDateRange(s.createdAt, overviewDateRange)
       );
-      const revenue = todays.reduce((sum, s) => sum + s.totalAmount, 0);
-      const cash = todays
+      const revenue = periodSales.reduce((sum, s) => sum + s.totalAmount, 0);
+      const cash = periodSales
         .filter((s) => s.paymentMethod === 'Cash')
         .reduce((sum, s) => sum + s.totalAmount, 0);
-      const momo = todays
+      const momo = periodSales
         .filter((s) => s.paymentMethod === 'Mobile Money')
         .reduce((sum, s) => sum + s.totalAmount, 0);
       const lowStockCount = sc.products.filter(
@@ -670,13 +792,22 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         address: sc.address,
         currency: sc.currency,
         revenue,
-        txCount: todays.length,
+        txCount: periodSales.length,
         cash,
         momo,
         lowStockCount,
       };
     });
-  }, [isViewingAllStores, overviewIncludedScopes]);
+
+    const maxRevenue = rows.reduce((max, r) => (r.revenue > max ? r.revenue : max), 0);
+    const leaderKey =
+      maxRevenue > 0 ? rows.find((r) => r.revenue === maxRevenue)?.key ?? null : null;
+
+    return rows.map((r) => ({
+      ...r,
+      isLeader: leaderKey === r.key,
+    }));
+  }, [canSwitchOverviewStore, comparisonScopes, overviewDateRange]);
 
   // Dynamic Inventory rows across all scopes
   const unifiedProducts = useMemo(() => {
@@ -1108,6 +1239,85 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
   const activePersonName = assistantManager?.fullName ?? manager.fullName;
 
+  const openQuickRestockModal = () => {
+    const defaultScope = overviewIncludedScopes[0] ?? comparisonScopes[0];
+    if (!defaultScope) return;
+    setQuickRestockScopeKey(defaultScope.key);
+    setQuickRestockProductId(defaultScope.products[0]?.id ?? '');
+    setQuickRestockQty('10');
+    setQuickRestockError('');
+    setShowQuickRestockModal(true);
+  };
+
+  const openExpenseModal = () => {
+    const defaultScope = overviewIncludedScopes[0] ?? comparisonScopes[0];
+    if (!defaultScope) return;
+    setExpenseScopeKey(defaultScope.key);
+    setExpenseCategory('Delivery / Boda');
+    setExpenseDescription('');
+    setExpenseAmount('');
+    setExpensePaidFrom('Cash Drawer');
+    setExpenseError('');
+    setShowExpenseModal(true);
+  };
+
+  const handleQuickRestockSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetScope =
+      comparisonScopes.find((sc) => sc.key === quickRestockScopeKey) ??
+      comparisonScopes[0];
+    const targetProduct = targetScope?.products.find(
+      (p) => p.id === quickRestockProductId
+    );
+    const qty = Math.floor(Number(quickRestockQty));
+    if (!targetScope || !targetProduct) {
+      setQuickRestockError('Please select a product to restock.');
+      return;
+    }
+    if (!Number.isFinite(qty) || qty <= 0) {
+      setQuickRestockError('Enter a quantity greater than zero.');
+      return;
+    }
+    onRestockProduct(
+      targetProduct.name,
+      targetProduct.id,
+      targetScope.storeId,
+      targetScope.branchId,
+      qty
+    );
+    setShowQuickRestockModal(false);
+  };
+
+  const handleRecordExpenseSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetScope =
+      comparisonScopes.find((sc) => sc.key === expenseScopeKey) ??
+      comparisonScopes[0];
+    const amt = Math.round(Number(expenseAmount));
+    const desc = expenseDescription.trim() || expenseCategory;
+    if (!targetScope) {
+      setExpenseError('No store selected.');
+      return;
+    }
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setExpenseError('Enter a valid expense amount.');
+      return;
+    }
+    onAddExpense?.(
+      {
+        category: expenseCategory,
+        description: desc,
+        amount: amt,
+        paidFrom: expensePaidFrom,
+        branchId: targetScope.branchId,
+        branchName: targetScope.label,
+        recordedBy: activePersonName,
+      },
+      targetScope.storeId
+    );
+    setShowExpenseModal(false);
+  };
+
   const getProductStockInScope = (product: Product, scope: ComparisonScope): number => {
     const match =
       scope.products.find(
@@ -1205,9 +1415,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           <>
             <section>
               {/* Header with Unified Store Switcher (incl. All Stores) + Register New Store CTA */}
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 mb-5 sm:mb-8">
-                <div>
-                  <h1 className="text-2xl sm:text-4xl font-display font-semibold tracking-[-0.025em] text-white">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 mb-4 sm:mb-5">
+                <div className="min-w-0">
+                  <h1 className="text-2xl sm:text-4xl font-display font-semibold tracking-[-0.025em] text-white truncate">
                     {overviewHeaderInfo.title}
                   </h1>
                   <p className="text-[11px] sm:text-xs text-[#86868B] mt-1">
@@ -1266,6 +1476,71 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </div>
               </div>
 
+              {/* Quick Actions & Date Filter Bar */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-4 mb-5 sm:mb-7">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={openQuickRestockModal}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#141416] px-3 py-2 text-xs font-medium text-white hover:bg-[#1C1C1E] hover:border-white/[0.22] transition-colors whitespace-nowrap"
+                  >
+                    <PackagePlus className="h-3.5 w-3.5 text-[#30D158]" />
+                    + Add Stock
+                  </button>
+                  {onAddExpense && (
+                    <button
+                      type="button"
+                      onClick={openExpenseModal}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#141416] px-3 py-2 text-xs font-medium text-white hover:bg-[#1C1C1E] hover:border-white/[0.22] transition-colors whitespace-nowrap"
+                    >
+                      <Receipt className="h-3.5 w-3.5 text-[#FF9F0A]" />
+                      Record Expense
+                    </button>
+                  )}
+                  {onOpenTill && (
+                    <button
+                      type="button"
+                      onClick={onOpenTill}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#0A84FF]/35 bg-[#0A84FF]/15 px-3 py-2 text-xs font-semibold text-[#5EB1FF] hover:bg-[#0A84FF]/25 hover:text-white transition-colors whitespace-nowrap"
+                    >
+                      <ShoppingBag className="h-3.5 w-3.5" />
+                      Open Till / Sell
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Date range filter"
+                  className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#141416] border border-white/[0.08] self-start sm:self-auto"
+                >
+                  {(
+                    [
+                      { id: 'today', label: 'Today' },
+                      { id: 'week', label: 'This Week' },
+                      { id: 'month', label: 'This Month' },
+                    ] as Array<{ id: DateRangeFilter; label: string }>
+                  ).map((opt) => {
+                    const active = overviewDateRange === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setOverviewDateRange(opt.id)}
+                        className={`rounded-lg px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-[#2C2C2E] text-white'
+                            : 'text-[#86868B] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* 4 Clickable Summary Cards: Revenue, Profit, Orders, Low Stock */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
                 <button
@@ -1279,7 +1554,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 >
                   <div className="flex items-center justify-between gap-1">
                     <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
-                      Today's Revenue
+                      {periodLabels.revenueTitle}
                     </p>
                     <ChevronRight
                       className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 transition-transform ${
@@ -1308,7 +1583,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 >
                   <div className="flex items-center justify-between gap-1">
                     <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
-                      Profit
+                      {periodLabels.profitTitle}
                     </p>
                     <ChevronRight
                       className={`h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0 transition-transform ${
@@ -1333,9 +1608,14 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     )}
                   </p>
                   <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 tabular-nums truncate">
-                    {overviewProfitMetrics.totalRevenue > 0
+                    {overviewProfitMetrics.totalExpenses > 0
+                      ? `After ${formatCurrency(
+                          overviewProfitMetrics.totalExpenses,
+                          storeConfig.currency
+                        )} expenses`
+                      : overviewProfitMetrics.totalRevenue > 0
                       ? `${overviewProfitMetrics.marginPercent}% margin`
-                      : 'Net profit today'}
+                      : periodLabels.emptyNetSub}
                   </p>
                 </button>
 
@@ -1418,7 +1698,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <h2 className="text-sm sm:text-base font-display font-semibold text-white truncate">
-                        Today's Revenue —{' '}
+                        {periodLabels.revenueTitle} —{' '}
                         {formatCurrency(overviewTodaysRevenue, storeConfig.currency)}
                       </h2>
                       <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
@@ -1489,7 +1769,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
                     <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
                       <span className="text-[11px] sm:text-xs text-[#86868B] block">
-                        Units Sold Today
+                        Units Sold
                       </span>
                       <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums mt-1 block">
                         {overviewPaymentBreakdown.unitsSold}
@@ -1531,7 +1811,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
                   {overviewItemizedRevenue.length === 0 ? (
                     <div className="px-6 py-10 text-center text-sm text-[#86868B]">
-                      No sales recorded today in {overviewHeaderInfo.title}.
+                      No sales recorded {periodLabels.phrase} in {overviewHeaderInfo.title}.
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
@@ -1586,20 +1866,20 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </div>
               )}
 
-              {/* Drill-Down Detail Panel: Today's Profit */}
+              {/* Drill-Down Detail Panel: Profit (Revenue - COGS - Expenses) */}
               {selectedOverviewDetail === 'profit' && (
                 <div className="mt-4 rounded-2xl border border-white/[0.1] bg-[#141416] overflow-hidden">
                   <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
                     <div className="min-w-0">
                       <h2 className="text-sm sm:text-base font-display font-semibold text-white truncate">
-                        Today's Profit —{' '}
+                        {periodLabels.profitTitle} —{' '}
                         {formatCurrency(
                           overviewProfitMetrics.netProfit,
                           storeConfig.currency
                         )}
                       </h2>
                       <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
-                        Revenue minus cost of goods sold in {overviewHeaderInfo.title}
+                        Revenue minus cost of goods sold and recorded expenses ({overviewHeaderInfo.title})
                       </p>
                     </div>
                     <button
@@ -1612,7 +1892,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </button>
                   </div>
 
-                  <div className="px-3.5 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] grid grid-cols-3 gap-2.5 sm:gap-3 bg-black/25">
+                  <div className="px-3.5 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 bg-black/25">
                     <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3">
                       <span className="text-[11px] text-[#86868B] block">Revenue</span>
                       <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums mt-1 block truncate">
@@ -1632,6 +1912,15 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                       </span>
                     </div>
                     <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3">
+                      <span className="text-[11px] text-[#86868B] block">Expenses</span>
+                      <span className="font-mono text-xs sm:text-sm font-semibold text-[#FF9F0A] tabular-nums mt-1 block truncate">
+                        {formatCurrency(
+                          overviewProfitMetrics.totalExpenses,
+                          storeConfig.currency
+                        )}
+                      </span>
+                    </div>
+                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3">
                       <span className="text-[11px] text-[#86868B] block">Margin</span>
                       <span className="font-mono text-xs sm:text-sm font-semibold text-[#30D158] tabular-nums mt-1 block">
                         {overviewProfitMetrics.marginPercent}%
@@ -1639,9 +1928,37 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </div>
                   </div>
 
+                  {overviewPeriodExpenses.length > 0 && (
+                    <div className="px-4 sm:px-6 py-3 border-b border-white/[0.06] bg-black/20">
+                      <p className="text-[11px] font-medium text-[#86868B] mb-2">
+                        Recorded Expenses ({overviewPeriodExpenses.length})
+                      </p>
+                      <div className="space-y-1.5">
+                        {overviewPeriodExpenses.map(({ expense }) => (
+                          <div
+                            key={expense.id}
+                            className="flex items-center justify-between gap-3 text-xs"
+                          >
+                            <div className="min-w-0 truncate">
+                              <span className="text-white font-medium">
+                                {expense.description}
+                              </span>
+                              <span className="text-[#86868B] ml-2">
+                                · {expense.paidFrom} · {formatTime(expense.createdAt)}
+                              </span>
+                            </div>
+                            <span className="font-mono text-[#FF9F0A] tabular-nums shrink-0">
+                              -{formatCurrency(expense.amount, storeConfig.currency)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   {overviewProfitMetrics.topProfitItems.length === 0 ? (
                     <div className="px-6 py-10 text-center text-sm text-[#86868B]">
-                      No sales recorded today to calculate profit.
+                      No sales recorded {periodLabels.phrase} to calculate item profit.
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
@@ -1692,10 +2009,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between gap-4">
                     <div>
                       <h2 className="text-base font-display font-semibold text-white">
-                        Today's Orders ({overviewTodaysSales.length})
+                        {periodLabels.ordersTitle} ({overviewTodaysSales.length})
                       </h2>
                       <p className="text-xs text-[#86868B] mt-0.5">
-                        Receipts completed today in {overviewHeaderInfo.title}
+                        Receipts completed {periodLabels.phrase} in {overviewHeaderInfo.title}
                       </p>
                     </div>
                     <button
@@ -1710,7 +2027,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
                   {overviewTodaysSales.length === 0 ? (
                     <div className="px-6 py-10 text-center text-sm text-[#86868B]">
-                      No orders completed today in {overviewHeaderInfo.title}.
+                      No orders completed {periodLabels.phrase} in {overviewHeaderInfo.title}.
                     </div>
                   ) : (
                     <div className="overflow-x-auto">
@@ -1869,8 +2186,142 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               )}
             </section>
 
-            {/* Read-only per-store breakdown shown only when "All Stores" is selected */}
-            {isViewingAllStores && allStoresBreakdownRows.length > 0 && (
+            {/* Cash-Up / Shift Reconciliation Card */}
+            <section
+              aria-label="Cash-up and shift reconciliation"
+              className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-6 space-y-4"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-8 w-8 rounded-xl bg-white/[0.06] flex items-center justify-center shrink-0">
+                    <Wallet className="h-4 w-4 text-[#30D158]" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-base font-display font-semibold text-white truncate">
+                      Cash-Up &amp; Shift Reconciliation
+                    </h2>
+                    <p className="text-[11px] sm:text-xs text-[#86868B] truncate">
+                      Verify cash drawer against Mobile Money before closing ({overviewHeaderInfo.title})
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDrawerCountInput((prev) => !prev);
+                    if (showDrawerCountInput) setCountedCashStr('');
+                  }}
+                  className="rounded-xl border border-white/[0.12] bg-black/40 px-3 py-1.5 text-xs font-medium text-white hover:border-white/[0.25] transition-colors self-start sm:self-auto whitespace-nowrap"
+                >
+                  {showDrawerCountInput ? 'Hide Drawer Count' : 'Count Drawer'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl border border-white/[0.07] bg-black/30 p-3.5 sm:p-4">
+                  <span className="text-[11px] sm:text-xs text-[#86868B] block">
+                    Expected Cash in Drawer
+                  </span>
+                  <span className="font-mono text-lg sm:text-xl font-semibold text-white tabular-nums mt-1 block truncate">
+                    {formatCurrency(
+                      overviewPaymentBreakdown.expectedCashInDrawer,
+                      storeConfig.currency
+                    )}
+                  </span>
+                  <span className="text-[11px] text-[#86868B] mt-1 block">
+                    {overviewPaymentBreakdown.cashCount}{' '}
+                    {overviewPaymentBreakdown.cashCount === 1 ? 'cash order' : 'cash orders'}
+                    {overviewPaymentBreakdown.cashDrawerExpenses > 0
+                      ? ` · -${formatCurrency(
+                          overviewPaymentBreakdown.cashDrawerExpenses,
+                          storeConfig.currency
+                        )} drawer expenses`
+                      : ''}
+                  </span>
+                </div>
+
+                <div className="rounded-xl border border-white/[0.07] bg-black/30 p-3.5 sm:p-4">
+                  <span className="text-[11px] sm:text-xs text-[#86868B] block">
+                    Mobile Money Received
+                  </span>
+                  <span className="font-mono text-lg sm:text-xl font-semibold text-white tabular-nums mt-1 block truncate">
+                    {formatCurrency(
+                      overviewPaymentBreakdown.momoTotal,
+                      storeConfig.currency
+                    )}
+                  </span>
+                  <span className="text-[11px] text-[#86868B] mt-1 block truncate">
+                    {overviewPaymentBreakdown.mtnTotal > 0 ||
+                    overviewPaymentBreakdown.airtelTotal > 0
+                      ? `MTN ${formatCurrency(
+                          overviewPaymentBreakdown.mtnTotal,
+                          storeConfig.currency
+                        )} · Airtel ${formatCurrency(
+                          overviewPaymentBreakdown.airtelTotal,
+                          storeConfig.currency
+                        )}`
+                      : `${overviewPaymentBreakdown.momoCount} ${
+                          overviewPaymentBreakdown.momoCount === 1
+                            ? 'MoMo order'
+                            : 'MoMo orders'
+                        }`}
+                  </span>
+                </div>
+              </div>
+
+              {showDrawerCountInput && (
+                <div className="pt-3 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 flex-1 max-w-sm">
+                    <label
+                      htmlFor="counted-cash-input"
+                      className="text-xs text-[#A1A1A6] whitespace-nowrap"
+                    >
+                      Counted Cash ({storeConfig.currency}):
+                    </label>
+                    <input
+                      id="counted-cash-input"
+                      type="number"
+                      min="0"
+                      inputMode="numeric"
+                      value={countedCashStr}
+                      onChange={(e) => setCountedCashStr(e.target.value)}
+                      placeholder="0"
+                      className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3 py-2 text-xs font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                    />
+                  </div>
+                  {countedCashStr.trim() !== '' &&
+                    Number.isFinite(Number(countedCashStr)) && (() => {
+                      const diff =
+                        Math.round(Number(countedCashStr)) -
+                        overviewPaymentBreakdown.expectedCashInDrawer;
+                      if (diff === 0) {
+                        return (
+                          <span className="inline-flex items-center rounded-lg border border-[#30D158]/30 bg-[#30D158]/10 px-3 py-1.5 text-xs font-semibold text-[#30D158] self-start sm:self-auto">
+                            Drawer Balanced
+                          </span>
+                        );
+                      }
+                      if (diff < 0) {
+                        return (
+                          <span className="inline-flex items-center rounded-lg border border-[#FF453A]/30 bg-[#FF453A]/10 px-3 py-1.5 text-xs font-semibold text-[#FF453A] self-start sm:self-auto">
+                            Short by{' '}
+                            {formatCurrency(Math.abs(diff), storeConfig.currency)}
+                          </span>
+                        );
+                      }
+                      return (
+                        <span className="inline-flex items-center rounded-lg border border-[#FF9F0A]/30 bg-[#FF9F0A]/10 px-3 py-1.5 text-xs font-semibold text-[#FF9F0A] self-start sm:self-auto">
+                          Over by {formatCurrency(diff, storeConfig.currency)}
+                        </span>
+                      );
+                    })()}
+                </div>
+              )}
+            </section>
+
+            {/* Multi-Store Comparison (hidden for single store, Best Performing Store badge when 2+) */}
+            {multiStoreBreakdownRows.length > 1 && (
               <section className="space-y-3 sm:space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1.5 sm:gap-2">
                   <div>
@@ -1878,24 +2329,36 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                       Breakdown by Branch
                     </h2>
                     <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
-                      Individual store contributions inside your combined All Stores view
+                      Comparing store performance {periodLabels.phrase}
                     </p>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5 sm:gap-4">
-                  {allStoresBreakdownRows.map((row) => (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-4">
+                  {multiStoreBreakdownRows.map((row) => (
                     <div
                       key={row.key}
-                      className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-6 space-y-2.5 sm:space-y-3"
+                      className={`rounded-xl sm:rounded-2xl border p-3.5 sm:p-6 space-y-2.5 sm:space-y-3 ${
+                        row.isLeader
+                          ? 'border-[#30D158]/40 bg-[#141416]'
+                          : 'border-white/[0.08] bg-[#141416]'
+                      }`}
                     >
-                      <div className="min-w-0">
-                        <h3 className="text-xs sm:text-base font-medium text-white truncate">
-                          {row.label}
-                        </h3>
-                        <p className="text-[10px] sm:text-xs text-[#86868B] mt-0.5 truncate">
-                          {row.address}
-                        </p>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-xs sm:text-base font-medium text-white truncate">
+                            {row.label}
+                          </h3>
+                          <p className="text-[10px] sm:text-xs text-[#86868B] mt-0.5 truncate">
+                            {row.address}
+                          </p>
+                        </div>
+                        {row.isLeader && (
+                          <span className="inline-flex items-center gap-1 rounded-lg border border-[#30D158]/35 bg-[#30D158]/15 px-2 py-0.5 text-[10px] font-semibold text-[#30D158] shrink-0">
+                            <Award className="h-3 w-3" />
+                            Best Performing Store
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-0.5">
@@ -2907,41 +3370,20 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           />
         )}
 
-        {/* Quiet Footer with right & bottom breathing room so floating AI bubble never covers Reset sample data */}
+        {/* Clean Footer with discreet Settings entry and breathing room for floating AI bubble */}
         <footer className="pt-6 pb-8 pr-16 sm:pr-20 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-4 text-xs text-[#6E6E73]">
           <span>Point of Sale</span>
-          <div className="flex items-center gap-5">
-            {confirmResetDemo ? (
-              <div className="flex items-center gap-3">
-                <span className="text-[#A1A1A6]">Restore sample data?</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onResetDemoData();
-                    setConfirmResetDemo(false);
-                  }}
-                  className="text-[#FF453A] hover:underline font-medium"
-                >
-                  Confirm
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmResetDemo(false)}
-                  className="text-[#86868B] hover:text-white"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmResetDemo(true)}
-                className="hover:text-[#A1A1A6] transition-colors"
-              >
-                Reset sample data
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmResetDemo(false);
+              setShowSettingsModal(true);
+            }}
+            className="inline-flex items-center gap-1.5 text-[#86868B] hover:text-white transition-colors"
+          >
+            <Settings className="h-3.5 w-3.5" />
+            Settings
+          </button>
         </footer>
       </main>
 
@@ -3651,6 +4093,409 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Add Stock Modal */}
+      {showQuickRestockModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="quick-restock-title"
+        >
+          <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
+              <h2
+                id="quick-restock-title"
+                className="text-base font-semibold text-white"
+              >
+                Add Stock
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowQuickRestockModal(false)}
+                aria-label="Close Add Stock dialog"
+                className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleQuickRestockSubmit}
+              className="flex flex-col flex-1 min-h-0"
+            >
+              <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+                {comparisonScopes.length > 1 && (
+                  <div>
+                    <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+                      Store / Branch
+                    </label>
+                    <select
+                      value={quickRestockScopeKey}
+                      onChange={(e) => {
+                        const nextKey = e.target.value;
+                        setQuickRestockScopeKey(nextKey);
+                        const nextScope = comparisonScopes.find(
+                          (sc) => sc.key === nextKey
+                        );
+                        setQuickRestockProductId(nextScope?.products[0]?.id ?? '');
+                      }}
+                      className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                    >
+                      {comparisonScopes.map((sc) => (
+                        <option key={sc.key} value={sc.key}>
+                          {sc.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+                    Select Product
+                  </label>
+                  {(() => {
+                    const activeQuickScope =
+                      comparisonScopes.find(
+                        (sc) => sc.key === quickRestockScopeKey
+                      ) ?? comparisonScopes[0];
+                    const scopeProducts = activeQuickScope?.products ?? [];
+                    return (
+                      <select
+                        value={quickRestockProductId}
+                        onChange={(e) => setQuickRestockProductId(e.target.value)}
+                        className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                      >
+                        {scopeProducts.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} (In stock:{' '}
+                            {p.stockByBranch[activeQuickScope.branchId] ?? 0})
+                          </option>
+                        ))}
+                      </select>
+                    );
+                  })()}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+                    Quantity Added
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    inputMode="numeric"
+                    value={quickRestockQty}
+                    onChange={(e) => setQuickRestockQty(e.target.value)}
+                    className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                    required
+                  />
+                </div>
+
+                {quickRestockError && (
+                  <p className="text-xs font-medium text-[#FF453A]">
+                    {quickRestockError}
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowQuickRestockModal(false);
+                    setShowAddProductModal(true);
+                  }}
+                  className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
+                >
+                  + Add a brand new product instead
+                </button>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 px-5 sm:px-6 py-4 border-t border-white/[0.08] bg-[#1C1C1E] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickRestockModal(false)}
+                  className="rounded-xl px-4 py-2 text-xs font-medium text-[#A1A1A6] hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#0A84FF] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0077ED]"
+                >
+                  Update Stock
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Record Expense Modal */}
+      {showExpenseModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="record-expense-title"
+        >
+          <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
+              <h2
+                id="record-expense-title"
+                className="text-base font-semibold text-white"
+              >
+                Record Expense
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowExpenseModal(false)}
+                aria-label="Close Record Expense dialog"
+                className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleRecordExpenseSubmit}
+              className="flex flex-col flex-1 min-h-0"
+            >
+              <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+                <div>
+                  <span className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+                    Category
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        'Delivery / Boda',
+                        'Utilities / Yaka',
+                        'Staff / Lunch',
+                        'Supplies',
+                        'Other',
+                      ] as ExpenseCategory[]
+                    ).map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setExpenseCategory(cat)}
+                        className={`rounded-lg px-2.5 py-1.5 text-xs font-medium border transition-colors ${
+                          expenseCategory === cat
+                            ? 'bg-[#0A84FF]/20 border-[#0A84FF] text-white'
+                            : 'bg-black/40 border-white/[0.1] text-[#A1A1A6] hover:text-white'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {comparisonScopes.length > 1 && (
+                  <div>
+                    <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+                      Store / Branch
+                    </label>
+                    <select
+                      value={expenseScopeKey}
+                      onChange={(e) => setExpenseScopeKey(e.target.value)}
+                      className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                    >
+                      {comparisonScopes.map((sc) => (
+                        <option key={sc.key} value={sc.key}>
+                          {sc.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+                    Description
+                  </label>
+                  <input
+                    type="text"
+                    value={expenseDescription}
+                    onChange={(e) => setExpenseDescription(e.target.value)}
+                    placeholder={`e.g. ${expenseCategory}`}
+                    className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+                    Amount ({storeConfig.currency})
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    inputMode="numeric"
+                    value={expenseAmount}
+                    onChange={(e) => setExpenseAmount(e.target.value)}
+                    placeholder="e.g. 15000"
+                    className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <span className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+                    Paid From
+                  </span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      ['Cash Drawer', 'Mobile Money', 'Bank / Other'] as ExpenseSource[]
+                    ).map((src) => (
+                      <button
+                        key={src}
+                        type="button"
+                        onClick={() => setExpensePaidFrom(src)}
+                        className={`rounded-xl py-2 px-2 text-xs font-medium border transition-colors ${
+                          expensePaidFrom === src
+                            ? 'bg-white text-black border-white font-semibold'
+                            : 'bg-black/40 border-white/[0.1] text-[#A1A1A6] hover:text-white'
+                        }`}
+                      >
+                        {src}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-[#86868B] mt-1.5">
+                    Cash Drawer expenses automatically adjust Expected Cash in Drawer.
+                  </p>
+                </div>
+
+                {expenseError && (
+                  <p className="text-xs font-medium text-[#FF453A]">
+                    {expenseError}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 px-5 sm:px-6 py-4 border-t border-white/[0.08] bg-[#1C1C1E] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowExpenseModal(false)}
+                  className="rounded-xl px-4 py-2 text-xs font-medium text-[#A1A1A6] hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#0A84FF] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0077ED]"
+                >
+                  Save Expense
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Store Settings Modal (hosts Reset sample data away from main footer) */}
+      {showSettingsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="store-settings-title"
+        >
+          <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
+              <h2
+                id="store-settings-title"
+                className="text-base font-semibold text-white"
+              >
+                Store Settings
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmResetDemo(false);
+                  setShowSettingsModal(false);
+                }}
+                aria-label="Close Store Settings"
+                className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-5 sm:p-6 space-y-5 overflow-y-auto">
+              <div className="rounded-2xl border border-white/[0.08] bg-black/40 p-4 space-y-1.5">
+                <p className="text-xs font-medium text-[#86868B]">Active Store</p>
+                <p className="text-sm font-semibold text-white">
+                  {storeConfig.storeName}
+                </p>
+                <p className="text-xs text-[#86868B]">
+                  {storeConfig.location} · {storeConfig.currency} · {branches.length}{' '}
+                  {branches.length === 1 ? 'branch' : 'branches'}
+                </p>
+              </div>
+
+              <div className="rounded-2xl border border-[#FF453A]/20 bg-[#FF453A]/[0.05] p-4 space-y-3">
+                <div>
+                  <p className="text-xs font-semibold text-white">
+                    Demo &amp; Sample Data
+                  </p>
+                  <p className="text-[11px] text-[#86868B] mt-0.5">
+                    Restore sample stores, products, and staff if testing the workspace.
+                  </p>
+                </div>
+
+                {confirmResetDemo ? (
+                  <div className="flex items-center gap-3 pt-1">
+                    <span className="text-xs text-[#A1A1A6]">
+                      Restore sample data?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetDemoData();
+                        setConfirmResetDemo(false);
+                        setShowSettingsModal(false);
+                      }}
+                      className="text-xs text-[#FF453A] hover:underline font-semibold"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetDemo(false)}
+                      className="text-xs text-[#86868B] hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetDemo(true)}
+                    className="rounded-xl border border-[#FF453A]/35 bg-[#FF453A]/10 px-3.5 py-2 text-xs font-medium text-[#FF453A] hover:bg-[#FF453A]/20 transition-colors"
+                  >
+                    Reset sample data
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end px-5 sm:px-6 py-4 border-t border-white/[0.08] bg-[#1C1C1E] shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmResetDemo(false);
+                  setShowSettingsModal(false);
+                }}
+                className="rounded-xl bg-white/[0.08] px-4 py-2 text-xs font-medium text-white hover:bg-white/[0.15]"
+              >
+                Done
+              </button>
+            </div>
           </div>
         </div>
       )}
