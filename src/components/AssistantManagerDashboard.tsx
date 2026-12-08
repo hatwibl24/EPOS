@@ -1,10 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ChevronRight,
   LogOut,
   Search,
+  Settings,
 } from 'lucide-react';
 import {
+  AppTheme,
   AssistantManager,
   Branch,
   Product,
@@ -25,7 +28,7 @@ import {
   sortSalesNewestFirst,
 } from '../utils/posStoreHelpers';
 
-type AssistantDashboardTab = 'progress' | 'inventory' | 'sales';
+type AssistantDashboardTab = 'progress' | 'inventory' | 'sales' | 'settings';
 
 interface AssistantManagerDashboardProps {
   assistant: AssistantManager;
@@ -36,6 +39,8 @@ interface AssistantManagerDashboardProps {
   assistantManagers?: AssistantManager[];
   currency?: string;
   headerCenter?: React.ReactNode;
+  theme?: AppTheme;
+  onChangeTheme?: (theme: AppTheme) => void;
   onSignOut: () => void;
 }
 
@@ -50,6 +55,8 @@ export const AssistantManagerDashboard: React.FC<
   assistantManagers = [],
   currency = 'UGX',
   headerCenter,
+  theme = 'dark',
+  onChangeTheme,
   onSignOut,
 }) => {
   const [activeTab, setActiveTab] = useState<AssistantDashboardTab>('progress');
@@ -330,7 +337,7 @@ export const AssistantManagerDashboard: React.FC<
   };
 
   return (
-    <div className="min-h-screen bg-black text-[#F5F5F7] flex flex-col">
+    <div className="min-h-dvh bg-black text-[#F5F5F7] flex flex-col">
       {/* Unified Header */}
       <header className="border-b border-white/[0.08] bg-black/90 backdrop-blur-xl sticky top-0 z-30 shrink-0">
         <div className="w-full px-4 sm:px-6 h-12 flex items-center justify-between gap-3 sm:gap-4">
@@ -394,34 +401,36 @@ export const AssistantManagerDashboard: React.FC<
             </p>
           </div>
 
-          <nav
-            aria-label="Assistant manager dashboard sections"
-            className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.06] w-full sm:w-auto overflow-x-auto no-scrollbar"
-          >
-            {(
-              [
-                { id: 'progress', label: 'Store Progress' },
-                { id: 'inventory', label: 'Inventory' },
-                { id: 'sales', label: 'Sales & Staff' },
-              ] as const
-            ).map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`flex-1 sm:flex-initial rounded-lg px-3.5 py-2 sm:py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-[#2C2C2E] text-white'
-                      : 'text-[#86868B] hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              );
-            })}
-          </nav>
+          {activeTab !== 'settings' && (
+            <nav
+              aria-label="Assistant manager dashboard sections"
+              className="flex items-center gap-1 p-1 rounded-xl bg-white/[0.06] w-full sm:w-auto overflow-x-auto no-scrollbar"
+            >
+              {(
+                [
+                  { id: 'progress', label: 'Store Progress' },
+                  { id: 'inventory', label: 'Inventory' },
+                  { id: 'sales', label: 'Sales & Staff' },
+                ] as const
+              ).map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`flex-1 sm:flex-initial rounded-lg px-3.5 py-2 sm:py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#2C2C2E] text-white'
+                        : 'text-[#86868B] hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </nav>
+          )}
         </div>
 
         {/* TAB 1: STORE PROGRESS */}
@@ -1178,6 +1187,84 @@ export const AssistantManagerDashboard: React.FC<
             </div>
           </section>
         )}
+
+        {/* TAB 4: SETTINGS (Theme Only for Assistant Manager) */}
+        {activeTab === 'settings' && (
+          <section className="max-w-2xl space-y-5">
+            <div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('progress')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors mb-2 py-1"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Back to Store Progress
+              </button>
+              <h2 className="text-lg sm:text-xl font-display font-semibold text-white">
+                Settings
+              </h2>
+              <p className="text-xs text-[#86868B] mt-0.5">
+                Customize your display theme for this dashboard.
+              </p>
+            </div>
+
+            <div
+              role="region"
+              aria-label="Appearance settings"
+              className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5 space-y-4"
+            >
+              <div>
+                <h3 className="text-sm font-display font-semibold text-white">
+                  Theme
+                </h3>
+                <p className="text-xs text-[#86868B] mt-0.5">
+                  Choose the colour mode that works best in your store
+                </p>
+              </div>
+              <div className="grid grid-cols-3 gap-2.5">
+                {(
+                  [
+                    { id: 'dark', label: 'Dark' },
+                    { id: 'midnight', label: 'Midnight' },
+                    { id: 'light', label: 'Light' },
+                  ] as const
+                ).map((opt) => {
+                  const active = theme === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => onChangeTheme?.(opt.id)}
+                      className={`min-h-[44px] rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors ${
+                        active
+                          ? 'border-[#0A84FF] bg-[#0A84FF]/15 text-white'
+                          : 'border-white/[0.08] bg-black/40 text-[#A1A1A6] hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+        )}
+
+        <footer className="pt-5 pb-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-xs text-[#86868B]">
+          <span>{branch.name}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('settings');
+              window.scrollTo(0, 0);
+            }}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1A1A6] hover:text-white transition-colors whitespace-nowrap py-1"
+          >
+            <Settings className="h-3.5 w-3.5" />
+            Settings
+          </button>
+        </footer>
       </main>
 
       <ReceiptModal

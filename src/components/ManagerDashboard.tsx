@@ -13,6 +13,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AppFont,
+  AppTheme,
   AssistantManager,
   Branch,
   ExpenseCategory,
@@ -45,7 +47,7 @@ import { ManagementAnalysisTab } from './ManagementAnalysisTab';
 import { FloatingManagerAiChat } from './FloatingManagerAiChat';
 import { BrandMark } from './BrandMark';
 
-type ManagerTab = 'overview' | 'inventory' | 'team' | 'sales' | 'ma';
+type ManagerTab = 'overview' | 'inventory' | 'team' | 'sales' | 'ma' | 'settings';
 type OverviewCardDetail = 'revenue' | 'profit' | 'orders' | 'lowStock' | null;
 
 interface ComparisonScope {
@@ -59,6 +61,7 @@ interface ComparisonScope {
   expenses: ExpenseRecord[];
   workers: Worker[];
   assistantManagers: AssistantManager[];
+  acceptedPaymentMethods: PaymentMethod[];
   currency: string;
 }
 
@@ -75,6 +78,10 @@ interface ManagerDashboardProps {
   products: Product[];
   sales: SaleRecord[];
   expenses?: ExpenseRecord[];
+  theme?: AppTheme;
+  font?: AppFont;
+  onChangeTheme?: (theme: AppTheme) => void;
+  onChangeFont?: (font: AppFont) => void;
   onSelectOwnedStore: (storeId: string) => void;
   onExitToTerminal: () => void;
   onOpenTill?: () => void;
@@ -101,6 +108,11 @@ interface ManagerDashboardProps {
     quantityToAdd: number
   ) => void;
   onResetDemoData: () => void;
+  onDeleteStore?: (storeId: string) => void;
+  onUpdateStorePaymentMethods?: (
+    storeId: string,
+    methods: PaymentMethod[]
+  ) => void;
   onRegisterNewStore: () => void;
   onAssignAssistantManagers: (
     assignments: Array<{
@@ -136,6 +148,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   products,
   sales,
   expenses = [],
+  theme = 'dark',
+  font = 'dm-sans',
+  onChangeTheme,
+  onChangeFont,
   onSelectOwnedStore,
   onExitToTerminal,
   onOpenTill,
@@ -146,6 +162,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   onUpdateProduct,
   onRestockProduct,
   onResetDemoData,
+  onDeleteStore,
+  onUpdateStorePaymentMethods,
   onRegisterNewStore,
   onAssignAssistantManagers,
   onUpdateStoreTarget,
@@ -160,7 +178,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [showDrawerCountInput, setShowDrawerCountInput] = useState(false);
   const [countedCashStr, setCountedCashStr] = useState('');
 
-  // Quick Action Modals & Settings Modal state
+  // Quick Action Modals & Settings Page state
   const [showQuickRestockModal, setShowQuickRestockModal] = useState(false);
   const [quickRestockScopeKey, setQuickRestockScopeKey] = useState('');
   const [quickRestockProductId, setQuickRestockProductId] = useState('');
@@ -177,12 +195,20 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [expenseScopeKey, setExpenseScopeKey] = useState('');
   const [expenseError, setExpenseError] = useState('');
 
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [confirmResetDemo, setConfirmResetDemo] = useState(false);
+  const [settingsDailyTarget, setSettingsDailyTarget] = useState(() =>
+    String(storeConfig.dailyTarget ?? 0)
+  );
+  const [settingsSavedMsg, setSettingsSavedMsg] = useState('');
+  const [deleteTargetStoreId, setDeleteTargetStoreId] = useState(activeStoreId);
+  const [confirmDeleteStore, setConfirmDeleteStore] = useState(false);
 
   useEffect(() => {
     setOverviewScopeSelection((prev) => (prev === 'all' ? 'all' : activeStoreId));
-  }, [activeStoreId]);
+    setSettingsDailyTarget(String(storeConfig.dailyTarget ?? 0));
+    setDeleteTargetStoreId(activeStoreId);
+    setConfirmDeleteStore(false);
+  }, [activeStoreId, storeConfig.dailyTarget]);
 
   // Branch that this logged-in manager belongs to
   const managerBranch = useMemo(
@@ -192,6 +218,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
   // Dynamic scopes across all stores/branches the logged-in manager oversees
   const comparisonScopes = useMemo<ComparisonScope[]>(() => {
+    const defaultMethods: PaymentMethod[] = ['Cash', 'Mobile Money', 'Card'];
     if (assistantManager) {
       return [
         {
@@ -205,6 +232,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           expenses,
           workers,
           assistantManagers,
+          acceptedPaymentMethods:
+            managerBranch.acceptedPaymentMethods ??
+            storeConfig.acceptedPaymentMethods ??
+            defaultMethods,
           currency: storeConfig.currency,
         },
       ];
@@ -224,6 +255,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           expenses: st.expenses ?? [],
           workers: st.workers,
           assistantManagers: st.assistantManagers ?? [],
+          acceptedPaymentMethods:
+            br.acceptedPaymentMethods ??
+            st.storeConfig.acceptedPaymentMethods ??
+            defaultMethods,
           currency: st.storeConfig.currency,
         });
       }
@@ -238,6 +273,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     expenses,
     workers,
     assistantManagers,
+    storeConfig.acceptedPaymentMethods,
     storeConfig.currency,
     managerOwnedStores,
   ]);
@@ -542,7 +578,20 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     [overviewTodaysSales]
   );
 
-  // Payment breakdown (Cash vs Mobile Money vs Expenses) for expandable Revenue detail & Cash-Up card
+  // Accepted payment methods configured by manager for the active Overview scope(s)
+  const overviewAcceptedPaymentMethods = useMemo<PaymentMethod[]>(() => {
+    const order: PaymentMethod[] = ['Cash', 'Mobile Money', 'Card', 'Credit'];
+    const enabled = new Set<PaymentMethod>();
+    for (const sc of overviewIncludedScopes) {
+      for (const method of sc.acceptedPaymentMethods) {
+        enabled.add(method);
+      }
+    }
+    const list = order.filter((m) => enabled.has(m));
+    return list.length > 0 ? list : ['Cash'];
+  }, [overviewIncludedScopes]);
+
+  // Payment breakdown (Cash vs Mobile Money vs Card vs Credit vs Expenses)
   const overviewPaymentBreakdown = useMemo(() => {
     let cashTotal = 0;
     let cashCount = 0;
@@ -551,7 +600,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     let mtnTotal = 0;
     let airtelTotal = 0;
     let cardTotal = 0;
+    let cardCount = 0;
     let creditTotal = 0;
+    let creditCount = 0;
     let unitsSold = 0;
 
     for (const { sale } of overviewTodaysSales) {
@@ -571,8 +622,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         }
       } else if (sale.paymentMethod === 'Card') {
         cardTotal += sale.totalAmount;
+        cardCount += 1;
       } else if (sale.paymentMethod === 'Credit') {
         creditTotal += sale.totalAmount;
+        creditCount += 1;
       }
     }
 
@@ -599,7 +652,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       mtnTotal,
       airtelTotal,
       cardTotal,
+      cardCount,
       creditTotal,
+      creditCount,
       unitsSold,
       cashDrawerExpenses,
       momoExpenses,
@@ -1328,7 +1383,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-black text-[#F5F5F7] flex flex-col">
+    <div className="min-h-dvh bg-black text-[#F5F5F7] flex flex-col">
       {/* Clean Apple Top Navigation */}
       <header className="border-b border-white/[0.08] bg-black/80 backdrop-blur-xl sticky top-0 z-30">
         <div className="max-w-[1280px] mx-auto px-4 sm:px-6 h-12 sm:h-14 flex items-center justify-between gap-4 sm:gap-6">
@@ -1409,7 +1464,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         </nav>
       </div>
 
-      <main className="flex-1 max-w-[1280px] w-full mx-auto px-3.5 sm:px-6 pt-5 pb-36 sm:pt-10 sm:pb-32 space-y-6 sm:space-y-10">
+      <main className="flex-1 max-w-[1280px] w-full mx-auto px-3.5 sm:px-6 pt-5 pb-6 sm:pt-8 sm:pb-8 space-y-6 sm:space-y-8">
         {/* TAB 1: OVERVIEW */}
         {activeTab === 'overview' && (
           <>
@@ -2186,9 +2241,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               )}
             </section>
 
-            {/* Cash-Up / Shift Reconciliation Card */}
+            {/* Payment Breakdown Card (shows only manager-selected payment methods) */}
             <section
-              aria-label="Cash-up and shift reconciliation"
+              aria-label="Payment breakdown"
               className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-6 space-y-4"
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -2198,79 +2253,131 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   </div>
                   <div className="min-w-0">
                     <h2 className="text-sm sm:text-base font-display font-semibold text-white truncate">
-                      Cash-Up &amp; Shift Reconciliation
+                      Payment Breakdown
                     </h2>
                     <p className="text-[11px] sm:text-xs text-[#86868B] truncate">
-                      Verify cash drawer against Mobile Money before closing ({overviewHeaderInfo.title})
+                      Expected totals for selected payment methods ({overviewHeaderInfo.title})
                     </p>
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowDrawerCountInput((prev) => !prev);
-                    if (showDrawerCountInput) setCountedCashStr('');
-                  }}
-                  className="rounded-xl border border-white/[0.12] bg-black/40 px-3 py-1.5 text-xs font-medium text-white hover:border-white/[0.25] transition-colors self-start sm:self-auto whitespace-nowrap"
-                >
-                  {showDrawerCountInput ? 'Hide Drawer Count' : 'Count Drawer'}
-                </button>
+                {overviewAcceptedPaymentMethods.includes('Cash') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowDrawerCountInput((prev) => !prev);
+                      if (showDrawerCountInput) setCountedCashStr('');
+                    }}
+                    className="rounded-xl border border-white/[0.12] bg-black/40 px-3 py-1.5 text-xs font-medium text-white hover:border-white/[0.25] transition-colors self-start sm:self-auto whitespace-nowrap"
+                  >
+                    {showDrawerCountInput ? 'Hide Drawer Count' : 'Count Drawer'}
+                  </button>
+                )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="rounded-xl border border-white/[0.07] bg-black/30 p-3.5 sm:p-4">
-                  <span className="text-[11px] sm:text-xs text-[#86868B] block">
-                    Expected Cash in Drawer
-                  </span>
-                  <span className="font-mono text-lg sm:text-xl font-semibold text-white tabular-nums mt-1 block truncate">
-                    {formatCurrency(
-                      overviewPaymentBreakdown.expectedCashInDrawer,
-                      storeConfig.currency
-                    )}
-                  </span>
-                  <span className="text-[11px] text-[#86868B] mt-1 block">
-                    {overviewPaymentBreakdown.cashCount}{' '}
-                    {overviewPaymentBreakdown.cashCount === 1 ? 'cash order' : 'cash orders'}
-                    {overviewPaymentBreakdown.cashDrawerExpenses > 0
-                      ? ` · -${formatCurrency(
-                          overviewPaymentBreakdown.cashDrawerExpenses,
-                          storeConfig.currency
-                        )} drawer expenses`
-                      : ''}
-                  </span>
-                </div>
+              <div
+                className={`grid gap-3 ${
+                  overviewAcceptedPaymentMethods.length === 1
+                    ? 'grid-cols-1'
+                    : overviewAcceptedPaymentMethods.length === 2
+                    ? 'grid-cols-1 sm:grid-cols-2'
+                    : overviewAcceptedPaymentMethods.length === 3
+                    ? 'grid-cols-1 sm:grid-cols-3'
+                    : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+                }`}
+              >
+                {overviewAcceptedPaymentMethods.includes('Cash') && (
+                  <div className="rounded-xl border border-white/[0.07] bg-black/30 p-3.5 sm:p-4">
+                    <span className="text-[11px] sm:text-xs text-[#86868B] block">
+                      Expected Cash
+                    </span>
+                    <span className="font-mono text-lg sm:text-xl font-semibold text-white tabular-nums mt-1 block truncate">
+                      {formatCurrency(
+                        overviewPaymentBreakdown.expectedCashInDrawer,
+                        storeConfig.currency
+                      )}
+                    </span>
+                    <span className="text-[11px] text-[#86868B] mt-1 block">
+                      {overviewPaymentBreakdown.cashCount}{' '}
+                      {overviewPaymentBreakdown.cashCount === 1 ? 'cash order' : 'cash orders'}
+                      {overviewPaymentBreakdown.cashDrawerExpenses > 0
+                        ? ` · -${formatCurrency(
+                            overviewPaymentBreakdown.cashDrawerExpenses,
+                            storeConfig.currency
+                          )} drawer expenses`
+                        : ''}
+                    </span>
+                  </div>
+                )}
 
-                <div className="rounded-xl border border-white/[0.07] bg-black/30 p-3.5 sm:p-4">
-                  <span className="text-[11px] sm:text-xs text-[#86868B] block">
-                    Mobile Money Received
-                  </span>
-                  <span className="font-mono text-lg sm:text-xl font-semibold text-white tabular-nums mt-1 block truncate">
-                    {formatCurrency(
-                      overviewPaymentBreakdown.momoTotal,
-                      storeConfig.currency
-                    )}
-                  </span>
-                  <span className="text-[11px] text-[#86868B] mt-1 block truncate">
-                    {overviewPaymentBreakdown.mtnTotal > 0 ||
-                    overviewPaymentBreakdown.airtelTotal > 0
-                      ? `MTN ${formatCurrency(
-                          overviewPaymentBreakdown.mtnTotal,
-                          storeConfig.currency
-                        )} · Airtel ${formatCurrency(
-                          overviewPaymentBreakdown.airtelTotal,
-                          storeConfig.currency
-                        )}`
-                      : `${overviewPaymentBreakdown.momoCount} ${
-                          overviewPaymentBreakdown.momoCount === 1
-                            ? 'MoMo order'
-                            : 'MoMo orders'
-                        }`}
-                  </span>
-                </div>
+                {overviewAcceptedPaymentMethods.includes('Mobile Money') && (
+                  <div className="rounded-xl border border-white/[0.07] bg-black/30 p-3.5 sm:p-4">
+                    <span className="text-[11px] sm:text-xs text-[#86868B] block">
+                      Mobile Money
+                    </span>
+                    <span className="font-mono text-lg sm:text-xl font-semibold text-white tabular-nums mt-1 block truncate">
+                      {formatCurrency(
+                        overviewPaymentBreakdown.momoTotal,
+                        storeConfig.currency
+                      )}
+                    </span>
+                    <span className="text-[11px] text-[#86868B] mt-1 block truncate">
+                      {overviewPaymentBreakdown.mtnTotal > 0 ||
+                      overviewPaymentBreakdown.airtelTotal > 0
+                        ? `MTN ${formatCurrency(
+                            overviewPaymentBreakdown.mtnTotal,
+                            storeConfig.currency
+                          )} · Airtel ${formatCurrency(
+                            overviewPaymentBreakdown.airtelTotal,
+                            storeConfig.currency
+                          )}`
+                        : `${overviewPaymentBreakdown.momoCount} ${
+                            overviewPaymentBreakdown.momoCount === 1
+                              ? 'MoMo order'
+                              : 'MoMo orders'
+                          }`}
+                    </span>
+                  </div>
+                )}
+
+                {overviewAcceptedPaymentMethods.includes('Card') && (
+                  <div className="rounded-xl border border-white/[0.07] bg-black/30 p-3.5 sm:p-4">
+                    <span className="text-[11px] sm:text-xs text-[#86868B] block">
+                      Card
+                    </span>
+                    <span className="font-mono text-lg sm:text-xl font-semibold text-white tabular-nums mt-1 block truncate">
+                      {formatCurrency(
+                        overviewPaymentBreakdown.cardTotal,
+                        storeConfig.currency
+                      )}
+                    </span>
+                    <span className="text-[11px] text-[#86868B] mt-1 block">
+                      {overviewPaymentBreakdown.cardCount}{' '}
+                      {overviewPaymentBreakdown.cardCount === 1 ? 'card order' : 'card orders'}
+                    </span>
+                  </div>
+                )}
+
+                {overviewAcceptedPaymentMethods.includes('Credit') && (
+                  <div className="rounded-xl border border-white/[0.07] bg-black/30 p-3.5 sm:p-4">
+                    <span className="text-[11px] sm:text-xs text-[#86868B] block">
+                      Credit
+                    </span>
+                    <span className="font-mono text-lg sm:text-xl font-semibold text-white tabular-nums mt-1 block truncate">
+                      {formatCurrency(
+                        overviewPaymentBreakdown.creditTotal,
+                        storeConfig.currency
+                      )}
+                    </span>
+                    <span className="text-[11px] text-[#86868B] mt-1 block">
+                      {overviewPaymentBreakdown.creditCount}{' '}
+                      {overviewPaymentBreakdown.creditCount === 1 ? 'credit order' : 'credit orders'}
+                    </span>
+                  </div>
+                )}
               </div>
 
-              {showDrawerCountInput && (
+              {overviewAcceptedPaymentMethods.includes('Cash') && showDrawerCountInput && (
                 <div className="pt-3 border-t border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 flex-1 max-w-sm">
                     <label
@@ -3370,20 +3477,361 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           />
         )}
 
-        {/* Clean Footer with discreet Settings entry and breathing room for floating AI bubble */}
-        <footer className="pt-6 pb-8 pr-16 sm:pr-20 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-4 text-xs text-[#6E6E73]">
+        {/* TAB 6: MANAGER SETTINGS PAGE */}
+        {activeTab === 'settings' && (
+          <section aria-label="Manager settings" className="space-y-6 max-w-3xl">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('overview')}
+                  className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] mb-1.5 inline-flex items-center gap-1"
+                >
+                  ← Back to Overview
+                </button>
+                <h1 className="text-2xl sm:text-3xl font-display font-semibold tracking-[-0.025em] text-white">
+                  Settings
+                </h1>
+                <p className="text-xs text-[#86868B] mt-1">
+                  Appearance, payment methods, daily targets, and store management
+                </p>
+              </div>
+              {settingsSavedMsg && (
+                <span className="inline-flex items-center rounded-lg border border-[#30D158]/30 bg-[#30D158]/10 px-3 py-1.5 text-xs font-medium text-[#30D158] self-start sm:self-auto">
+                  {settingsSavedMsg}
+                </span>
+              )}
+            </div>
+
+            {/* Appearance: Theme & Font */}
+            <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-6 space-y-5">
+              <div>
+                <h2 className="text-sm sm:text-base font-display font-semibold text-white">
+                  Appearance
+                </h2>
+                <p className="text-xs text-[#86868B] mt-0.5">
+                  Customize workspace theme and typography
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <span className="block text-xs font-medium text-[#A1A1A6]">
+                  Theme
+                </span>
+                <div className="grid grid-cols-3 gap-2.5">
+                  {(
+                    [
+                      { id: 'dark', label: 'Dark' },
+                      { id: 'midnight', label: 'Midnight' },
+                      { id: 'light', label: 'Light' },
+                    ] as Array<{ id: AppTheme; label: string }>
+                  ).map((opt) => {
+                    const active = theme === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onChangeTheme?.(opt.id)}
+                        className={`rounded-xl px-3.5 py-2.5 text-xs font-medium border transition-colors ${
+                          active
+                            ? 'bg-[#0A84FF]/20 border-[#0A84FF] text-white'
+                            : 'bg-black/40 border-white/[0.1] text-[#A1A1A6] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <span className="block text-xs font-medium text-[#A1A1A6]">
+                  Font Style
+                </span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {(
+                    [
+                      { id: 'dm-sans', label: 'DM Sans' },
+                      { id: 'inter', label: 'Inter' },
+                      { id: 'poppins', label: 'Poppins' },
+                      { id: 'mono', label: 'Monospace' },
+                    ] as Array<{ id: AppFont; label: string }>
+                  ).map((opt) => {
+                    const active = font === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onChangeFont?.(opt.id)}
+                        className={`rounded-xl px-3.5 py-2.5 text-xs font-medium border transition-colors ${
+                          active
+                            ? 'bg-[#0A84FF]/20 border-[#0A84FF] text-white'
+                            : 'bg-black/40 border-white/[0.1] text-[#A1A1A6] hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Store Preferences & Accepted Payment Methods */}
+            <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-6 space-y-5">
+              <div>
+                <h2 className="text-sm sm:text-base font-display font-semibold text-white">
+                  Store &amp; Checkout Preferences
+                </h2>
+                <p className="text-xs text-[#86868B] mt-0.5">
+                  Active store: {storeConfig.storeName} ({storeConfig.location})
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <span className="block text-xs font-medium text-[#A1A1A6]">
+                  Accepted Payment Methods
+                </span>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  {(
+                    ['Cash', 'Mobile Money', 'Card', 'Credit'] as PaymentMethod[]
+                  ).map((method) => {
+                    const currentMethods =
+                      storeConfig.acceptedPaymentMethods ?? [
+                        'Cash',
+                        'Mobile Money',
+                        'Card',
+                      ];
+                    const enabled = currentMethods.includes(method);
+                    return (
+                      <button
+                        key={method}
+                        type="button"
+                        aria-pressed={enabled}
+                        onClick={() => {
+                          if (!onUpdateStorePaymentMethods) return;
+                          const next = enabled
+                            ? currentMethods.filter((m) => m !== method)
+                            : [...currentMethods, method];
+                          if (next.length === 0) return;
+                          onUpdateStorePaymentMethods(activeStoreId, next);
+                          setSettingsSavedMsg('Payment methods updated');
+                          window.setTimeout(() => setSettingsSavedMsg(''), 2500);
+                        }}
+                        className={`rounded-xl px-3 py-2.5 text-xs font-medium border transition-colors ${
+                          enabled
+                            ? 'bg-[#30D158]/15 border-[#30D158]/50 text-white'
+                            : 'bg-black/40 border-white/[0.1] text-[#86868B] hover:text-white'
+                        }`}
+                      >
+                        {method}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const parsed = Math.max(0, Math.round(Number(settingsDailyTarget) || 0));
+                  onUpdateStoreTarget(activeStoreId, parsed);
+                  setSettingsSavedMsg('Daily target saved');
+                  window.setTimeout(() => setSettingsSavedMsg(''), 2500);
+                }}
+                className="flex flex-col sm:flex-row sm:items-end gap-3"
+              >
+                <div className="flex-1 max-w-xs">
+                  <label
+                    htmlFor="settings-daily-target"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                  >
+                    Daily Revenue Target ({storeConfig.currency})
+                  </label>
+                  <input
+                    id="settings-daily-target"
+                    type="number"
+                    min="0"
+                    inputMode="numeric"
+                    value={settingsDailyTarget}
+                    onChange={(e) => setSettingsDailyTarget(e.target.value)}
+                    className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#0A84FF] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0077ED] self-start sm:self-auto"
+                >
+                  Save Target
+                </button>
+              </form>
+            </div>
+
+            {/* Data & Store Management (Manager Only) */}
+            <div className="rounded-2xl border border-[#FF453A]/25 bg-[#141416] p-4 sm:p-6 space-y-5">
+              <div>
+                <h2 className="text-sm sm:text-base font-display font-semibold text-white">
+                  Data &amp; Store Management
+                </h2>
+                <p className="text-xs text-[#86868B] mt-0.5">
+                  Reset sample data or permanently delete a store workspace
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
+                <div>
+                  <p className="text-xs font-semibold text-white">
+                    Reset Sample Data
+                  </p>
+                  <p className="text-[11px] text-[#86868B] mt-0.5">
+                    Clear sales and expenses or restore starter workspace defaults.
+                  </p>
+                </div>
+
+                {confirmResetDemo ? (
+                  <div className="flex items-center gap-3 shrink-0">
+                    <span className="text-xs text-[#A1A1A6]">Restore sample data?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onResetDemoData();
+                        setConfirmResetDemo(false);
+                        setSettingsSavedMsg('Sample data reset');
+                        window.setTimeout(() => setSettingsSavedMsg(''), 2500);
+                      }}
+                      className="text-xs text-[#FF453A] hover:underline font-semibold"
+                    >
+                      Confirm
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmResetDemo(false)}
+                      className="text-xs text-[#86868B] hover:text-white"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetDemo(true)}
+                    className="rounded-xl border border-white/[0.14] bg-black/40 px-3.5 py-2 text-xs font-medium text-white hover:border-white/[0.28] self-start sm:self-auto shrink-0"
+                  >
+                    Reset sample data
+                  </button>
+                )}
+              </div>
+
+              {onDeleteStore && (
+                <div className="space-y-3 pt-3 border-t border-white/[0.06]">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-[#FF453A]">
+                        Delete Store
+                      </p>
+                      <p className="text-[11px] text-[#86868B] mt-0.5">
+                        Permanently remove a store, its products, staff, and sales history.
+                      </p>
+                    </div>
+
+                    {managerOwnedStores.length > 1 && (
+                      <select
+                        aria-label="Select store to delete"
+                        value={deleteTargetStoreId}
+                        onChange={(e) => {
+                          setDeleteTargetStoreId(e.target.value);
+                          setConfirmDeleteStore(false);
+                        }}
+                        className="rounded-xl bg-black/60 border border-white/[0.12] px-3 py-2 text-xs text-white focus:outline-none focus:border-[#FF453A]"
+                      >
+                        {managerOwnedStores.map((st) => (
+                          <option key={st.id} value={st.id}>
+                            {st.storeConfig.storeName}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+
+                  {confirmDeleteStore ? (
+                    <div className="rounded-xl border border-[#FF453A]/35 bg-[#FF453A]/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <span className="text-xs text-white">
+                        Delete{' '}
+                        <strong>
+                          {managerOwnedStores.find((s) => s.id === deleteTargetStoreId)
+                            ?.storeConfig.storeName ?? storeConfig.storeName}
+                        </strong>{' '}
+                        permanently?
+                      </span>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const idToDelete = deleteTargetStoreId || activeStoreId;
+                            setConfirmDeleteStore(false);
+                            setActiveTab('overview');
+                            onDeleteStore(idToDelete);
+                          }}
+                          className="rounded-lg bg-[#FF453A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#FF3B30]"
+                        >
+                          Confirm Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteStore(false)}
+                          className="text-xs text-[#A1A1A6] hover:text-white"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteStore(true)}
+                      className="rounded-xl border border-[#FF453A]/35 bg-[#FF453A]/10 px-3.5 py-2 text-xs font-medium text-[#FF453A] hover:bg-[#FF453A]/20 transition-colors"
+                    >
+                      Delete Store
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Clean Footer with discreet Settings page link and right clearance for floating AI bubble */}
+        <footer className="pt-5 pb-2 pr-16 sm:pr-20 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-4 text-xs text-[#6E6E73]">
           <span>Point of Sale</span>
-          <button
-            type="button"
-            onClick={() => {
-              setConfirmResetDemo(false);
-              setShowSettingsModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 text-[#86868B] hover:text-white transition-colors"
-          >
-            <Settings className="h-3.5 w-3.5" />
-            Settings
-          </button>
+          {activeTab !== 'settings' ? (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmResetDemo(false);
+                setConfirmDeleteStore(false);
+                setActiveTab('settings');
+                window.scrollTo(0, 0);
+              }}
+              className="inline-flex items-center gap-1.5 text-[#86868B] hover:text-white transition-colors"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              Settings
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('overview');
+                window.scrollTo(0, 0);
+              }}
+              className="text-[#0A84FF] hover:text-[#409CFF] transition-colors font-medium"
+            >
+              Back to Overview
+            </button>
+          )}
         </footer>
       </main>
 
@@ -4393,109 +4841,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* Store Settings Modal (hosts Reset sample data away from main footer) */}
-      {showSettingsModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="store-settings-title"
-        >
-          <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
-              <h2
-                id="store-settings-title"
-                className="text-base font-semibold text-white"
-              >
-                Store Settings
-              </h2>
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmResetDemo(false);
-                  setShowSettingsModal(false);
-                }}
-                aria-label="Close Store Settings"
-                className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="p-5 sm:p-6 space-y-5 overflow-y-auto">
-              <div className="rounded-2xl border border-white/[0.08] bg-black/40 p-4 space-y-1.5">
-                <p className="text-xs font-medium text-[#86868B]">Active Store</p>
-                <p className="text-sm font-semibold text-white">
-                  {storeConfig.storeName}
-                </p>
-                <p className="text-xs text-[#86868B]">
-                  {storeConfig.location} · {storeConfig.currency} · {branches.length}{' '}
-                  {branches.length === 1 ? 'branch' : 'branches'}
-                </p>
-              </div>
-
-              <div className="rounded-2xl border border-[#FF453A]/20 bg-[#FF453A]/[0.05] p-4 space-y-3">
-                <div>
-                  <p className="text-xs font-semibold text-white">
-                    Demo &amp; Sample Data
-                  </p>
-                  <p className="text-[11px] text-[#86868B] mt-0.5">
-                    Restore sample stores, products, and staff if testing the workspace.
-                  </p>
-                </div>
-
-                {confirmResetDemo ? (
-                  <div className="flex items-center gap-3 pt-1">
-                    <span className="text-xs text-[#A1A1A6]">
-                      Restore sample data?
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onResetDemoData();
-                        setConfirmResetDemo(false);
-                        setShowSettingsModal(false);
-                      }}
-                      className="text-xs text-[#FF453A] hover:underline font-semibold"
-                    >
-                      Confirm
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmResetDemo(false)}
-                      className="text-xs text-[#86868B] hover:text-white"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmResetDemo(true)}
-                    className="rounded-xl border border-[#FF453A]/35 bg-[#FF453A]/10 px-3.5 py-2 text-xs font-medium text-[#FF453A] hover:bg-[#FF453A]/20 transition-colors"
-                  >
-                    Reset sample data
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end px-5 sm:px-6 py-4 border-t border-white/[0.08] bg-[#1C1C1E] shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmResetDemo(false);
-                  setShowSettingsModal(false);
-                }}
-                className="rounded-xl bg-white/[0.08] px-4 py-2 text-xs font-medium text-white hover:bg-white/[0.15]"
-              >
-                Done
-              </button>
-            </div>
           </div>
         </div>
       )}

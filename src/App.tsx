@@ -23,7 +23,9 @@ import {
   sortSalesNewestFirst,
 } from './utils/posStoreHelpers';
 import {
+  AppFont,
   AppScreen,
+  AppTheme,
   AssistantManager,
   CartItem,
   ExpenseRecord,
@@ -36,6 +38,36 @@ import {
 } from './types/pos';
 
 const STORAGE_KEY = 'pos_multi_store_state_v3';
+const PREFERENCES_KEY = 'pos_app_preferences_v1';
+
+interface AppPreferences {
+  theme: AppTheme;
+  font: AppFont;
+}
+
+function loadPreferences(): AppPreferences {
+  try {
+    const raw = localStorage.getItem(PREFERENCES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AppPreferences>;
+      const theme: AppTheme =
+        parsed.theme === 'light' || parsed.theme === 'midnight' || parsed.theme === 'dark'
+          ? parsed.theme
+          : 'dark';
+      const font: AppFont =
+        parsed.font === 'inter' ||
+        parsed.font === 'poppins' ||
+        parsed.font === 'mono' ||
+        parsed.font === 'dm-sans'
+          ? parsed.font
+          : 'dm-sans';
+      return { theme, font };
+    }
+  } catch {
+    // Ignore preference storage errors
+  }
+  return { theme: 'dark', font: 'dm-sans' };
+}
 
 interface PersistedState {
   stores: StoreWorkspace[];
@@ -95,6 +127,9 @@ function loadInitialState(): PersistedState {
 
 export default function App() {
   const [persisted, setPersisted] = useState<PersistedState>(() => loadInitialState());
+  const [preferences, setPreferences] = useState<AppPreferences>(() =>
+    loadPreferences()
+  );
   const [screen, setScreen] = useState<AppScreen>(() =>
     persisted.lastRegisteredStoreId ? 'lock' : 'signup'
   );
@@ -114,6 +149,41 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [persisted]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(PREFERENCES_KEY, JSON.stringify(preferences));
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    const root = document.documentElement;
+    root.dataset.theme = preferences.theme;
+    root.dataset.font = preferences.font;
+    root.classList.toggle('dark', preferences.theme !== 'light');
+
+    const fontStacks: Record<AppFont, { sans: string; display: string }> = {
+      'dm-sans': {
+        sans: "'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+        display: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+      },
+      inter: {
+        sans: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
+        display: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
+      },
+      poppins: {
+        sans: "'Poppins', -apple-system, BlinkMacSystemFont, sans-serif",
+        display: "'Poppins', -apple-system, BlinkMacSystemFont, sans-serif",
+      },
+      mono: {
+        sans: "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace",
+        display: "'JetBrains Mono', ui-monospace, SFMono-Regular, monospace",
+      },
+    };
+    const activeFonts = fontStacks[preferences.font];
+    root.style.setProperty('--font-sans', activeFonts.sans);
+    root.style.setProperty('--font-display', activeFonts.display);
+  }, [preferences]);
 
   const activeStore =
     persisted.stores.find((s) => s.id === activeStoreId) ?? persisted.stores[0];
@@ -659,6 +729,84 @@ export default function App() {
     }));
   };
 
+  const handleUpdateStorePaymentMethods = (
+    storeId: string,
+    acceptedPaymentMethods: PaymentMethod[],
+    acceptedMobileMoneyProviders?: ('MTN MoMo' | 'Airtel Money')[]
+  ) => {
+    const methods =
+      acceptedPaymentMethods.length > 0 ? acceptedPaymentMethods : (['Cash'] as PaymentMethod[]);
+    setPersisted((prev) => ({
+      ...prev,
+      stores: prev.stores.map((st) =>
+        st.id === storeId
+          ? {
+              ...st,
+              storeConfig: {
+                ...st.storeConfig,
+                acceptedPaymentMethods: methods,
+                ...(acceptedMobileMoneyProviders
+                  ? { acceptedMobileMoneyProviders }
+                  : {}),
+              },
+              branches: st.branches.map((br) => ({
+                ...br,
+                acceptedPaymentMethods: methods,
+                ...(acceptedMobileMoneyProviders
+                  ? { acceptedMobileMoneyProviders }
+                  : {}),
+              })),
+            }
+          : st
+      ),
+    }));
+  };
+
+  const handleDeleteStore = (storeId: string) => {
+    const target = persisted.stores.find((s) => s.id === storeId);
+    if (!target) return;
+    const mgrContact = target.manager.contact.trim().toLowerCase();
+    const remainingAll = persisted.stores.filter((s) => s.id !== storeId);
+    const remainingOwned = remainingAll.filter(
+      (s) => s.manager.contact.trim().toLowerCase() === mgrContact
+    );
+
+    if (remainingOwned.length > 0) {
+      const nextStore = remainingOwned[0];
+      setPersisted({
+        stores: remainingAll,
+        lastRegisteredStoreId: nextStore.id,
+      });
+      if (activeStoreId === storeId || !activeStoreId) {
+        setActiveStoreId(nextStore.id);
+        setActiveBranchId(nextStore.branches[0]?.id ?? null);
+      }
+      return;
+    }
+
+    if (remainingAll.length > 0) {
+      setPersisted({
+        stores: remainingAll,
+        lastRegisteredStoreId: remainingAll[0].id,
+      });
+      handleSignOut();
+      return;
+    }
+
+    const demo = createDemoStore();
+    setPersisted({
+      stores: [demo],
+      lastRegisteredStoreId: null,
+    });
+    setManagerOnTill(false);
+    setRegisteringUnderManager(false);
+    setActiveStoreId(null);
+    setActiveBranchId(null);
+    setActiveWorkerId(null);
+    setActiveAssistant(null);
+    setScreen('signup');
+  };
+
   if (screen === 'signup') {
     return (
       <ManagerSetupScreen
@@ -695,6 +843,8 @@ export default function App() {
           activeBranch.acceptedMobileMoneyProviders ??
           activeStore.storeConfig.acceptedMobileMoneyProviders
         }
+        theme={preferences.theme}
+        onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
         onLockTerminal={handleSignOut}
         onHoldCart={handleHoldCart}
         onDiscardHeldCart={handleDiscardHeldCart}
@@ -775,6 +925,8 @@ export default function App() {
           }
           roleSubtitle="Assistant Mgr"
           headerCenter={assistantHeaderSwitcher}
+          theme={preferences.theme}
+          onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
           onLockTerminal={handleSignOut}
           onHoldCart={handleHoldCart}
           onDiscardHeldCart={handleDiscardHeldCart}
@@ -793,6 +945,8 @@ export default function App() {
         assistantManagers={activeStore.assistantManagers}
         currency={activeStore.storeConfig.currency}
         headerCenter={assistantHeaderSwitcher}
+        theme={preferences.theme}
+        onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
         onSignOut={handleSignOut}
       />
     );
@@ -827,6 +981,8 @@ export default function App() {
           }
           roleSubtitle="Manager"
           exitLabel="Back to Dashboard"
+          theme={preferences.theme}
+          onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
           onLockTerminal={() => setManagerOnTill(false)}
           onHoldCart={handleHoldCart}
           onDiscardHeldCart={handleDiscardHeldCart}
@@ -849,6 +1005,10 @@ export default function App() {
         products={activeStore.products}
         sales={activeStore.sales}
         expenses={activeStore.expenses ?? []}
+        theme={preferences.theme}
+        font={preferences.font}
+        onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
+        onChangeFont={(font) => setPreferences((p) => ({ ...p, font }))}
         onSelectOwnedStore={(storeId) => {
           const target = persisted.stores.find((s) => s.id === storeId);
           setActiveStoreId(storeId);
@@ -863,6 +1023,8 @@ export default function App() {
         onRestockProduct={handleRestockProduct}
         onAddExpense={handleAddExpense}
         onResetDemoData={handleResetDemoData}
+        onDeleteStore={handleDeleteStore}
+        onUpdateStorePaymentMethods={handleUpdateStorePaymentMethods}
         onRegisterNewStore={handleRegisterNewStoreFromDashboard}
         onAssignAssistantManagers={handleAssignAssistantManagers}
         onUpdateStoreTarget={handleUpdateStoreTarget}

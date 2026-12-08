@@ -166,4 +166,7 @@ export interface StoreWorkspace {
   receiptCounter: number;
 }
 
+export type AppTheme = 'dark' | 'midnight' | 'light';
+export type AppFont = 'dm-sans' | 'inter' | 'poppins' | 'mono';
+
 export type AppScreen = 'signup' | 'lock' | 'worker' | 'assistant' | 'manager';

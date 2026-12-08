@@ -1042,7 +1042,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     expect(errors).toEqual([]);
   });
 
-  test('I. Manager Overview upgrades: Quick Actions, Profit & Expenses, Cash-Up Reconciliation, Date Filter, Open Till, Smart AI Nudges, Settings & Best Performing Store badge', async ({
+  test('I. Manager Overview upgrades: Payment Breakdown by setup methods, Quick Actions, Profit & Expenses, Date Filter, Settings page (Theme/Font/Delete Store), & Worker Theme-only Settings', async ({
     page,
   }) => {
     const errors: string[] = [];
@@ -1063,7 +1063,16 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(page.getByRole('heading', { name: 'Breakdown by Branch' })).toHaveCount(0);
     await expect(page.locator('footer').getByRole('button', { name: 'Reset sample data' })).toHaveCount(0);
 
-    // 1. Open Till / Sell -> complete Cash sale of 2x Fresh Sliced Bread (500g) (UGX 9,000 total, cost 6,400 -> profit 2,600)
+    // Ensure no excess empty scroll gap below Manager Dashboard footer
+    const bottomScrollGap = await page.evaluate(() => {
+      const footer = document.querySelector('footer');
+      if (!footer) return 999;
+      const footerBottomDoc = footer.getBoundingClientRect().bottom + window.scrollY;
+      return Math.max(0, document.documentElement.scrollHeight - footerBottomDoc);
+    });
+    expect(bottomScrollGap).toBeLessThanOrEqual(48);
+
+    // 1. Open Till / Sell -> complete Cash sale of 2x Fresh Sliced Bread (500g) (UGX 9,000 total, cost 6,800 -> profit 2,200)
     await page.getByRole('button', { name: 'Open Till / Sell' }).click();
     await expect(page.getByRole('button', { name: 'Back to Dashboard' })).toBeVisible();
 
@@ -1081,11 +1090,16 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await page.getByRole('button', { name: 'Back to Dashboard' }).click();
     await expect(page.getByRole('heading', { name: 'Nakasero Shop', level: 1 })).toBeVisible();
 
-    // Revenue = UGX 9,000, Profit = UGX 2,200 (cost 3,400 x 2 = 6,800), Expected Cash in Drawer = UGX 9,000
+    // Revenue = UGX 9,000, Profit = UGX 2,200, Payment Breakdown shows ONLY selected setup methods (Cash & Mobile Money, not Card/Credit)
     await expect(page.getByRole('button', { name: /Today's Revenue/i })).toContainText('UGX 9,000');
     await expect(page.getByRole('button', { name: /Today's Profit/i })).toContainText('UGX 2,200');
-    const cashUpSection = page.getByRole('region', { name: 'Cash-up and shift reconciliation' });
-    await expect(cashUpSection).toContainText('UGX 9,000');
+    const paymentBreakdownSection = page.getByRole('region', { name: 'Payment breakdown' });
+    await expect(paymentBreakdownSection.getByRole('heading', { name: 'Payment Breakdown' })).toBeVisible();
+    await expect(paymentBreakdownSection).toContainText('Expected Cash');
+    await expect(paymentBreakdownSection).toContainText('Mobile Money');
+    await expect(paymentBreakdownSection.getByText('Card', { exact: true })).toHaveCount(0);
+    await expect(paymentBreakdownSection.getByText('Credit', { exact: true })).toHaveCount(0);
+    await expect(paymentBreakdownSection).toContainText('UGX 9,000');
 
     // 2. Record Expense from Cash Drawer (UGX 1,000 boda) -> reduces Profit to UGX 1,200 and Expected Cash to UGX 8,000
     await page.getByRole('button', { name: 'Record Expense' }).click();
@@ -1097,14 +1111,14 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     await expect(page.getByRole('button', { name: /Today's Profit/i })).toContainText('UGX 1,200');
     await expect(page.getByRole('button', { name: /Today's Profit/i })).toContainText('After UGX 1,000 expenses');
-    await expect(cashUpSection).toContainText('UGX 8,000');
+    await expect(paymentBreakdownSection).toContainText('UGX 8,000');
 
-    // 3. Cash-Up drawer count reconciliation
-    await cashUpSection.getByRole('button', { name: 'Count Drawer' }).click();
-    await cashUpSection.locator('#counted-cash-input').fill('7500');
-    await expect(cashUpSection.getByText('Short by UGX 500')).toBeVisible();
-    await cashUpSection.locator('#counted-cash-input').fill('8000');
-    await expect(cashUpSection.getByText('Drawer Balanced')).toBeVisible();
+    // 3. Payment Breakdown drawer count reconciliation
+    await paymentBreakdownSection.getByRole('button', { name: 'Count Drawer' }).click();
+    await paymentBreakdownSection.locator('#counted-cash-input').fill('7500');
+    await expect(paymentBreakdownSection.getByText('Short by UGX 500')).toBeVisible();
+    await paymentBreakdownSection.locator('#counted-cash-input').fill('8000');
+    await expect(paymentBreakdownSection.getByText('Drawer Balanced')).toBeVisible();
 
     // 4. + Add Stock Quick Action increases stock of Fresh Sliced Bread (started 28 - 2 sold = 26; + 7 = 33)
     await page.getByRole('button', { name: '+ Add Stock' }).click();
@@ -1140,13 +1154,31 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(aiDialog.getByText(/Audit today's cash drawer & net profit/i)).toBeVisible();
     await aiDialog.getByLabel('Close window').click();
 
-    // 7. Settings dialog hosts Reset sample data
+    // 7. Settings page: Theme, Font Style, Accepted Payment Methods, Reset sample data & Delete Store
     await page.locator('footer').getByRole('button', { name: 'Settings' }).click();
-    const settingsDialog = page.getByRole('dialog', { name: 'Store Settings' });
-    await expect(settingsDialog.getByRole('button', { name: 'Reset sample data' })).toBeVisible();
-    await settingsDialog.getByRole('button', { name: 'Done' }).click();
+    const settingsPage = page.getByRole('region', { name: 'Manager settings' });
+    await expect(settingsPage).toBeVisible();
 
-    // 8. Register 2nd store -> Multi-store Breakdown shows Best Performing Store badge on Nakasero Shop
+    await settingsPage.getByRole('button', { name: 'Light', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
+    await settingsPage.getByRole('button', { name: 'Dark', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+
+    await settingsPage.getByRole('button', { name: 'Inter', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.font)).toBe('inter');
+    await settingsPage.getByRole('button', { name: 'DM Sans', exact: true }).click();
+
+    // Toggling Card in Settings updates Payment Breakdown on Overview
+    await settingsPage.getByRole('button', { name: 'Card', exact: true }).click();
+    await expect(settingsPage.getByRole('button', { name: 'Reset sample data' })).toBeVisible();
+    await settingsPage.getByRole('button', { name: /Back to Overview/ }).click();
+    await expect(paymentBreakdownSection.getByText('Card', { exact: true })).toBeVisible();
+
+    await page.locator('footer').getByRole('button', { name: 'Settings' }).click();
+    await settingsPage.getByRole('button', { name: 'Card', exact: true }).click();
+    await settingsPage.getByRole('button', { name: /Back to Overview/ }).click();
+
+    // 8. Register 2nd store -> Multi-store Breakdown shows Best Performing Store badge, then Delete Store removes 2nd store
     await page.getByRole('button', { name: 'Register New Store' }).click();
     await page.locator('#unit-primary-name').fill('Entebbe Branch');
     await page.locator('#unit-primary-location').fill('Entebbe Road');
@@ -1169,6 +1201,28 @@ test.describe('POS Live Browser Integration Workflows', () => {
     const breakdownHeading = page.getByRole('heading', { name: 'Breakdown by Branch' });
     await expect(breakdownHeading).toBeVisible();
     await expect(page.getByText('Best Performing Store')).toHaveCount(1);
+
+    // Delete 2nd store via Manager Settings page
+    await page.locator('footer').getByRole('button', { name: 'Settings' }).click();
+    await settingsPage.getByLabel('Select store to delete').selectOption({ label: 'Entebbe Branch' });
+    await settingsPage.getByRole('button', { name: 'Delete Store' }).click();
+    await settingsPage.getByRole('button', { name: 'Confirm Delete' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Nakasero Shop', level: 1 })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Breakdown by Branch' })).toHaveCount(0);
+
+    // 9. Worker login -> bottom Settings shows Theme ONLY (no Font Style, no Reset sample data, no Delete Store)
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsWorker(page, 'Nakasero Shop', 'Nakasero Market', '2233');
+    await page.locator('footer').getByRole('button', { name: 'Settings' }).click();
+    const workerAppearance = page.getByRole('region', { name: 'Appearance settings' });
+    await expect(workerAppearance).toBeVisible();
+    await expect(page.getByText('Font Style')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Reset sample data' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Delete Store' })).toHaveCount(0);
+    await workerAppearance.getByRole('button', { name: 'Midnight', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('midnight');
+    await workerAppearance.getByRole('button', { name: 'Dark', exact: true }).click();
 
     expect(errors).toEqual([]);
   });

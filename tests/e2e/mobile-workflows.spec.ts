@@ -605,30 +605,41 @@ for (const vp of MOBILE_VIEWPORTS) {
         await assertKeyButtonsAccessibleAndUnclipped(page, `${vp.name} Manager Tab ${tabLabel}`);
       }
 
-      // Verify Reset sample data is moved out of main footer into Settings, and Settings clears the floating AI button
+      // Verify Reset sample data is moved out of main footer into Settings, Settings clears AI FAB, and no excess empty scroll gap below footer
       await expect(page.locator('footer').getByRole('button', { name: 'Reset sample data' })).toHaveCount(0);
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
-      const fabClearance = await page.evaluate(() => {
+      const fabAndScrollClearance = await page.evaluate(() => {
+        const footer = document.querySelector('footer');
         const settingsBtn = Array.from(document.querySelectorAll('footer button')).find((b) =>
           b.textContent?.includes('Settings')
         );
         const fabBtn = document.querySelector('button[aria-label^="Open AI Management Assistant"]');
-        if (!settingsBtn || !fabBtn) return { ok: false };
+        if (!footer || !settingsBtn || !fabBtn) return { ok: false, deadGap: 999 };
         const a = settingsBtn.getBoundingClientRect();
         const b = fabBtn.getBoundingClientRect();
         const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
         const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-        return { ok: !(overlapX > 0 && overlapY > 0), aBottom: a.bottom, bTop: b.top };
+        const footerBottomDoc = footer.getBoundingClientRect().bottom + window.scrollY;
+        const scrollHeight = document.documentElement.scrollHeight;
+        const deadGap = Math.max(0, scrollHeight - footerBottomDoc);
+        return { ok: !(overlapX > 0 && overlapY > 0), deadGap };
       });
-      expect(fabClearance.ok, `${vp.name} Footer Settings overlaps AI FAB at bottom scroll`).toBe(true);
+      expect(fabAndScrollClearance.ok, `${vp.name} Footer Settings overlaps AI FAB at bottom scroll`).toBe(true);
+      expect(fabAndScrollClearance.deadGap, `${vp.name} Excess dead scroll gap below footer`).toBeLessThanOrEqual(48);
       await page.evaluate(() => window.scrollTo(0, 0));
 
-      // Verify Settings dialog fits viewport & contains Reset sample data
+      // Verify Manager Settings page fits viewport & contains Theme, Font, Reset sample data & Delete Store
       await page.locator('footer').getByRole('button', { name: 'Settings' }).tap();
-      await assertDialogFitsViewport(page, `${vp.name} Store Settings Dialog`);
-      await expect(page.getByRole('dialog').getByRole('button', { name: 'Reset sample data' })).toBeVisible();
-      await page.getByRole('dialog').getByRole('button', { name: 'Done' }).tap();
-      await expect(page.getByRole('dialog')).not.toBeVisible();
+      const mgrSettingsPage = page.getByRole('region', { name: 'Manager settings' });
+      await expect(mgrSettingsPage).toBeVisible();
+      await assertNoHorizontalOverflow(page, `${vp.name} Manager Settings Page`);
+      await assertKeyButtonsAccessibleAndUnclipped(page, `${vp.name} Manager Settings Page`);
+      await expect(mgrSettingsPage.getByRole('button', { name: 'Dark', exact: true })).toBeVisible();
+      await expect(mgrSettingsPage.getByRole('button', { name: 'DM Sans', exact: true })).toBeVisible();
+      await expect(mgrSettingsPage.getByRole('button', { name: 'Reset sample data' })).toBeVisible();
+      await expect(mgrSettingsPage.getByRole('button', { name: 'Delete Store' })).toBeVisible();
+      await mgrSettingsPage.getByRole('button', { name: /Back to Overview/ }).tap();
+      await expect(page.getByRole('region', { name: 'Payment breakdown' })).toBeVisible();
 
       // Verify AI Assistant drawer opens, fits mobile viewport, and closes cleanly
       await page.getByRole('button', { name: /^Open AI Management Assistant/ }).tap();
@@ -676,6 +687,18 @@ for (const vp of MOBILE_VIEWPORTS) {
         await page.getByRole('dialog').getByRole('button', { name: d, exact: true }).tap();
       }
       await expect(page.getByLabel('Search products manually')).toBeVisible();
+      // Worker Settings page allows changing Theme ONLY
+      await page.locator('footer').getByRole('button', { name: 'Settings' }).tap();
+      const workerSettings = page.getByRole('region', { name: 'Appearance settings' });
+      await expect(workerSettings).toBeVisible();
+      await expect(workerSettings.getByRole('button', { name: 'Light', exact: true })).toBeVisible();
+      await expect(page.getByText('Font Style')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Delete Store' })).toHaveCount(0);
+      await assertNoHorizontalOverflow(page, `${vp.name} Worker Settings Page`);
+      await workerSettings.getByRole('button', { name: 'Light', exact: true }).tap();
+      await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
+      await workerSettings.getByRole('button', { name: 'Dark', exact: true }).tap();
+      await page.getByRole('button', { name: /Back to Register/ }).tap();
       await page.getByRole('button', { name: 'Sign Out' }).click();
       await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
 
@@ -742,6 +765,14 @@ for (const vp of MOBILE_VIEWPORTS) {
         await assertNoHorizontalOverflow(page, `${vp.name} Assistant Tab ${label}`);
         await assertKeyButtonsAccessibleAndUnclipped(page, `${vp.name} Assistant Tab ${label}`);
       }
+
+      // Assistant Manager Settings page is Theme-only
+      await page.locator('footer').getByRole('button', { name: 'Settings' }).tap();
+      await expect(page.getByRole('region', { name: 'Appearance settings' })).toBeVisible();
+      await expect(page.getByText('Font Style')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Delete Store' })).toHaveCount(0);
+      await assertNoHorizontalOverflow(page, `${vp.name} Assistant Settings Page`);
+      await page.getByRole('button', { name: /Back to Store Progress/ }).tap();
 
       // Switch back to Checkout tab and Sign Out
       const mobileCheckoutTab = page.locator('.sm\\:hidden').getByRole('tab', { name: 'Checkout' });

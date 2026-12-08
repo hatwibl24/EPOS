@@ -7,10 +7,12 @@ import {
   Plus,
   Receipt,
   Search,
+  Settings,
   Trash2,
   X,
 } from 'lucide-react';
 import {
+  AppTheme,
   AssistantManager,
   Branch,
   CartItem,
@@ -50,6 +52,8 @@ interface CashierRegisterProps {
   roleSubtitle?: string;
   headerCenter?: React.ReactNode;
   exitLabel?: string;
+  theme?: AppTheme;
+  onChangeTheme?: (theme: AppTheme) => void;
   onLockTerminal: () => void;
   onHoldCart: (items: CartItem[], note: string) => void;
   onDiscardHeldCart: (heldCartId: string) => void;
@@ -62,7 +66,7 @@ interface CashierRegisterProps {
   }) => SaleRecord;
 }
 
-type RegisterView = 'register' | 'receipts';
+type RegisterView = 'register' | 'receipts' | 'settings';
 type ProviderPreset = 'MTN MoMo' | 'Airtel Money';
 
 const MtnLogo: React.FC = () => (
@@ -123,6 +127,8 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   roleSubtitle,
   headerCenter,
   exitLabel = 'Sign Out',
+  theme = 'dark',
+  onChangeTheme,
   onLockTerminal,
   onHoldCart,
   onDiscardHeldCart,
@@ -654,7 +660,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-black text-[#F5F5F7] flex flex-col">
+    <div className="min-h-dvh bg-black text-[#F5F5F7] flex flex-col">
       {/* Slim Minimalist Header */}
       <header className="border-b border-white/[0.08] bg-black/90 backdrop-blur-xl sticky top-0 z-30 shrink-0">
         <div className="w-full px-4 sm:px-6 h-12 flex items-center justify-between gap-3 sm:gap-4">
@@ -711,7 +717,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
       {/* REGISTER VIEW — Desktop Split-Pane + Mobile Checkout Ergonomics */}
       {activeView === 'register' ? (
         <>
-          <div className="flex-1 w-full grid grid-cols-1 lg:grid-cols-[1fr_340px] items-stretch pb-24 lg:pb-0">
+          <div className="flex-1 w-full grid grid-cols-1 lg:grid-cols-[1fr_340px] items-stretch pb-[68px] lg:pb-0">
             {/* Left Section: Search + Cart */}
             <div className="flex flex-col min-w-0">
               {/* Search + Unlisted Item Row */}
@@ -1229,6 +1235,22 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                   </>
                 )}
               </section>
+
+              {/* Mobile Footer inside Register left pane so it clears the sticky bottom bar without dead scroll space */}
+              <footer className="lg:hidden border-t border-white/[0.08] px-4 py-3 flex items-center justify-between gap-2 text-xs text-[#86868B]">
+                <span>{branch.name}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveView('settings');
+                    window.scrollTo(0, 0);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1A1A6] hover:text-white transition-colors whitespace-nowrap py-1"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  Settings
+                </button>
+              </footer>
             </div>
 
             {/* Desktop Right Payout Section — Visible at first glance, shifts naturally as cart expands */}
@@ -1535,7 +1557,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
             </aside>
           </div>
 
-          {/* Desktop Bottom Bar: My Receipts */}
+          {/* Desktop Bottom Bar: My Receipts + Settings */}
           <footer className="hidden lg:block border-t border-white/[0.08] bg-[#080809] shrink-0">
             <div className="w-full px-6 py-3 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 text-xs text-[#86868B]">
@@ -1560,14 +1582,27 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                 </span>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setActiveView('receipts')}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap"
-              >
-                My Receipts ({shiftSales.length})
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveView('settings');
+                    window.scrollTo(0, 0);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1A1A6] hover:text-white transition-colors whitespace-nowrap"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  Settings
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveView('receipts')}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap"
+                >
+                  My Receipts ({shiftSales.length})
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           </footer>
 
@@ -1944,7 +1979,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
             </div>
           )}
         </>
-      ) : (
+      ) : activeView === 'receipts' ? (
         /* MY RECEIPTS VIEW (Clean Page Sections, Read-Only for Worker) */
         <main className="flex-1 w-full flex flex-col">
           <div className="px-4 sm:px-6 py-5 sm:py-6 border-b border-white/[0.08]">
@@ -2124,6 +2159,82 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                 </table>
               </>
             )}
+          </section>
+
+          <footer className="border-t border-white/[0.08] px-4 sm:px-6 py-3 flex items-center justify-between gap-2 text-xs text-[#86868B]">
+            <span>{branch.name}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveView('settings');
+                window.scrollTo(0, 0);
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1A1A6] hover:text-white transition-colors whitespace-nowrap py-1"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              Settings
+            </button>
+          </footer>
+        </main>
+      ) : (
+        /* WORKER SETTINGS VIEW — Theme Only */
+        <main className="flex-1 max-w-2xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+          <div>
+            <button
+              type="button"
+              onClick={() => setActiveView('register')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors mb-2 py-1"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              Back to Register
+            </button>
+            <h1 className="text-2xl font-display font-semibold tracking-tight text-white">
+              Settings
+            </h1>
+            <p className="text-xs text-[#86868B] mt-1">
+              Customize your display theme for this terminal session.
+            </p>
+          </div>
+
+          <section
+            aria-label="Appearance settings"
+            className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5 sm:p-6 space-y-4"
+          >
+            <div>
+              <h2 className="text-sm font-display font-semibold text-white">
+                Theme
+              </h2>
+              <p className="text-xs text-[#86868B] mt-0.5">
+                Choose the colour mode that works best at your counter
+              </p>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2.5">
+              {(
+                [
+                  { id: 'dark', label: 'Dark' },
+                  { id: 'midnight', label: 'Midnight' },
+                  { id: 'light', label: 'Light' },
+                ] as const
+              ).map((opt) => {
+                const active = theme === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onChangeTheme?.(opt.id)}
+                    className={`min-h-[44px] rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors ${
+                      active
+                        ? 'border-[#0A84FF] bg-[#0A84FF]/15 text-white'
+                        : 'border-white/[0.08] bg-black/40 text-[#A1A1A6] hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </section>
         </main>
       )}
