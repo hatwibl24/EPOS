@@ -951,4 +951,76 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('H. Existing manager Register New Store uses 3 sections (Store Information, Checkout & Launch, Staff Setup)', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    // 1. Register initial store normally (full 5-step flow)
+    await registerStoreViaUI(page, {
+      managerName: 'Grace Nabwire',
+      managerEmail: 'grace.owner@example.com',
+      managerPhone: '0701122334',
+      managerPin: '4920',
+      storeName: 'Grace Primary',
+      location: 'Kampala Road',
+      workers: [{ name: 'Moses Ochieng', pin: '1357' }],
+    });
+
+    // 2. Click Register New Store from Manager Dashboard
+    await page.getByRole('button', { name: 'Register New Store' }).click();
+
+    // Must open directly at Step 1 of 3 · Store Information (skipping Section 1 Manager Details)
+    await expect(page.getByText('Step 1 of 3 · Store Information')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Store information' })).toBeVisible();
+    await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '3');
+    await expect(page.locator('#mgr-name')).toHaveCount(0);
+
+    // Fill Store 2 details
+    await page.locator('#unit-primary-name').fill('Grace Uptown');
+    await page.locator('#unit-primary-location').fill('Ntinda');
+    await page.locator('#unit-primary-emp').fill('1');
+    await page.locator('#unit-primary-goods').fill('35');
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    // Step 2 of 3 · Checkout & Launch
+    await expect(page.getByText('Step 2 of 3 · Checkout & Launch')).toBeVisible();
+    await expect(
+      page.getByRole('heading', { name: 'Checkout & launch setup' })
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Cash', exact: true }).click();
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    // Must jump directly to Step 3 of 3 · Staff Setup (skipping Section 4 Verify Email)
+    await expect(page.getByText('Step 3 of 3 · Staff Setup')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Lastly, your staff' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Verify email' })).toHaveCount(0);
+
+    // Verify Back from Staff Setup returns directly to Checkout & Launch (Step 2 of 3)
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(page.getByText('Step 2 of 3 · Checkout & Launch')).toBeVisible();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByText('Step 3 of 3 · Staff Setup')).toBeVisible();
+
+    // Complete Staff Setup
+    await page.getByLabel('Grace Uptown cashier 1 full name').fill('Sarah Namukasa');
+    await page.getByLabel('Grace Uptown cashier 1 4-digit PIN').fill('2468');
+    await page.getByRole('button', { name: 'Complete Setup' }).click();
+
+    // Multi-store assistant manager prompt appears; skip both prompts to land on new store dashboard
+    for (let i = 0; i < 2; i++) {
+      const skipBtn = page.getByRole('dialog').getByRole('button', { name: /Skip/ });
+      if (await skipBtn.isVisible().catch(() => false)) {
+        await skipBtn.click();
+      }
+    }
+
+    await expect(page.getByRole('heading', { name: 'Grace Uptown', level: 1 })).toBeVisible();
+    await expect(page.getByLabel('Switch store')).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });

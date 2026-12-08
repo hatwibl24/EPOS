@@ -286,7 +286,9 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 }) => {
   const isAddingStoreByManager = Boolean(existingManager);
 
-  const [phase, setPhase] = useState<1 | 2 | 3 | 4 | 5>(1);
+  const [phase, setPhase] = useState<1 | 2 | 3 | 4 | 5>(() =>
+    existingManager ? 2 : 1
+  );
 
   // Phase 1: Manager Details
   const [managerName, setManagerName] = useState(existingManager?.fullName ?? '');
@@ -364,7 +366,14 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   );
 
   const hasAnyStaffSlots = totalEmployeesRequested > 0;
-  const totalSteps = hasAnyStaffSlots ? 5 : 4;
+  const activePhases: Array<1 | 2 | 3 | 4 | 5> = useMemo(() => {
+    if (isAddingStoreByManager) {
+      return hasAnyStaffSlots ? [2, 3, 5] : [2, 3];
+    }
+    return hasAnyStaffSlots ? [1, 2, 3, 4, 5] : [1, 2, 3, 4];
+  }, [isAddingStoreByManager, hasAnyStaffSlots]);
+  const currentStepNumber = Math.max(1, activePhases.indexOf(phase) + 1);
+  const totalSteps = activePhases.length;
 
   const activePhase3Branch =
     allBranchUnits.find((b) => b.id === activePhase3BranchId) ?? primaryStore;
@@ -684,6 +693,15 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       }
     }
     setError('');
+    if (isAddingStoreByManager) {
+      if (!hasAnyStaffSlots) {
+        finishSignupSubmission([]);
+        return;
+      }
+      syncWorkerSlotsForBranches();
+      setPhase(5);
+      return;
+    }
     setPhase(4);
   };
 
@@ -1033,13 +1051,17 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   const handleBack = () => {
     setError('');
     if (phase === 5) {
-      setPhase(4);
+      setPhase(isAddingStoreByManager ? 3 : 4);
     } else if (phase === 4) {
       setPhase(3);
     } else if (phase === 3) {
       setPhase(2);
     } else if (phase === 2) {
-      setPhase(1);
+      if (isAddingStoreByManager && onCancelToDashboard) {
+        onCancelToDashboard();
+      } else {
+        setPhase(1);
+      }
     } else if (isAddingStoreByManager && onCancelToDashboard) {
       onCancelToDashboard();
     } else {
@@ -1251,9 +1273,9 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
           </div>
         </div>
 
-        {/* Top Row: Back (word in blue on top-left when phase > 1) & Sign in on Right */}
+        {/* Top Row: Back (word in blue on top-left when beyond first step) & Sign in / Dashboard on Right */}
         <div className="flex items-center justify-between gap-4">
-          {phase > 1 ? (
+          {currentStepNumber > 1 ? (
             <button
               type="button"
               onClick={handleBack}
@@ -1284,26 +1306,32 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
           )}
         </div>
 
-        {/* Segmented Horizontal Progress Bar (4 steps if 0 workers, 5 steps otherwise) */}
+        {/* Segmented Horizontal Progress Bar (3 steps when existing manager adds store, 5 on new signup) */}
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-[#9CA3AF]">
-              Step {phase} of {totalSteps} · {PHASE_LABELS[phase - 1]}
+              Step {currentStepNumber} of {totalSteps} · {PHASE_LABELS[phase - 1]}
             </span>
           </div>
 
           <div
             className={`grid gap-1.5 sm:gap-2 ${
-              hasAnyStaffSlots ? 'grid-cols-5' : 'grid-cols-4'
+              totalSteps === 5
+                ? 'grid-cols-5'
+                : totalSteps === 4
+                ? 'grid-cols-4'
+                : totalSteps === 3
+                ? 'grid-cols-3'
+                : 'grid-cols-2'
             }`}
             role="progressbar"
-            aria-valuenow={phase}
+            aria-valuenow={currentStepNumber}
             aria-valuemin={1}
             aria-valuemax={totalSteps}
-            aria-label={`Registration step ${phase} of ${totalSteps}`}
+            aria-label={`Registration step ${currentStepNumber} of ${totalSteps}`}
           >
             {Array.from({ length: totalSteps }, (_, idx) => idx + 1).map((step) => {
-              const filled = step <= phase;
+              const filled = step <= currentStepNumber;
               return (
                 <div
                   key={step}
@@ -1447,7 +1475,9 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                 Store information
               </h1>
               <p className="text-xs sm:text-sm text-[#9CA3AF]">
-                Set up your shop details, weekly sales target, and any extra branches.
+                {isAddingStoreByManager
+                  ? `Adding store #${existingManagerStores.length + 1} under ${existingManager?.fullName}. Set up your shop details, weekly sales target, and any extra branches.`
+                  : 'Set up your shop details, weekly sales target, and any extra branches.'}
               </p>
             </div>
 
@@ -2059,7 +2089,11 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               type="submit"
               className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.99] py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
             >
-              <span>Continue</span>
+              <span>
+                {isAddingStoreByManager && !hasAnyStaffSlots
+                  ? 'Complete Setup'
+                  : 'Continue'}
+              </span>
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </form>

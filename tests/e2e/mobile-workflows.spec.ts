@@ -681,23 +681,16 @@ for (const vp of MOBILE_VIEWPORTS) {
         await page.getByRole('dialog').getByRole('button', { name: d, exact: true }).tap();
       }
       await page.getByRole('button', { name: 'Register New Store' }).tap();
-      await expect(page.locator('#mgr-pin')).toBeDisabled();
-      await page.getByRole('button', { name: 'Continue' }).click();
+      await expect(page.getByText('Step 1 of 3 · Store Information')).toBeVisible();
       await page.locator('#unit-primary-name').fill('Nav Annex');
       await page.locator('#unit-primary-location').fill('Bugolobi');
       await page.locator('#unit-primary-emp').fill('1');
       await page.locator('#unit-primary-goods').fill('20');
       await page.getByRole('button', { name: 'Continue' }).click();
+      await expect(page.getByText('Step 2 of 3 · Checkout & Launch')).toBeVisible();
       await page.getByRole('button', { name: 'Cash', exact: true }).click();
       await page.getByRole('button', { name: 'Continue' }).click();
-      await page.getByRole('button', { name: 'Send code' }).click();
-      const otpBannerText = await page.locator('text=/\\d{3}-\\d{3}/').first().innerText();
-      const otpMatch = otpBannerText.match(/(\d{3})-(\d{3})/);
-      const otpDigits = `${otpMatch![1]}${otpMatch![2]}`;
-      for (let i = 0; i < 6; i++) {
-        await page.getByLabel(`Verification digit ${i + 1}`).fill(otpDigits[i]);
-      }
-      await page.getByRole('button', { name: 'Verify', exact: true }).click();
+      await expect(page.getByText('Step 3 of 3 · Staff Setup')).toBeVisible();
       await page.getByLabel('Nav Annex cashier 1 full name').fill('Paul Kato');
       await page.getByLabel('Nav Annex cashier 1 4-digit PIN').fill('8899');
       await page.getByRole('button', { name: 'Complete Setup' }).click();
