@@ -760,6 +760,9 @@ for (const vp of MOBILE_VIEWPORTS) {
       await mobileMgrNav.getByRole('button', { name: 'Inventory', exact: true }).tap();
       await expect(page.getByLabel('Filter inventory by store')).toBeVisible();
       await assertNoHorizontalOverflow(page, `${vp.name} Multi-Store Manager Inventory`);
+      await mobileMgrNav.getByRole('button', { name: 'Sales', exact: true }).tap();
+      await expect(page.getByLabel('Filter by store')).toBeVisible();
+      await assertNoHorizontalOverflow(page, `${vp.name} Multi-Store Manager Sales`);
 
       // Sign out and log in as Assistant Manager via Worker tab -> switch Checkout <-> Store Dashboard
       await page.getByRole('button', { name: 'Sign Out' }).click();

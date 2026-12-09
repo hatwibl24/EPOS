@@ -2,7 +2,7 @@ import React, { useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Printer, X } from 'lucide-react';
 import { Branch, SaleRecord } from '../types/pos';
-import { formatCurrency, formatDateTime } from '../utils/format';
+import { formatCurrency, formatDateTime, formatDayDate, formatTime } from '../utils/format';
 
 interface ReceiptModalProps {
   sale: SaleRecord | null;
@@ -147,8 +147,12 @@ function buildReceiptHtml(
           <span class="bold num">${escapeHtml(sale.receiptNumber)}</span>
         </div>
         <div class="row meta-row">
-          <span class="muted">Date &amp; Time</span>
-          <span class="num">${escapeHtml(formatDateTime(sale.createdAt))}</span>
+          <span class="muted">Day &amp; Date</span>
+          <span class="num">${escapeHtml(formatDayDate(sale.createdAt))}</span>
+        </div>
+        <div class="row meta-row">
+          <span class="muted">Time</span>
+          <span class="num">${escapeHtml(formatTime(sale.createdAt))}</span>
         </div>
         <div class="row meta-row">
           <span class="muted">Cashier</span>
@@ -231,9 +235,15 @@ const ReceiptPaperContent: React.FC<{
           </span>
         </div>
         <div className="flex justify-between gap-2">
-          <span className="text-neutral-600">Date &amp; Time</span>
+          <span className="text-neutral-600">Day &amp; Date</span>
           <span className="tabular-nums text-right">
-            {formatDateTime(sale.createdAt)}
+            {formatDayDate(sale.createdAt)}
+          </span>
+        </div>
+        <div className="flex justify-between gap-2">
+          <span className="text-neutral-600">Time</span>
+          <span className="tabular-nums text-right">
+            {formatTime(sale.createdAt)}
           </span>
         </div>
         <div className="flex justify-between gap-2">

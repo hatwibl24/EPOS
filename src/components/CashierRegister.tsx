@@ -25,6 +25,8 @@ import {
 import {
   formatCurrency,
   formatCurrencyDigits,
+  formatDateTime,
+  formatShortDayDateTime,
   formatTime,
   isSameDay,
   parseCurrencyInput,
@@ -2073,7 +2075,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                               {sale.receiptNumber}
                             </span>
                             <span className="text-[#86868B] tabular-nums">
-                              {formatTime(sale.createdAt)}
+                              {formatShortDayDateTime(sale.createdAt)}
                             </span>
                             <span className="text-[#86868B]">
                               · {paymentText}
@@ -2104,7 +2106,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                   <thead>
                     <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
                       <th className="py-3 px-6">Receipt #</th>
-                      <th className="py-3 px-4">Time</th>
+                      <th className="py-3 px-4">Day, Date &amp; Time</th>
                       <th className="py-3 px-4">Items</th>
                       <th className="py-3 px-4">Payment</th>
                       <th className="py-3 px-4 text-right">Total</th>
@@ -2133,7 +2135,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                             {sale.receiptNumber}
                           </td>
                           <td className="py-3 px-4 text-xs text-[#A1A1A6] tabular-nums whitespace-nowrap">
-                            {formatTime(sale.createdAt)}
+                            {formatDateTime(sale.createdAt)}
                           </td>
                           <td className="py-3 px-4 text-xs text-[#F5F5F7] max-w-xs truncate">
                             {itemCount} {itemCount === 1 ? 'item' : 'items'} —{' '}

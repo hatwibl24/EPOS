@@ -33,7 +33,6 @@ import {
   calculateMarginPercent,
   DateRangeFilter,
   formatCurrency,
-  formatDateTime,
   formatTime,
   isWithinDateRange,
 } from '../utils/format';
@@ -46,6 +45,7 @@ import { ReceiptModal } from './ReceiptModal';
 import { ManagementAnalysisTab } from './ManagementAnalysisTab';
 import { FloatingManagerAiChat } from './FloatingManagerAiChat';
 import { BrandMark } from './BrandMark';
+import { SalesTimelineSection } from './SalesTimelineSection';
 
 type ManagerTab = 'overview' | 'inventory' | 'team' | 'sales' | 'ma' | 'settings';
 type OverviewCardDetail = 'revenue' | 'profit' | 'orders' | 'lowStock' | null;
@@ -356,13 +356,22 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   useEffect(() => {
     if (!isMultiStore) {
       setInventoryScopeFilter('all');
-    } else if (
-      inventoryScopeFilter !== 'all' &&
-      !comparisonScopes.some((sc) => sc.key === inventoryScopeFilter)
-    ) {
-      setInventoryScopeFilter('all');
+      setSalesScopeFilter('all');
+    } else {
+      if (
+        inventoryScopeFilter !== 'all' &&
+        !comparisonScopes.some((sc) => sc.key === inventoryScopeFilter)
+      ) {
+        setInventoryScopeFilter('all');
+      }
+      if (
+        salesScopeFilter !== 'all' &&
+        !comparisonScopes.some((sc) => sc.key === salesScopeFilter)
+      ) {
+        setSalesScopeFilter('all');
+      }
     }
-  }, [isMultiStore, comparisonScopes, inventoryScopeFilter]);
+  }, [isMultiStore, comparisonScopes, inventoryScopeFilter, salesScopeFilter]);
 
   const openAssistantManagerModal = (targetStoreId?: string) => {
     const initial: Record<string, AssistantDraft> = {};
@@ -3378,142 +3387,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               </select>
             </div>
 
-            {/* Compact 2-Column Receipt Cards on Phones */}
-            <div className="md:hidden">
-              {filteredSales.length === 0 ? (
-                <div className="rounded-2xl border border-white/[0.08] bg-[#141416] py-10 px-4 text-center text-xs text-[#86868B]">
-                  No receipts match the selected filters
-                </div>
-              ) : (
-                <div className="grid grid-cols-2 gap-2.5">
-                  {filteredSales.map(({ sale, storeLabel }) => {
-                    const totalQty = sale.items.reduce(
-                      (sum, i) => sum + i.quantity,
-                      0
-                    );
-                    return (
-                      <button
-                        key={sale.id}
-                        type="button"
-                        onClick={() => setSelectedReceipt(sale)}
-                        className="text-left rounded-xl border border-white/[0.08] bg-[#141416] p-3 hover:bg-[#1C1C1E] transition-colors flex flex-col justify-between gap-2"
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="font-mono text-[11px] font-medium text-[#0A84FF] tabular-nums truncate">
-                            {sale.receiptNumber}
-                          </span>
-                          <span className="text-[10px] text-[#86868B] tabular-nums shrink-0">
-                            {formatTime(sale.createdAt)}
-                          </span>
-                        </div>
-
-                        <p className="font-mono text-sm font-semibold text-white tabular-nums truncate">
-                          {formatCurrency(sale.totalAmount, storeConfig.currency)}
-                        </p>
-
-                        <p className="text-[11px] text-[#A1A1A6] truncate">
-                          {totalQty} {totalQty === 1 ? 'item' : 'items'} ·{' '}
-                          {sale.items.map((i) => i.name).join(', ')}
-                        </p>
-
-                        <div className="flex items-center justify-between gap-1 pt-1.5 border-t border-white/[0.06] text-[10px] text-[#86868B]">
-                          <span className="truncate">
-                            {sale.workerName}
-                            {isMultiStore ? ` · ${storeLabel}` : ''}
-                          </span>
-                          <span className="shrink-0 text-[#F5F5F7]">
-                            {sale.paymentMethod === 'Mobile Money' &&
-                            sale.mobileMoneyProvider
-                              ? sale.mobileMoneyProvider.replace(' Money', '')
-                              : sale.paymentMethod}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* Desktop & Tablet Sales Table */}
-            <div className="hidden md:block rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
-                      <th className="py-3.5 px-6">Receipt</th>
-                      <th className="py-3.5 px-3">Date & Time</th>
-                      {isMultiStore && <th className="py-3.5 px-3">Store</th>}
-                      <th className="py-3.5 px-3">Cashier</th>
-                      <th className="py-3.5 px-3">Items</th>
-                      <th className="py-3.5 px-3">Payment</th>
-                      <th className="py-3.5 px-4 text-right">Total</th>
-                      <th className="py-3.5 px-6 text-right">
-                        <span className="sr-only">View</span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-white/[0.06] text-sm">
-                    {filteredSales.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={isMultiStore ? 8 : 7}
-                          className="py-12 text-center text-[#86868B]"
-                        >
-                          No receipts match the selected filters
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredSales.map(({ sale, storeLabel }) => {
-                        const totalQty = sale.items.reduce(
-                          (sum, i) => sum + i.quantity,
-                          0
-                        );
-                        return (
-                          <tr key={sale.id} className="hover:bg-white/[0.02]">
-                            <td className="py-3.5 px-6 font-mono text-xs font-medium text-white">
-                              {sale.receiptNumber}
-                            </td>
-                            <td className="py-3.5 px-3 text-xs text-[#A1A1A6] tabular-nums whitespace-nowrap">
-                              {formatDateTime(sale.createdAt)}
-                            </td>
-                            {isMultiStore && (
-                              <td className="py-3.5 px-3 text-[#F5F5F7] whitespace-nowrap">
-                                {storeLabel}
-                              </td>
-                            )}
-                            <td className="py-3.5 px-3 text-[#A1A1A6] whitespace-nowrap">
-                              {sale.workerName}
-                            </td>
-                            <td className="py-3.5 px-3 text-xs text-[#86868B] max-w-[200px] truncate">
-                              {totalQty} items ({sale.items.map((i) => i.name).join(', ')})
-                            </td>
-                            <td className="py-3.5 px-3 text-xs text-[#A1A1A6] whitespace-nowrap">
-                              {sale.paymentMethod === 'Mobile Money' &&
-                              sale.mobileMoneyProvider
-                                ? `Mobile Money (${sale.mobileMoneyProvider})`
-                                : sale.paymentMethod}
-                            </td>
-                            <td className="py-3.5 px-4 text-right font-mono font-medium text-white tabular-nums whitespace-nowrap">
-                              {formatCurrency(sale.totalAmount, storeConfig.currency)}
-                            </td>
-                            <td className="py-3.5 px-6 text-right">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedReceipt(sale)}
-                                className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] whitespace-nowrap"
-                              >
-                                View
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <SalesTimelineSection
+              items={filteredSales}
+              currency={storeConfig.currency}
+              showStoreColumn={isMultiStore}
+              emptyMessage="No receipts match the selected filters"
+              onSelectReceipt={setSelectedReceipt}
+            />
           </section>
         )}
 

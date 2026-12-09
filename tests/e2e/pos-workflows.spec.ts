@@ -1402,6 +1402,215 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('K. Sales History timeline: multi-store filter, Today to 3 days back expanded, Google Photos-style Year/Month/Day/Time archive drilldown & Receipt Day/Date/Time', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    // Register Store 1 and Store 2
+    await registerStoreViaUI(page, {
+      managerName: 'Sarah Kigozi',
+      managerEmail: 'sarah.timeline@example.com',
+      managerPhone: '0705889900',
+      managerPin: '4910',
+      storeName: 'Central Depot',
+      location: 'Kampala Central',
+      workers: [{ name: 'Moses Kato', pin: '1212' }],
+    });
+
+    await page.getByRole('button', { name: 'Register New Store' }).click();
+    await page.locator('#unit-primary-name').fill('West Annex');
+    await page.locator('#unit-primary-location').fill('Entebbe');
+    await page.locator('#unit-primary-emp').fill('1');
+    await page.locator('#unit-primary-goods').fill('20');
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByRole('button', { name: 'Cash', exact: true }).click();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByLabel('West Annex cashier 1 full name').fill('Brenda Namono');
+    await page.getByLabel('West Annex cashier 1 4-digit PIN').fill('2323');
+    await page.getByRole('button', { name: 'Complete Setup' }).click();
+
+    for (let i = 0; i < 2; i++) {
+      const skipBtn = page.getByRole('dialog').getByRole('button', { name: /Skip/ });
+      if (await skipBtn.isVisible().catch(() => false)) {
+        await skipBtn.click();
+      }
+    }
+
+    // Complete 1 live sale via Open Till / Sell to verify ReceiptModal shows Day & Date + Time
+    await page.getByRole('button', { name: 'Open Till / Sell' }).click();
+    await page.getByLabel('Search products manually').fill('Fresh Sliced Bread');
+    await page.getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ }).first().click();
+    await page.locator('#cash-tendered-input').fill('5000');
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+
+    const receiptModal = page.getByRole('dialog');
+    await expect(receiptModal).toContainText('Day & Date');
+    await expect(receiptModal).toContainText('Time');
+    await expect(receiptModal).toContainText(/\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun),/);
+    await receiptModal.getByRole('button', { name: 'New Sale' }).click();
+    await page.getByRole('button', { name: 'Back to Dashboard' }).click();
+
+    // Seed multi-day historical receipts (Yesterday, 2 days ago, 3 days ago, Last Week, Last Month, Last Year) across both stores
+    const nowInfo = await page.evaluate(() => {
+      const raw = localStorage.getItem('pos_multi_store_state_v3');
+      if (!raw) throw new Error('Missing persisted store state');
+      const state = JSON.parse(raw);
+
+      const now = new Date();
+      const mkIso = (daysAgo: number, hour: number, minute: number) => {
+        const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo, hour, minute, 0, 0);
+        return d.toISOString();
+      };
+      const prevMonthAnchor = new Date(now.getFullYear(), now.getMonth() - 1, 12, 14, 20, 0, 0);
+      const lastYearNum = now.getFullYear() - 1;
+      const lastYearLateIso = new Date(lastYearNum, 10, 18, 16, 40, 0, 0).toISOString(); // Nov 18 4:40 PM
+      const lastYearEarlyIso = new Date(lastYearNum, 10, 18, 9, 15, 0, 0).toISOString(); // Nov 18 9:15 AM
+      const lastYearMidIso = new Date(lastYearNum, 6, 10, 11, 5, 0, 0).toISOString(); // Jul 10
+
+      const central = state.stores.find((s: { storeConfig: { storeName: string } }) => s.storeConfig.storeName === 'Central Depot');
+      const west = state.stores.find((s: { storeConfig: { storeName: string } }) => s.storeConfig.storeName === 'West Annex');
+
+      const buildSale = (
+        store: typeof central,
+        receiptNumber: string,
+        createdAt: string,
+        itemName: string,
+        amount: number
+      ) => ({
+        id: `hist-${receiptNumber}`,
+        receiptNumber,
+        branchId: store.branches[0].id,
+        branchName: store.branches[0].name,
+        workerId: store.workers[0].id,
+        workerName: store.workers[0].fullName,
+        items: [
+          {
+            productId: store.products[0].id,
+            name: itemName,
+            quantity: 1,
+            unitPrice: amount,
+            subtotal: amount,
+          },
+        ],
+        totalAmount: amount,
+        paymentMethod: 'Cash',
+        amountTendered: amount,
+        changeDue: 0,
+        createdAt,
+      });
+
+      central.sales.push(
+        buildSale(central, 'POS-0998', mkIso(1, 15, 30), 'Yesterday Tea', 6000),
+        buildSale(central, 'POS-0997', mkIso(2, 11, 10), 'Two Days Back Sugar', 5500),
+        buildSale(central, 'POS-0996', mkIso(3, 10, 5), 'Three Days Back Flour', 7000),
+        buildSale(central, 'POS-0990', mkIso(7, 13, 45), 'Last Week Rice', 12000),
+        buildSale(central, 'POS-0985', prevMonthAnchor.toISOString(), 'Last Month Oil', 18000),
+        buildSale(central, 'POS-0912', lastYearLateIso, 'Last Year Afternoon Coffee', 15000),
+        buildSale(central, 'POS-0911', lastYearEarlyIso, 'Last Year Morning Bread', 4500),
+        buildSale(central, 'POS-0905', lastYearMidIso, 'Last Year July Salt', 2000)
+      );
+
+      west.sales.push(
+        buildSale(west, 'POS-2001', mkIso(1, 17, 0), 'West Yesterday Milk', 4000)
+      );
+
+      localStorage.setItem('pos_multi_store_state_v3', JSON.stringify(state));
+
+      const prevMonthLabel = prevMonthAnchor.toLocaleDateString('en-US', {
+        month: 'long',
+        year: 'numeric',
+      });
+      return { lastYearNum, prevMonthLabel };
+    });
+
+    await page.reload();
+    await loginAsManager(page, 'sarah.timeline@example.com', 'Central Depot', '4910');
+
+    // Open Manager Sales tab
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Sales' })
+      .click();
+
+    // Multi-store store filter defaults to All Stores
+    const storeFilter = page.getByLabel('Filter by store');
+    await expect(storeFilter).toBeVisible();
+    await expect(storeFilter).toHaveValue('all');
+
+    // Current day & 3 days back are displayed directly; older sales (>3 days) are grouped in Earlier History
+    const main = page.locator('main');
+    await expect(main.getByRole('heading', { name: 'Today' })).toBeVisible();
+    await expect(main.getByRole('heading', { name: 'Yesterday' })).toBeVisible();
+    await expect(main).toContainText('2 days ago');
+    await expect(main).toContainText('3 days ago');
+    await expect(main).toContainText('West Yesterday Milk');
+
+    // Older items are NOT dumped at root, instead grouped in Earlier History
+    await expect(main).not.toContainText('Last Year Afternoon Coffee');
+    const earlierSection = page.getByRole('region', { name: 'Earlier sales history' });
+    await expect(earlierSection).toBeVisible();
+    await expect(earlierSection).toContainText('Last Week');
+    await expect(earlierSection).toContainText('Last Month');
+    await expect(earlierSection).toContainText(`${nowInfo.lastYearNum} · Last Year`);
+
+    // Filter by store -> selecting West Annex shows ONLY West Yesterday Milk and hides Central Depot's archive
+    await storeFilter.selectOption({ label: 'West Annex' });
+    await expect(main).toContainText('West Yesterday Milk');
+    await expect(main).not.toContainText('Yesterday Tea');
+    await expect(earlierSection).toHaveCount(0);
+
+    // Switch back to All Stores
+    await storeFilter.selectOption('all');
+    await expect(earlierSection).toBeVisible();
+
+    // Quick drill into Last Week -> Days -> Receipts
+    await earlierSection.getByRole('button', { name: /Last Week/ }).click();
+    const archiveNav = page.getByRole('navigation', { name: 'Sales archive navigation' });
+    await expect(archiveNav).toContainText('Last Week');
+    await main.locator('button', { hasText: /1 receipt/ }).first().click();
+    await expect(main).toContainText('Last Week Rice');
+    await archiveNav.getByRole('button', { name: 'All Days' }).click();
+
+    // Google Photos-style drilldown: Year -> Month -> Day -> Receipts ordered by timestamp!
+    await earlierSection
+      .getByRole('button', { name: new RegExp(`${nowInfo.lastYearNum} · Last Year`) })
+      .click();
+    await expect(archiveNav).toContainText(`${nowInfo.lastYearNum} · Last Year`);
+    await expect(main).toContainText('November');
+    await expect(main).toContainText('July');
+
+    // Click November -> select Nov 18 -> verify 4:40 PM (POS-0912) is above 9:15 AM (POS-0911)
+    await main.getByRole('button', { name: /November/ }).click();
+    await expect(archiveNav).toContainText('November');
+    await main.getByRole('button', { name: /Nov 18/ }).click();
+    await expect(archiveNav).toContainText('Nov 18');
+
+    const nov18Rows = page.locator('tbody tr');
+    await expect(nov18Rows).toHaveCount(2);
+    await expect(nov18Rows.nth(0)).toContainText('POS-0912');
+    await expect(nov18Rows.nth(0)).toContainText('Last Year Afternoon Coffee');
+    await expect(nov18Rows.nth(1)).toContainText('POS-0911');
+    await expect(nov18Rows.nth(1)).toContainText('Last Year Morning Bread');
+
+    // Click row to open ReceiptModal and verify full Day & Date + Time are displayed
+    await nov18Rows.nth(0).click();
+    const archivedReceiptDialog = page.getByRole('dialog');
+    await expect(archivedReceiptDialog).toContainText('Receipt POS-0912');
+    await expect(archivedReceiptDialog).toContainText('Day & Date');
+    await expect(archivedReceiptDialog).toContainText(`Nov 18, ${nowInfo.lastYearNum}`);
+    await expect(archivedReceiptDialog).toContainText('Time');
+    await archivedReceiptDialog.getByRole('button', { name: 'Close', exact: true }).click();
+
+    // Navigate back via breadcrumb to All Days
+    await archiveNav.getByRole('button', { name: 'All Days' }).click();
+    await expect(main.getByRole('heading', { name: 'Today' })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });
 
 
