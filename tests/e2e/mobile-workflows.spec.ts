@@ -605,6 +605,14 @@ for (const vp of MOBILE_VIEWPORTS) {
         await assertKeyButtonsAccessibleAndUnclipped(page, `${vp.name} Manager Tab ${tabLabel}`);
       }
 
+      // Verify M&A date filter, Slow-Moving / Dead Stock card, and Log Expense modal fit viewport
+      await expect(page.getByRole('group', { name: 'Analysis date filter' })).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Slow-Moving / Dead Stock' })).toBeVisible();
+      await page.getByRole('button', { name: 'Log Expense' }).tap();
+      await assertDialogFitsViewport(page, `${vp.name} M&A Log Expense Modal`);
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).tap();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+
       // Verify Reset sample data is moved out of main footer into Settings, Settings clears AI FAB, and no excess empty scroll gap below footer
       await expect(page.locator('footer').getByRole('button', { name: 'Reset sample data' })).toHaveCount(0);
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));

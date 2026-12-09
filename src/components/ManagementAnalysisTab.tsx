@@ -4,8 +4,16 @@ import {
   ArrowLeft,
   CheckCircle2,
   ClipboardCheck,
+  Plus,
+  X,
 } from 'lucide-react';
-import { SaleRecord, StoreWorkspace } from '../types/pos';
+import {
+  ExpenseCategory,
+  ExpenseRecord,
+  ExpenseSource,
+  SaleRecord,
+  StoreWorkspace,
+} from '../types/pos';
 import {
   formatCurrency,
   formatDateTime,
@@ -17,18 +25,57 @@ import {
   sortSalesNewestFirst,
 } from '../utils/posStoreHelpers';
 
+export type AnalysisDateRange = 'today' | '7d' | '30d' | 'all';
+
+const DATE_RANGE_OPTIONS: Array<{
+  id: AnalysisDateRange;
+  label: string;
+  shortLabel: string;
+  periodDesc: string;
+}> = [
+  { id: 'today', label: 'Today', shortLabel: 'Today', periodDesc: 'today' },
+  { id: '7d', label: '7 Days', shortLabel: '7 Days', periodDesc: 'last 7 days' },
+  { id: '30d', label: '30 Days', shortLabel: '30 Days', periodDesc: 'last 30 days' },
+  { id: 'all', label: 'All Time', shortLabel: 'All Time', periodDesc: 'all time' },
+];
+
+function isWithinAnalysisDateRange(
+  isoString: string,
+  range: AnalysisDateRange,
+  now: Date = new Date()
+): boolean {
+  if (range === 'all') return true;
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return false;
+  if (range === 'today') {
+    return isSameDay(isoString, now);
+  }
+  const daysBack = range === '7d' ? 6 : 29;
+  const start = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - daysBack,
+    0,
+    0,
+    0,
+    0
+  );
+  return d.getTime() >= start.getTime();
+}
+
 interface StoreAnalysisRow {
   storeId: string;
   storeName: string;
   location: string;
   currency: string;
-  todayRevenue: number;
-  allTimeRevenue: number;
-  estimatedProfit: number;
+  periodRevenue: number;
+  estGrossProfit: number;
+  periodExpenses: number;
+  netProfit: number;
   marginPercent: number;
-  todaySalesCount: number;
-  cashToday: number;
-  momoToday: number;
+  periodSalesCount: number;
+  cashInRange: number;
+  momoInRange: number;
   lowStockCount: number;
   stockValueRetail: number;
   booksBalanced: boolean;
@@ -39,12 +86,20 @@ interface StoreAnalysisRow {
 interface ManagementAnalysisTabProps {
   stores: StoreWorkspace[];
   defaultCurrency: string;
+  recorderName?: string;
+  onAddExpense?: (
+    expense: Omit<ExpenseRecord, 'id' | 'createdAt'>,
+    targetStoreId?: string
+  ) => void;
 }
 
 export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
   stores,
   defaultCurrency,
+  recorderName = 'Manager',
+  onAddExpense,
 }) => {
+  const [dateRange, setDateRange] = useState<AnalysisDateRange>('today');
   const [auditStoreId, setAuditStoreId] = useState<string | null>(null);
   const [auditPeriod, setAuditPeriod] = useState<'today' | 'all'>('today');
   const [auditPaymentFilter, setAuditPaymentFilter] = useState<
@@ -54,18 +109,54 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
     null
   );
 
-  const isMultiStore = stores.length > 1;
+  // Fallback local expenses state when parent callback is not wired
+  const [localExpensesByStore, setLocalExpensesByStore] = useState<
+    Array<{ storeId: string; expense: ExpenseRecord }>
+  >([]);
 
-  // Overview analytics for 1 or N owned stores
+  // Quick "+ Log Expense" modal state
+  const [showLogExpenseModal, setShowLogExpenseModal] = useState(false);
+  const [expenseStoreId, setExpenseStoreId] = useState<string>(
+    stores[0]?.id ?? ''
+  );
+  const [expenseCategory, setExpenseCategory] =
+    useState<ExpenseCategory>('Utilities / Yaka');
+  const [expenseDescription, setExpenseDescription] = useState('');
+  const [expenseAmount, setExpenseAmount] = useState('');
+  const [expensePaidFrom, setExpensePaidFrom] =
+    useState<ExpenseSource>('Cash Drawer');
+  const [expenseFormError, setExpenseFormError] = useState('');
+
+  const isMultiStore = stores.length > 1;
+  const activeRangeMeta =
+    DATE_RANGE_OPTIONS.find((opt) => opt.id === dateRange) ??
+    DATE_RANGE_OPTIONS[0];
+
+  // Unified expenses lookup per store (persisted store.expenses + local fallback)
+  const getStoreExpensesForRange = (st: StoreWorkspace): ExpenseRecord[] => {
+    const persisted = st.expenses ?? [];
+    const fallback = localExpensesByStore
+      .filter((entry) => entry.storeId === st.id)
+      .map((entry) => entry.expense);
+    return [...persisted, ...fallback].filter((exp) =>
+      isWithinAnalysisDateRange(exp.createdAt, dateRange)
+    );
+  };
+
+  // Overview analytics for 1 or N owned stores strictly filtered by dateRange
   const storeRows = useMemo<StoreAnalysisRow[]>(() => {
     return stores.map((st) => {
-      const todaySales = st.sales.filter((s) => isSameDay(s.createdAt));
-      const todayRevenue = todaySales.reduce((sum, s) => sum + s.totalAmount, 0);
-      const allTimeRevenue = st.sales.reduce((sum, s) => sum + s.totalAmount, 0);
-      const cashToday = todaySales
+      const periodSales = st.sales.filter((s) =>
+        isWithinAnalysisDateRange(s.createdAt, dateRange)
+      );
+      const periodRevenue = periodSales.reduce(
+        (sum, s) => sum + s.totalAmount,
+        0
+      );
+      const cashInRange = periodSales
         .filter((s) => s.paymentMethod === 'Cash')
         .reduce((sum, s) => sum + s.totalAmount, 0);
-      const momoToday = todaySales
+      const momoInRange = periodSales
         .filter((s) => s.paymentMethod === 'Mobile Money')
         .reduce((sum, s) => sum + s.totalAmount, 0);
 
@@ -78,9 +169,15 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
       let totalTrackedRevenue = 0;
       let mismatchCount = 0;
 
-      for (const sale of st.sales) {
-        const expectedChange = Math.max(0, sale.amountTendered - sale.totalAmount);
-        if (Math.abs(expectedChange - sale.changeDue) > 1) {
+      for (const sale of periodSales) {
+        const expectedChange = Math.max(
+          0,
+          sale.amountTendered - sale.totalAmount
+        );
+        if (
+          sale.amountTendered < sale.totalAmount ||
+          Math.abs(expectedChange - sale.changeDue) > 1
+        ) {
           mismatchCount += 1;
         }
         for (const item of sale.items) {
@@ -95,11 +192,18 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         }
       }
 
-      const estimatedProfit = Math.max(0, totalTrackedRevenue - totalCostOfSales);
+      const estGrossProfit = Math.max(
+        0,
+        totalTrackedRevenue - totalCostOfSales
+      );
+      const storeExpensesList = getStoreExpensesForRange(st);
+      const periodExpenses = storeExpensesList.reduce(
+        (sum, exp) => sum + exp.amount,
+        0
+      );
+      const netProfit = estGrossProfit - periodExpenses;
       const marginPercent =
-        totalTrackedRevenue > 0
-          ? Math.round((estimatedProfit / totalTrackedRevenue) * 100)
-          : 0;
+        periodRevenue > 0 ? Math.round((netProfit / periodRevenue) * 100) : 0;
 
       const lowStockProducts = st.products.filter((p) => {
         const stock = st.branches.reduce(
@@ -122,13 +226,14 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         storeName: st.storeConfig.storeName,
         location: st.storeConfig.location,
         currency: st.storeConfig.currency,
-        todayRevenue,
-        allTimeRevenue,
-        estimatedProfit,
+        periodRevenue,
+        estGrossProfit,
+        periodExpenses,
+        netProfit,
         marginPercent,
-        todaySalesCount: todaySales.length,
-        cashToday,
-        momoToday,
+        periodSalesCount: periodSales.length,
+        cashInRange,
+        momoInRange,
         lowStockCount: lowStockProducts.length,
         stockValueRetail,
         booksBalanced: mismatchCount === 0,
@@ -136,53 +241,56 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         assistantManagerName: st.assistantManagers?.[0]?.fullName ?? null,
       };
     });
-  }, [stores]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stores, dateRange, localExpensesByStore]);
 
   const summaryMetrics = useMemo(() => {
-    const todayRevenue = storeRows.reduce((s, r) => s + r.todayRevenue, 0);
-    const allTimeRevenue = storeRows.reduce((s, r) => s + r.allTimeRevenue, 0);
-    const estimatedProfit = storeRows.reduce((s, r) => s + r.estimatedProfit, 0);
-    const cashToday = storeRows.reduce((s, r) => s + r.cashToday, 0);
+    const totalRevenue = storeRows.reduce((s, r) => s + r.periodRevenue, 0);
+    const totalExpenses = storeRows.reduce((s, r) => s + r.periodExpenses, 0);
+    const estGrossProfit = storeRows.reduce((s, r) => s + r.estGrossProfit, 0);
+    const netProfit = estGrossProfit - totalExpenses;
     const lowStockCount = storeRows.reduce((s, r) => s + r.lowStockCount, 0);
     const totalSalesCount = storeRows.reduce(
-      (s, r) => s + r.todaySalesCount,
+      (s, r) => s + r.periodSalesCount,
       0
     );
     const stockValueRetail = storeRows.reduce(
       (s, r) => s + r.stockValueRetail,
       0
     );
-    const mismatchCount = storeRows.reduce((s, r) => s + r.mismatchCount, 0);
-    const marginPct =
-      allTimeRevenue > 0
-        ? Math.round((estimatedProfit / allTimeRevenue) * 100)
-        : 0;
-    const topStore =
-      [...storeRows].sort((a, b) => b.todayRevenue - a.todayRevenue)[0] ?? null;
+    const expensesCount = stores.reduce(
+      (count, st) => count + getStoreExpensesForRange(st).length,
+      0
+    );
+    const netMarginPct =
+      totalRevenue > 0 ? Math.round((netProfit / totalRevenue) * 100) : 0;
 
     return {
-      todayRevenue,
-      allTimeRevenue,
-      estimatedProfit,
-      cashToday,
+      totalRevenue,
+      totalExpenses,
+      expensesCount,
+      estGrossProfit,
+      netProfit,
+      netMarginPct,
       lowStockCount,
       totalSalesCount,
       stockValueRetail,
-      mismatchCount,
-      marginPct,
-      topStore,
     };
-  }, [storeRows]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storeRows, stores, dateRange, localExpensesByStore]);
 
-  const paymentBreakdown = useMemo(() => {
+  const paymentChannels = useMemo(() => {
     let cash = 0;
     let mtn = 0;
     let airtel = 0;
+    let card = 0;
     for (const st of stores) {
       for (const sale of st.sales) {
-        if (!isSameDay(sale.createdAt)) continue;
+        if (!isWithinAnalysisDateRange(sale.createdAt, dateRange)) continue;
         if (sale.paymentMethod === 'Cash') {
           cash += sale.totalAmount;
+        } else if (sale.paymentMethod === 'Card') {
+          card += sale.totalAmount;
         } else if (sale.mobileMoneyProvider === 'MTN MoMo') {
           mtn += sale.totalAmount;
         } else if (sale.mobileMoneyProvider === 'Airtel Money') {
@@ -190,8 +298,19 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         }
       }
     }
-    return { cash, mtn, airtel };
-  }, [stores]);
+    const grandTotal = cash + mtn + airtel + card;
+    const rows = [
+      { id: 'cash', label: 'Cash', amount: cash, color: '#30D158' },
+      { id: 'mtn', label: 'MTN MoMo', amount: mtn, color: '#FFCC00' },
+      { id: 'airtel', label: 'Airtel', amount: airtel, color: '#FF453A' },
+      { id: 'card', label: 'Bank Card', amount: card, color: '#0A84FF' },
+    ];
+    return rows.map((row) => ({
+      ...row,
+      sharePct:
+        grandTotal > 0 ? Math.round((row.amount / grandTotal) * 100) : 0,
+    }));
+  }, [stores, dateRange]);
 
   const categoryBreakdown = useMemo(() => {
     const map = new Map<
@@ -204,6 +323,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         st.products.map((p) => [p.name.trim().toLowerCase(), p.category])
       );
       for (const sale of st.sales) {
+        if (!isWithinAnalysisDateRange(sale.createdAt, dateRange)) continue;
         for (const item of sale.items) {
           const cat =
             (item.productId ? catById.get(item.productId) : undefined) ??
@@ -219,16 +339,22 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
     return Array.from(map.values())
       .sort((a, b) => b.revenue - a.revenue)
       .slice(0, 6);
-  }, [stores]);
+  }, [stores, dateRange]);
 
-  const staffPerformanceToday = useMemo(() => {
+  const staffPerformance = useMemo(() => {
     const map = new Map<
       string,
-      { key: string; name: string; storeName: string; sales: number; revenue: number }
+      {
+        key: string;
+        name: string;
+        storeName: string;
+        sales: number;
+        revenue: number;
+      }
     >();
     for (const st of stores) {
       for (const sale of st.sales) {
-        if (!isSameDay(sale.createdAt)) continue;
+        if (!isWithinAnalysisDateRange(sale.createdAt, dateRange)) continue;
         const canonicalId = resolveCanonicalStaffId(
           sale.workerId,
           st.workers,
@@ -249,7 +375,129 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
       }
     }
     return Array.from(map.values()).sort((a, b) => b.revenue - a.revenue);
-  }, [stores]);
+  }, [stores, dateRange]);
+
+  // Slow-Moving / Dead Stock: up to 5 in-stock products with lowest units sold in selected dateRange
+  const slowMovingStock = useMemo(() => {
+    const items: Array<{
+      key: string;
+      productName: string;
+      storeName: string;
+      currency: string;
+      stockQty: number;
+      unitsSold: number;
+      tiedUpValue: number;
+    }> = [];
+
+    for (const st of stores) {
+      const unitsByProductId = new Map<string, number>();
+      const unitsByName = new Map<string, number>();
+
+      for (const sale of st.sales) {
+        if (!isWithinAnalysisDateRange(sale.createdAt, dateRange)) continue;
+        for (const item of sale.items) {
+          if (item.productId) {
+            unitsByProductId.set(
+              item.productId,
+              (unitsByProductId.get(item.productId) ?? 0) + item.quantity
+            );
+          }
+          const norm = item.name.trim().toLowerCase();
+          unitsByName.set(norm, (unitsByName.get(norm) ?? 0) + item.quantity);
+        }
+      }
+
+      for (const prod of st.products) {
+        const stockQty = st.branches.reduce(
+          (sum, b) => sum + (prod.stockByBranch[b.id] ?? 0),
+          0
+        );
+        if (stockQty <= 0) continue;
+
+        const unitsSold =
+          unitsByProductId.get(prod.id) ??
+          unitsByName.get(prod.name.trim().toLowerCase()) ??
+          0;
+        const unitValuation =
+          prod.costPrice > 0 ? prod.costPrice : prod.sellingPrice;
+        items.push({
+          key: `${st.id}:${prod.id}`,
+          productName: prod.name,
+          storeName: st.storeConfig.storeName,
+          currency: st.storeConfig.currency,
+          stockQty,
+          unitsSold,
+          tiedUpValue: stockQty * unitValuation,
+        });
+      }
+    }
+
+    return items
+      .sort((a, b) => {
+        if (a.unitsSold !== b.unitsSold) return a.unitsSold - b.unitsSold;
+        return b.tiedUpValue - a.tiedUpValue;
+      })
+      .slice(0, 5);
+  }, [stores, dateRange]);
+
+  const openLogExpenseModal = () => {
+    setExpenseStoreId(stores[0]?.id ?? '');
+    setExpenseCategory('Utilities / Yaka');
+    setExpenseDescription('');
+    setExpenseAmount('');
+    setExpensePaidFrom('Cash Drawer');
+    setExpenseFormError('');
+    setShowLogExpenseModal(true);
+  };
+
+  const handleLogExpenseSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetStore =
+      stores.find((st) => st.id === expenseStoreId) ?? stores[0];
+    if (!targetStore) {
+      setExpenseFormError('No store available.');
+      return;
+    }
+    const amt = Math.round(Number(expenseAmount));
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setExpenseFormError('Enter a valid expense amount.');
+      return;
+    }
+    const desc = expenseDescription.trim() || expenseCategory;
+    const targetBranch = targetStore.branches[0];
+
+    if (onAddExpense) {
+      onAddExpense(
+        {
+          category: expenseCategory,
+          description: desc,
+          amount: amt,
+          paidFrom: expensePaidFrom,
+          branchId: targetBranch?.id ?? '',
+          branchName: targetStore.storeConfig.storeName,
+          recordedBy: recorderName,
+        },
+        targetStore.id
+      );
+    } else {
+      const localRecord: ExpenseRecord = {
+        id: `local-exp-${Date.now()}`,
+        branchId: targetBranch?.id ?? '',
+        branchName: targetStore.storeConfig.storeName,
+        description: desc,
+        category: expenseCategory,
+        amount: amt,
+        paidFrom: expensePaidFrom,
+        recordedBy: recorderName,
+        createdAt: new Date().toISOString(),
+      };
+      setLocalExpensesByStore((prev) => [
+        { storeId: targetStore.id, expense: localRecord },
+        ...prev,
+      ]);
+    }
+    setShowLogExpenseModal(false);
+  };
 
   // Active store selected for full Store Audit Page
   const auditedStore = useMemo(
@@ -508,7 +756,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
     const branchForModal = auditedStore.branches[0];
 
     return (
-      <section className="space-y-5 sm:space-y-8">
+      <section className="space-y-5 sm:space-y-8 pb-28">
         {/* Audit Page Top Navigation */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
           <div className="space-y-1.5 sm:space-y-2">
@@ -1032,9 +1280,9 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
   const singleStoreName = stores[0]?.storeConfig.storeName ?? 'your store';
 
   return (
-    <section className="space-y-5 sm:space-y-7">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 sm:gap-4">
+    <section className="space-y-5 sm:space-y-7 pb-28">
+      {/* Header + Segmented Date Filter */}
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3 sm:gap-4">
         <div>
           <h1 className="text-2xl sm:text-3xl font-display font-semibold tracking-[-0.025em] text-white">
             M&amp;A — Management &amp; Analysis
@@ -1046,81 +1294,100 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
           </p>
         </div>
 
-        {isMultiStore && summaryMetrics.topStore && (
-          <div className="text-[11px] sm:text-xs text-[#86868B] tabular-nums">
-            Leading today:{' '}
-            <span className="text-white font-medium">
-              {summaryMetrics.topStore.storeName}
-            </span>{' '}
-            <span aria-hidden="true">·</span>{' '}
-            <span className="font-mono text-[#30D158]">
-              {formatCurrency(
-                summaryMetrics.topStore.todayRevenue,
-                summaryMetrics.topStore.currency
-              )}
-            </span>
-          </div>
-        )}
+        <div
+          role="group"
+          aria-label="Analysis date filter"
+          className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#141416] border border-white/[0.08] self-start lg:self-auto"
+        >
+          {DATE_RANGE_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setDateRange(opt.id)}
+              aria-pressed={dateRange === opt.id}
+              className={`rounded-lg px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap ${
+                dateRange === opt.id
+                  ? 'bg-[#2C2C2E] text-white shadow-sm'
+                  : 'text-[#86868B] hover:text-white'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* Summary KPIs — 2x2 side-by-side on mobile, 4-col on PC */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+      {/* Top 4 Summary KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+        {/* 1. Total Revenue */}
         <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
           <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
-            {isMultiStore ? 'Revenue Today' : "Today's Revenue"}
+            Total Revenue
           </p>
-          <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
-            {formatCurrency(summaryMetrics.todayRevenue, defaultCurrency)}
+          <p className="text-lg sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
+            {formatCurrency(summaryMetrics.totalRevenue, defaultCurrency)}
           </p>
-          <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
+          <p className="text-[11px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
+            {formatCurrency(summaryMetrics.totalRevenue, defaultCurrency)} ·{' '}
             {summaryMetrics.totalSalesCount}{' '}
-            {summaryMetrics.totalSalesCount === 1 ? 'sale' : 'sales'}
-            {isMultiStore ? ` · ${stores.length} stores` : ' today'}
+            {summaryMetrics.totalSalesCount === 1 ? 'sale' : 'sales'} ·{' '}
+            {stores.length} {stores.length === 1 ? 'store' : 'stores'}
           </p>
         </div>
 
+        {/* 2. Total Expenses */}
+        <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
+              Total Expenses
+            </p>
+            <button
+              type="button"
+              onClick={openLogExpenseModal}
+              className="inline-flex items-center gap-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] px-2 py-1 text-[10px] sm:text-[11px] font-medium text-[#0A84FF] transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="h-3 w-3" />
+              Log Expense
+            </button>
+          </div>
+          <p className="text-lg sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
+            {formatCurrency(summaryMetrics.totalExpenses, defaultCurrency)}
+          </p>
+          <p className="text-[11px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
+            {summaryMetrics.expensesCount}{' '}
+            {summaryMetrics.expensesCount === 1 ? 'entry' : 'entries'} ·{' '}
+            {activeRangeMeta.shortLabel}
+          </p>
+        </div>
+
+        {/* 3. Net Profit */}
         <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
           <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
-            Cash &amp; Books Audit
+            Net Profit
           </p>
           <p
-            className={`text-base sm:text-2xl font-display font-semibold tabular-nums mt-1.5 sm:mt-2 ${
-              summaryMetrics.mismatchCount === 0
-                ? 'text-[#30D158]'
-                : 'text-[#FF453A]'
-            }`}
+            className="text-lg sm:text-2xl font-display font-semibold tabular-nums mt-1.5 sm:mt-2 truncate"
+            style={{
+              color: summaryMetrics.netProfit < 0 ? '#FF453A' : '#10B981',
+            }}
           >
-            {summaryMetrics.mismatchCount === 0
-              ? 'Balanced'
-              : `${summaryMetrics.mismatchCount} Issues`}
+            {formatCurrency(summaryMetrics.netProfit, defaultCurrency)}
           </p>
-          <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
-            Cash:{' '}
-            {formatCurrency(summaryMetrics.cashToday, defaultCurrency)}
+          <p className="text-[11px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
+            {summaryMetrics.netMarginPct}% net margin
           </p>
         </div>
 
-        <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
-          <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
-            Est. Gross Profit
-          </p>
-          <p className="text-base sm:text-2xl font-display font-semibold text-[#30D158] tabular-nums mt-1.5 sm:mt-2 truncate">
-            {formatCurrency(summaryMetrics.estimatedProfit, defaultCurrency)}
-          </p>
-          <p className="text-[10px] sm:text-xs text-[#86868B] tabular-nums mt-1 sm:mt-1.5 truncate">
-            {summaryMetrics.marginPct}% avg margin
-          </p>
-        </div>
-
+        {/* 4. Inventory Value */}
         <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
           <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
             Inventory Value
           </p>
-          <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
+          <p className="text-lg sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
             {formatCurrency(summaryMetrics.stockValueRetail, defaultCurrency)}
           </p>
           <p
-            className={`text-[10px] sm:text-xs tabular-nums mt-1 sm:mt-1.5 truncate ${
+            className={`text-[11px] sm:text-xs tabular-nums mt-1 sm:mt-1.5 truncate ${
               summaryMetrics.lowStockCount > 0
                 ? 'text-[#FF9F0A]'
                 : 'text-[#30D158]'
@@ -1131,7 +1398,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         </div>
       </div>
 
-      {/* Compact Store Performance & Audits Card */}
+      {/* Store Performance & Audits Table */}
       <section className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
         <div className="px-4 sm:px-5 py-3 border-b border-white/[0.06] flex items-center justify-between gap-2">
           <div>
@@ -1146,7 +1413,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
           </div>
         </div>
 
-        {/* Mobile Compact Side-by-Side Store Audit Cards */}
+        {/* Mobile Compact Store Audit Cards */}
         <div
           className={`md:hidden grid ${
             isMultiStore ? 'grid-cols-2' : 'grid-cols-1'
@@ -1168,19 +1435,20 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
 
               <div>
                 <p className="font-mono text-sm font-semibold text-white tabular-nums truncate">
-                  {formatCurrency(row.todayRevenue, row.currency)}
+                  {formatCurrency(row.periodRevenue, row.currency)}
                 </p>
                 <p className="text-[10px] text-[#86868B] tabular-nums">
-                  {row.todaySalesCount}{' '}
-                  {row.todaySalesCount === 1 ? 'sale' : 'sales'} today
+                  {row.periodSalesCount}{' '}
+                  {row.periodSalesCount === 1 ? 'sale' : 'sales'} ·{' '}
+                  {activeRangeMeta.periodDesc}
                 </p>
               </div>
 
               <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-white/[0.06] text-[10px]">
                 <div className="min-w-0">
-                  <span className="text-[#86868B] block">Profit</span>
+                  <span className="text-[#86868B] block">Est. Profit</span>
                   <span className="font-mono text-[#30D158] tabular-nums truncate block">
-                    {formatCurrency(row.estimatedProfit, row.currency)}
+                    {formatCurrency(row.estGrossProfit, row.currency)}
                   </span>
                 </div>
                 <div>
@@ -1198,7 +1466,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  setAuditPeriod('today');
+                  setAuditPeriod(dateRange === 'today' ? 'today' : 'all');
                   setAuditPaymentFilter('all');
                   setAuditStoreId(row.storeId);
                 }}
@@ -1217,8 +1485,10 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
             <thead>
               <tr className="border-b border-white/[0.06] text-[11px] font-medium text-[#86868B]">
                 <th className="py-2.5 px-5">Store</th>
-                <th className="py-2.5 px-3 text-right">Today</th>
-                <th className="py-2.5 px-3 text-right">Cash Today</th>
+                <th className="py-2.5 px-3 text-right">
+                  {activeRangeMeta.shortLabel}
+                </th>
+                <th className="py-2.5 px-3 text-right">Cash</th>
                 <th className="py-2.5 px-3 text-right">Est. Profit</th>
                 <th className="py-2.5 px-3 text-right">Low Stock</th>
                 <th className="py-2.5 px-3 text-right">Books</th>
@@ -1241,22 +1511,22 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
                   </td>
                   <td className="py-2.5 px-3 text-right whitespace-nowrap">
                     <span className="font-mono font-medium text-white tabular-nums">
-                      {formatCurrency(row.todayRevenue, row.currency)}
+                      {formatCurrency(row.periodRevenue, row.currency)}
                     </span>
                     <span className="block text-[11px] text-[#86868B] tabular-nums">
-                      {row.todaySalesCount}{' '}
-                      {row.todaySalesCount === 1 ? 'sale' : 'sales'}
+                      {row.periodSalesCount}{' '}
+                      {row.periodSalesCount === 1 ? 'sale' : 'sales'}
                     </span>
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono text-[#A1A1A6] tabular-nums whitespace-nowrap">
-                    {formatCurrency(row.cashToday, row.currency)}
+                    {formatCurrency(row.cashInRange, row.currency)}
                   </td>
                   <td className="py-2.5 px-3 text-right whitespace-nowrap">
                     <span className="font-mono text-[#30D158] tabular-nums">
-                      {formatCurrency(row.estimatedProfit, row.currency)}
+                      {formatCurrency(row.estGrossProfit, row.currency)}
                     </span>
                     <span className="block text-[11px] text-[#86868B] tabular-nums">
-                      {row.marginPercent}% margin
+                      {row.marginPercent}% net margin
                     </span>
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono tabular-nums">
@@ -1285,7 +1555,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        setAuditPeriod('today');
+                        setAuditPeriod(dateRange === 'today' ? 'today' : 'all');
                         setAuditPaymentFilter('all');
                         setAuditStoreId(row.storeId);
                       }}
@@ -1302,67 +1572,85 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         </div>
       </section>
 
-      {/* Payment Mix, Category Breakdown & Staff Sales Contribution — compact side-by-side on mobile */}
-      <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-6">
-        <section className="col-span-2 lg:col-span-1 rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-6 space-y-2.5 sm:space-y-4">
+      {/* Payment Channels Card (with percentage shares & visual progress bars) */}
+      <section className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-6 space-y-3 sm:space-y-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
-            <h2 className="text-xs sm:text-sm font-display font-semibold text-white">
-              Payment Channels Today
+            <h2 className="text-sm font-display font-semibold text-white">
+              Payment Channels ({activeRangeMeta.shortLabel})
             </h2>
             <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
               {isMultiStore
-                ? 'Cash vs mobile money across all stores'
-                : `Cash vs mobile money at ${singleStoreName}`}
+                ? 'Channel split across all stores'
+                : `Channel split at ${singleStoreName}`}
             </p>
           </div>
-          <div className="grid grid-cols-3 lg:grid-cols-1 gap-2 sm:gap-3 pt-0.5">
-            <div className="rounded-xl border border-white/[0.06] bg-black/40 p-2.5 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-0.5">
-              <span className="text-[10px] sm:text-xs text-[#86868B]">Cash</span>
-              <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums truncate">
-                {formatCurrency(paymentBreakdown.cash, defaultCurrency)}
-              </span>
-            </div>
-            <div className="rounded-xl border border-white/[0.06] bg-black/40 p-2.5 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-0.5">
-              <span className="text-[10px] sm:text-xs text-[#86868B]">MTN MoMo</span>
-              <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums truncate">
-                {formatCurrency(paymentBreakdown.mtn, defaultCurrency)}
-              </span>
-            </div>
-            <div className="rounded-xl border border-white/[0.06] bg-black/40 p-2.5 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-0.5">
-              <span className="text-[10px] sm:text-xs text-[#86868B]">Airtel</span>
-              <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums truncate">
-                {formatCurrency(paymentBreakdown.airtel, defaultCurrency)}
-              </span>
-            </div>
-          </div>
-        </section>
+        </div>
 
-        <section className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-6 space-y-2.5 sm:space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {paymentChannels.map((ch) => (
+            <div
+              key={ch.id}
+              className="rounded-xl border border-white/[0.06] bg-black/40 p-3.5 space-y-2.5"
+            >
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-xs font-medium text-[#A1A1A6]">
+                  {ch.label}
+                </span>
+                <div className="flex items-baseline gap-1.5 text-right shrink-0">
+                  <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums">
+                    {formatCurrency(ch.amount, defaultCurrency)}
+                  </span>
+                  <span className="font-mono text-[11px] text-[#86868B] tabular-nums">
+                    {ch.sharePct}%
+                  </span>
+                </div>
+              </div>
+              <div
+                aria-label={`${ch.label} share ${ch.sharePct}%`}
+                className="h-1.5 w-full rounded-full bg-white/[0.07] overflow-hidden"
+              >
+                <div
+                  className="h-full rounded-full transition-all duration-300"
+                  style={{
+                    width: `${ch.sharePct}%`,
+                    backgroundColor: ch.color,
+                  }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Bottom Grid: Top Categories, Staff Performance, and Slow-Moving / Dead Stock */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-6">
+        <section className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-6 space-y-3 sm:space-y-4">
           <div>
-            <h2 className="text-xs sm:text-sm font-display font-semibold text-white truncate">
-              {isMultiStore ? 'Top Categories' : 'Top Categories'}
+            <h2 className="text-sm font-display font-semibold text-white truncate">
+              Top Categories
             </h2>
-            <p className="text-[10px] sm:text-xs text-[#86868B] mt-0.5 truncate">
-              Revenue by category
+            <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5 truncate">
+              Revenue by category ({activeRangeMeta.periodDesc})
             </p>
           </div>
           {categoryBreakdown.length === 0 ? (
-            <p className="text-[11px] sm:text-xs text-[#86868B] py-3">
-              No sales yet.
+            <p className="text-xs text-[#86868B] py-3">
+              No category sales in {activeRangeMeta.periodDesc}.
             </p>
           ) : (
             <div className="divide-y divide-white/[0.06]">
               {categoryBreakdown.map((cat) => (
                 <div
                   key={cat.category}
-                  className="py-2 flex items-center justify-between gap-1.5 text-[11px] sm:text-xs"
+                  className="py-2.5 flex items-center justify-between gap-2 text-xs"
                 >
                   <div className="min-w-0">
                     <span className="font-medium text-white truncate block">
                       {cat.category}
                     </span>
-                    <span className="text-[10px] sm:text-[11px] text-[#86868B] tabular-nums">
-                      {cat.units} units
+                    <span className="text-[11px] text-[#86868B] tabular-nums">
+                      {cat.units} {cat.units === 1 ? 'unit' : 'units'}
                     </span>
                   </div>
                   <span className="font-mono font-medium text-white tabular-nums shrink-0">
@@ -1374,33 +1662,33 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
           )}
         </section>
 
-        <section className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-6 space-y-2.5 sm:space-y-4">
+        <section className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-6 space-y-3 sm:space-y-4">
           <div>
-            <h2 className="text-xs sm:text-sm font-display font-semibold text-white truncate">
+            <h2 className="text-sm font-display font-semibold text-white truncate">
               Staff Performance
             </h2>
-            <p className="text-[10px] sm:text-xs text-[#86868B] mt-0.5 truncate">
+            <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5 truncate">
               {isMultiStore
-                ? 'Top cashiers today'
-                : `Today at ${singleStoreName}`}
+                ? `Top cashiers (${activeRangeMeta.periodDesc})`
+                : `${activeRangeMeta.shortLabel} at ${singleStoreName}`}
             </p>
           </div>
-          {staffPerformanceToday.length === 0 ? (
-            <p className="text-[11px] sm:text-xs text-[#86868B] py-3">
-              No staff sales today.
+          {staffPerformance.length === 0 ? (
+            <p className="text-xs text-[#86868B] py-3">
+              No staff sales in {activeRangeMeta.periodDesc}.
             </p>
           ) : (
             <div className="divide-y divide-white/[0.06]">
-              {staffPerformanceToday.slice(0, 6).map((sp) => (
+              {staffPerformance.slice(0, 6).map((sp) => (
                 <div
                   key={sp.key}
-                  className="py-2 flex items-center justify-between text-[11px] sm:text-xs gap-1.5"
+                  className="py-2.5 flex items-center justify-between text-xs gap-2"
                 >
                   <div className="min-w-0">
                     <span className="font-medium text-white block truncate">
                       {sp.name}
                     </span>
-                    <span className="text-[10px] sm:text-[11px] text-[#86868B] tabular-nums truncate block">
+                    <span className="text-[11px] text-[#86868B] tabular-nums truncate block">
                       {sp.sales} {sp.sales === 1 ? 'sale' : 'sales'}
                       {isMultiStore ? ` · ${sp.storeName}` : ''}
                     </span>
@@ -1413,7 +1701,231 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
             </div>
           )}
         </section>
+
+        {/* Slow-Moving / Dead Stock */}
+        <section
+          aria-label="Slow-Moving / Dead Stock"
+          className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-6 space-y-3 sm:space-y-4"
+        >
+          <div>
+            <h2 className="text-sm font-display font-semibold text-white truncate">
+              Slow-Moving / Dead Stock
+            </h2>
+            <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5 truncate">
+              Lowest units sold ({activeRangeMeta.periodDesc}) · tied-up value
+            </p>
+          </div>
+          {slowMovingStock.length === 0 ? (
+            <p className="text-xs text-[#86868B] py-3">
+              No in-stock products available.
+            </p>
+          ) : (
+            <div className="divide-y divide-white/[0.06]">
+              {slowMovingStock.map((item) => (
+                <div
+                  key={item.key}
+                  className="py-2.5 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-medium text-white truncate block">
+                      {item.productName}
+                    </span>
+                    <span className="text-[11px] text-[#86868B] tabular-nums truncate block">
+                      <span
+                        className={
+                          item.unitsSold === 0
+                            ? 'text-[#FF9F0A] font-medium'
+                            : 'text-[#86868B]'
+                        }
+                      >
+                        {item.unitsSold} sold
+                      </span>{' '}
+                      · {item.stockQty} left
+                      {isMultiStore ? ` · ${item.storeName}` : ''}
+                    </span>
+                  </div>
+                  <span className="font-mono font-medium text-[#FF9F0A] tabular-nums shrink-0">
+                    {formatCurrency(item.tiedUpValue, item.currency)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       </div>
+
+      {/* Quick Log Expense Modal */}
+      {showLogExpenseModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ma-log-expense-title"
+        >
+          <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
+              <div>
+                <h2
+                  id="ma-log-expense-title"
+                  className="text-base font-semibold text-white"
+                >
+                  Log Expense
+                </h2>
+                <p className="text-xs text-[#86868B] mt-0.5">
+                  Record Yaka, transport, or stock restock expenses
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLogExpenseModal(false)}
+                aria-label="Close log expense dialog"
+                className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleLogExpenseSubmit}
+              className="p-5 sm:p-6 space-y-4 overflow-y-auto"
+            >
+              {isMultiStore && (
+                <div>
+                  <label
+                    htmlFor="ma-exp-store"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                  >
+                    Store
+                  </label>
+                  <select
+                    id="ma-exp-store"
+                    value={expenseStoreId}
+                    onChange={(e) => setExpenseStoreId(e.target.value)}
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                  >
+                    {stores.map((st) => (
+                      <option key={st.id} value={st.id}>
+                        {st.storeConfig.storeName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <span className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+                  Category
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      'Utilities / Yaka',
+                      'Delivery / Boda',
+                      'Stock Restock',
+                      'Staff / Lunch',
+                      'Supplies',
+                      'Other',
+                    ] as ExpenseCategory[]
+                  ).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setExpenseCategory(cat)}
+                      className={`rounded-xl border px-3 py-2 text-xs font-medium text-left transition-colors ${
+                        expenseCategory === cat
+                          ? 'border-[#0A84FF] bg-[#0A84FF]/15 text-white'
+                          : 'border-white/[0.08] bg-black/40 text-[#A1A1A6] hover:text-white'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="ma-exp-desc"
+                  className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                >
+                  Description
+                </label>
+                <input
+                  id="ma-exp-desc"
+                  type="text"
+                  value={expenseDescription}
+                  onChange={(e) => setExpenseDescription(e.target.value)}
+                  placeholder="e.g. Yaka electricity token or boda transport"
+                  className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="ma-exp-amount"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                  >
+                    Amount ({defaultCurrency})
+                  </label>
+                  <input
+                    id="ma-exp-amount"
+                    type="number"
+                    min={1}
+                    value={expenseAmount}
+                    onChange={(e) => setExpenseAmount(e.target.value)}
+                    placeholder="15000"
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="ma-exp-source"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                  >
+                    Paid From
+                  </label>
+                  <select
+                    id="ma-exp-source"
+                    value={expensePaidFrom}
+                    onChange={(e) =>
+                      setExpensePaidFrom(e.target.value as ExpenseSource)
+                    }
+                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                  >
+                    <option value="Cash Drawer">Cash Drawer</option>
+                    <option value="Mobile Money">Mobile Money</option>
+                    <option value="Bank / Other">Bank / Other</option>
+                  </select>
+                </div>
+              </div>
+
+              {expenseFormError && (
+                <p className="text-xs font-medium text-[#FF453A]">
+                  {expenseFormError}
+                </p>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowLogExpenseModal(false)}
+                  className="rounded-xl px-4 py-2 text-sm font-medium text-[#A1A1A6] hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#0A84FF] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0077ED]"
+                >
+                  Save Expense
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </section>
   );
 };

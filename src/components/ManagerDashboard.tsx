@@ -3402,6 +3402,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           <ManagementAnalysisTab
             stores={managerOwnedStores}
             defaultCurrency={storeConfig.currency}
+            recorderName={activePersonName}
+            onAddExpense={onAddExpense}
           />
         )}
 

@@ -1611,6 +1611,148 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('L. M&A tab: date filter defaults to Today, Log Expense & Net Profit KPIs, Payment Channels share bars, and Slow-Moving / Dead Stock', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    await registerStoreViaUI(page, {
+      managerName: 'David Ssewanyana',
+      managerEmail: 'david.ma@example.com',
+      managerPhone: '0703445566',
+      managerPin: '6161',
+      storeName: 'Kampala Central Store',
+      location: 'Kampala Road',
+      workers: [{ name: 'Grace Nambi', pin: '2424' }],
+    });
+
+    // Seed a historical sale from 15 days ago while leaving Today with 0 orders
+    await page.evaluate(() => {
+      const raw = localStorage.getItem('pos_multi_store_state_v3');
+      if (!raw) throw new Error('Missing persisted store state');
+      const state = JSON.parse(raw);
+      const store = state.stores.find(
+        (s: { storeConfig: { storeName: string } }) =>
+          s.storeConfig.storeName === 'Kampala Central Store'
+      );
+      if (!store) throw new Error('Kampala Central Store not found');
+      const fifteenDaysAgo = new Date();
+      fifteenDaysAgo.setDate(fifteenDaysAgo.getDate() - 15);
+      fifteenDaysAgo.setHours(14, 15, 0, 0);
+
+      // Pick first product (Fresh Sliced Bread) so costPrice & category match catalog
+      const prod = store.products[0];
+      const qty = 2;
+      const subtotal = prod.sellingPrice * qty;
+
+      store.sales.push({
+        id: 'hist-ma-15d',
+        receiptNumber: 'POS-7701',
+        branchId: store.branches[0].id,
+        branchName: store.branches[0].name,
+        workerId: store.workers[0].id,
+        workerName: store.workers[0].fullName,
+        items: [
+          {
+            productId: prod.id,
+            name: prod.name,
+            quantity: qty,
+            unitPrice: prod.sellingPrice,
+            subtotal,
+          },
+        ],
+        totalAmount: subtotal,
+        paymentMethod: 'Mobile Money',
+        mobileMoneyProvider: 'MTN MoMo',
+        amountTendered: subtotal,
+        changeDue: 0,
+        createdAt: fifteenDaysAgo.toISOString(),
+      });
+
+      localStorage.setItem('pos_multi_store_state_v3', JSON.stringify(state));
+    });
+
+    await page.reload();
+    await loginAsManager(page, 'david.ma@example.com', 'Kampala Central Store', '6161');
+
+    // Open M&A tab
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'M&A' })
+      .click();
+
+    const main = page.locator('main');
+
+    // 1. Removals verified: no "Cash & Books Audit" card, no "Leading today" text
+    await expect(main).not.toContainText('Cash & Books Audit');
+    await expect(main).not.toContainText('Leading today');
+
+    // 2. Date filter defaults to Today & avoids leaking 15-day-old seed orders into Today
+    const dateFilter = page.getByRole('group', { name: 'Analysis date filter' });
+    await expect(dateFilter).toBeVisible();
+    await expect(dateFilter.getByRole('button', { name: 'Today' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    await expect(main).toContainText('Total Revenue');
+    await expect(main).toContainText('UGX 0 · 0 sales · 1 store');
+    await expect(main).toContainText('Net Profit');
+    await expect(main).toContainText('No category sales in today.');
+    await expect(main).toContainText('No staff sales in today.');
+
+    // 3. Log an operational expense (UGX 2,000) via the Log Expense modal
+    await main.getByRole('button', { name: 'Log Expense' }).click();
+    const expenseDialog = page.getByRole('dialog', { name: 'Log Expense' });
+    await expect(expenseDialog).toBeVisible();
+    await expenseDialog.getByRole('button', { name: 'Utilities / Yaka' }).click();
+    await expenseDialog.locator('#ma-exp-desc').fill('Shop Yaka unit');
+    await expenseDialog.locator('#ma-exp-amount').fill('2000');
+    await expenseDialog.getByRole('button', { name: 'Save Expense' }).click();
+    await expect(expenseDialog).toHaveCount(0);
+
+    await expect(main).toContainText('UGX 2,000');
+    await expect(main).toContainText('1 entry · Today');
+    await expect(main).toContainText('UGX -2,000');
+
+    // 4. Switch to 30 Days -> historical sale (2 x 4,500 = UGX 9,000, cost 2 x 3,400 = 6,800, gross profit 2,200, net profit 2,200 - 2,000 = UGX 200)
+    await dateFilter.getByRole('button', { name: '30 Days' }).click();
+    await expect(dateFilter.getByRole('button', { name: '30 Days' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    await expect(main).toContainText('UGX 9,000 · 1 sale · 1 store');
+    await expect(main).toContainText('UGX 200');
+    await expect(main).toContainText('2% net margin');
+
+    // Payment Channels card shows 100% share & horizontal progress bar for MTN MoMo
+    await expect(main).toContainText('Payment Channels (30 Days)');
+    await expect(page.getByLabel('MTN MoMo share 100%')).toBeVisible();
+    await expect(page.getByLabel('Cash share 0%')).toBeVisible();
+    await expect(page.getByLabel('Bank Card share 0%')).toBeVisible();
+
+    // Top Categories & Staff Performance show 30-day data
+    await expect(main).toContainText('Bakery');
+    await expect(main).toContainText('Grace Nambi');
+
+    // Slow-Moving / Dead Stock card shows unsold items with remaining qty and tied-up value
+    const slowCard = page.getByRole('region', { name: 'Slow-Moving / Dead Stock' });
+    await expect(slowCard).toBeVisible();
+    await expect(slowCard).toContainText('0 sold');
+    await expect(slowCard).toContainText('left');
+
+    // 5. Audit button still opens full Store Audit page & returns cleanly
+    await main.getByRole('button', { name: 'Audit', exact: true }).click();
+    await expect(main).toContainText('Kampala Central Store — Full Audit');
+    await main.getByRole('button', { name: /Back to M&A/ }).click();
+    await expect(dateFilter).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });
+
 
 

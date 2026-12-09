@@ -137,6 +137,7 @@ export type ExpenseCategory =
   | 'Delivery / Boda'
   | 'Utilities / Yaka'
   | 'Staff / Lunch'
+  | 'Stock Restock'
   | 'Supplies'
   | 'Other';
 
