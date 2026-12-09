@@ -636,16 +636,22 @@ for (const vp of MOBILE_VIEWPORTS) {
       expect(fabAndScrollClearance.deadGap, `${vp.name} Excess dead scroll gap below footer`).toBeLessThanOrEqual(48);
       await page.evaluate(() => window.scrollTo(0, 0));
 
-      // Verify Manager Settings page fits viewport & contains Theme, Font, Reset sample data & Delete Store
+      // Verify Manager Settings page fits viewport & contains Store Switcher, Profile, Theme, Font, Reset sample data & Delete Store modal
       await page.locator('footer').getByRole('button', { name: 'Settings' }).tap();
       const mgrSettingsPage = page.getByRole('region', { name: 'Manager settings' });
       await expect(mgrSettingsPage).toBeVisible();
       await assertNoHorizontalOverflow(page, `${vp.name} Manager Settings Page`);
       await assertKeyButtonsAccessibleAndUnclipped(page, `${vp.name} Manager Settings Page`);
+      await expect(mgrSettingsPage.getByLabel('Active store for settings')).toBeVisible();
+      await expect(mgrSettingsPage.getByRole('heading', { name: 'Store Profile & Receipt Setup' })).toBeVisible();
       await expect(mgrSettingsPage.getByRole('button', { name: 'Dark', exact: true })).toBeVisible();
       await expect(mgrSettingsPage.getByRole('button', { name: 'DM Sans', exact: true })).toBeVisible();
       await expect(mgrSettingsPage.getByRole('button', { name: 'Reset sample data' })).toBeVisible();
       await expect(mgrSettingsPage.getByRole('button', { name: 'Delete Store' })).toBeVisible();
+      await mgrSettingsPage.getByRole('button', { name: 'Delete Store' }).tap();
+      await assertDialogFitsViewport(page, `${vp.name} Delete Store Confirmation Modal`);
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).tap();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
       await mgrSettingsPage.getByRole('button', { name: /Back to Overview/ }).tap();
       await expect(page.getByRole('region', { name: 'Payment breakdown' })).toBeVisible();
 

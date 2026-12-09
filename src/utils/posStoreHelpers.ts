@@ -449,6 +449,7 @@ export function buildNewStoreWorkspace(
   const storeConfig: StoreConfig = {
     storeName: payload.storeName,
     location: payload.location,
+    ...(payload.phone ? { storePhone: payload.phone } : {}),
     ...(payload.businessType ? { businessType: payload.businessType } : {}),
     employeeCount: payload.employeeCount,
     estimatedGoodsCount: payload.estimatedGoodsCount,

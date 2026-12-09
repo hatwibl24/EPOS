@@ -46,6 +46,7 @@ import { ManagementAnalysisTab } from './ManagementAnalysisTab';
 import { FloatingManagerAiChat } from './FloatingManagerAiChat';
 import { BrandMark } from './BrandMark';
 import { SalesTimelineSection } from './SalesTimelineSection';
+import { ManagerSettingsView } from './ManagerSettingsView';
 
 type ManagerTab = 'overview' | 'inventory' | 'team' | 'sales' | 'ma' | 'settings';
 type OverviewCardDetail = 'revenue' | 'profit' | 'orders' | 'lowStock' | null;
@@ -113,6 +114,32 @@ interface ManagerDashboardProps {
     storeId: string,
     methods: PaymentMethod[]
   ) => void;
+  onUpdateStoreDetails?: (
+    storeId: string,
+    patch: {
+      storeName?: string;
+      storePhone?: string;
+      location?: string;
+      receiptFooterMessage?: string;
+      autoPrintReceipt?: boolean;
+      showStoreContactOnReceipt?: boolean;
+    }
+  ) => void;
+  onUpdateStoreCheckoutRules?: (
+    storeId: string,
+    patch: {
+      dailyTarget?: number;
+      lowStockThresholdDefault?: number;
+      vatEnabled?: boolean;
+      vatRate?: number;
+    }
+  ) => void;
+  onUpdateManagerSecurity?: (patch: {
+    email?: string;
+    pin?: string;
+    allowCashierDiscounts?: boolean;
+    requireManagerPinToVoid?: boolean;
+  }) => void;
   onRegisterNewStore: () => void;
   onAssignAssistantManagers: (
     assignments: Array<{
@@ -164,6 +191,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   onResetDemoData,
   onDeleteStore,
   onUpdateStorePaymentMethods,
+  onUpdateStoreDetails,
+  onUpdateStoreCheckoutRules,
+  onUpdateManagerSecurity,
   onRegisterNewStore,
   onAssignAssistantManagers,
   onUpdateStoreTarget,
@@ -195,20 +225,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [expenseScopeKey, setExpenseScopeKey] = useState('');
   const [expenseError, setExpenseError] = useState('');
 
-  const [confirmResetDemo, setConfirmResetDemo] = useState(false);
-  const [settingsDailyTarget, setSettingsDailyTarget] = useState(() =>
-    String(storeConfig.dailyTarget ?? 0)
-  );
-  const [settingsSavedMsg, setSettingsSavedMsg] = useState('');
-  const [deleteTargetStoreId, setDeleteTargetStoreId] = useState(activeStoreId);
-  const [confirmDeleteStore, setConfirmDeleteStore] = useState(false);
-
   useEffect(() => {
     setOverviewScopeSelection((prev) => (prev === 'all' ? 'all' : activeStoreId));
-    setSettingsDailyTarget(String(storeConfig.dailyTarget ?? 0));
-    setDeleteTargetStoreId(activeStoreId);
-    setConfirmDeleteStore(false);
-  }, [activeStoreId, storeConfig.dailyTarget]);
+  }, [activeStoreId]);
 
   // Branch that this logged-in manager belongs to
   const managerBranch = useMemo(
@@ -3409,339 +3428,38 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
         {/* TAB 6: MANAGER SETTINGS PAGE */}
         {activeTab === 'settings' && (
-          <section aria-label="Manager settings" className="space-y-6 max-w-3xl">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('overview')}
-                  className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] mb-1.5 inline-flex items-center gap-1"
-                >
-                  ← Back to Overview
-                </button>
-                <h1 className="text-2xl sm:text-3xl font-display font-semibold tracking-[-0.025em] text-white">
-                  Settings
-                </h1>
-                <p className="text-xs text-[#86868B] mt-1">
-                  Appearance, payment methods, daily targets, and store management
-                </p>
-              </div>
-              {settingsSavedMsg && (
-                <span className="inline-flex items-center rounded-lg border border-[#30D158]/30 bg-[#30D158]/10 px-3 py-1.5 text-xs font-medium text-[#30D158] self-start sm:self-auto">
-                  {settingsSavedMsg}
-                </span>
-              )}
-            </div>
-
-            {/* Appearance: Theme & Font */}
-            <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-6 space-y-5">
-              <div>
-                <h2 className="text-sm sm:text-base font-display font-semibold text-white">
-                  Appearance
-                </h2>
-                <p className="text-xs text-[#86868B] mt-0.5">
-                  Customize workspace theme and typography
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                <span className="block text-xs font-medium text-[#A1A1A6]">
-                  Theme
-                </span>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {(
-                    [
-                      { id: 'dark', label: 'Dark' },
-                      { id: 'midnight', label: 'Midnight' },
-                      { id: 'light', label: 'Light' },
-                    ] as Array<{ id: AppTheme; label: string }>
-                  ).map((opt) => {
-                    const active = theme === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => onChangeTheme?.(opt.id)}
-                        className={`rounded-xl px-3.5 py-2.5 text-xs font-medium border transition-colors ${
-                          active
-                            ? 'bg-[#0A84FF]/20 border-[#0A84FF] text-white'
-                            : 'bg-black/40 border-white/[0.1] text-[#A1A1A6] hover:text-white'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <span className="block text-xs font-medium text-[#A1A1A6]">
-                  Font Style
-                </span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {(
-                    [
-                      { id: 'dm-sans', label: 'DM Sans' },
-                      { id: 'inter', label: 'Inter' },
-                      { id: 'poppins', label: 'Poppins' },
-                      { id: 'mono', label: 'Monospace' },
-                    ] as Array<{ id: AppFont; label: string }>
-                  ).map((opt) => {
-                    const active = font === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => onChangeFont?.(opt.id)}
-                        className={`rounded-xl px-3.5 py-2.5 text-xs font-medium border transition-colors ${
-                          active
-                            ? 'bg-[#0A84FF]/20 border-[#0A84FF] text-white'
-                            : 'bg-black/40 border-white/[0.1] text-[#A1A1A6] hover:text-white'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            {/* Store Preferences & Accepted Payment Methods */}
-            <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-6 space-y-5">
-              <div>
-                <h2 className="text-sm sm:text-base font-display font-semibold text-white">
-                  Store &amp; Checkout Preferences
-                </h2>
-                <p className="text-xs text-[#86868B] mt-0.5">
-                  Active store: {storeConfig.storeName} ({storeConfig.location})
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                <span className="block text-xs font-medium text-[#A1A1A6]">
-                  Accepted Payment Methods
-                </span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                  {(
-                    ['Cash', 'Mobile Money', 'Card', 'Credit'] as PaymentMethod[]
-                  ).map((method) => {
-                    const currentMethods =
-                      storeConfig.acceptedPaymentMethods ?? [
-                        'Cash',
-                        'Mobile Money',
-                        'Card',
-                      ];
-                    const enabled = currentMethods.includes(method);
-                    return (
-                      <button
-                        key={method}
-                        type="button"
-                        aria-pressed={enabled}
-                        onClick={() => {
-                          if (!onUpdateStorePaymentMethods) return;
-                          const next = enabled
-                            ? currentMethods.filter((m) => m !== method)
-                            : [...currentMethods, method];
-                          if (next.length === 0) return;
-                          onUpdateStorePaymentMethods(activeStoreId, next);
-                          setSettingsSavedMsg('Payment methods updated');
-                          window.setTimeout(() => setSettingsSavedMsg(''), 2500);
-                        }}
-                        className={`rounded-xl px-3 py-2.5 text-xs font-medium border transition-colors ${
-                          enabled
-                            ? 'bg-[#30D158]/15 border-[#30D158]/50 text-white'
-                            : 'bg-black/40 border-white/[0.1] text-[#86868B] hover:text-white'
-                        }`}
-                      >
-                        {method}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const parsed = Math.max(0, Math.round(Number(settingsDailyTarget) || 0));
-                  onUpdateStoreTarget(activeStoreId, parsed);
-                  setSettingsSavedMsg('Daily target saved');
-                  window.setTimeout(() => setSettingsSavedMsg(''), 2500);
-                }}
-                className="flex flex-col sm:flex-row sm:items-end gap-3"
-              >
-                <div className="flex-1 max-w-xs">
-                  <label
-                    htmlFor="settings-daily-target"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                  >
-                    Daily Revenue Target ({storeConfig.currency})
-                  </label>
-                  <input
-                    id="settings-daily-target"
-                    type="number"
-                    min="0"
-                    inputMode="numeric"
-                    value={settingsDailyTarget}
-                    onChange={(e) => setSettingsDailyTarget(e.target.value)}
-                    className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[#0A84FF] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0077ED] self-start sm:self-auto"
-                >
-                  Save Target
-                </button>
-              </form>
-            </div>
-
-            {/* Data & Store Management (Manager Only) */}
-            <div className="rounded-2xl border border-[#FF453A]/25 bg-[#141416] p-4 sm:p-6 space-y-5">
-              <div>
-                <h2 className="text-sm sm:text-base font-display font-semibold text-white">
-                  Data &amp; Store Management
-                </h2>
-                <p className="text-xs text-[#86868B] mt-0.5">
-                  Reset sample data or permanently delete a store workspace
-                </p>
-              </div>
-
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-white/[0.06]">
-                <div>
-                  <p className="text-xs font-semibold text-white">
-                    Reset Sample Data
-                  </p>
-                  <p className="text-[11px] text-[#86868B] mt-0.5">
-                    Clear sales and expenses or restore starter workspace defaults.
-                  </p>
-                </div>
-
-                {confirmResetDemo ? (
-                  <div className="flex items-center gap-3 shrink-0">
-                    <span className="text-xs text-[#A1A1A6]">Restore sample data?</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onResetDemoData();
-                        setConfirmResetDemo(false);
-                        setSettingsSavedMsg('Sample data reset');
-                        window.setTimeout(() => setSettingsSavedMsg(''), 2500);
-                      }}
-                      className="text-xs text-[#FF453A] hover:underline font-semibold"
-                    >
-                      Confirm
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmResetDemo(false)}
-                      className="text-xs text-[#86868B] hover:text-white"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmResetDemo(true)}
-                    className="rounded-xl border border-white/[0.14] bg-black/40 px-3.5 py-2 text-xs font-medium text-white hover:border-white/[0.28] self-start sm:self-auto shrink-0"
-                  >
-                    Reset sample data
-                  </button>
-                )}
-              </div>
-
-              {onDeleteStore && (
-                <div className="space-y-3 pt-3 border-t border-white/[0.06]">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <p className="text-xs font-semibold text-[#FF453A]">
-                        Delete Store
-                      </p>
-                      <p className="text-[11px] text-[#86868B] mt-0.5">
-                        Permanently remove a store, its products, staff, and sales history.
-                      </p>
-                    </div>
-
-                    {managerOwnedStores.length > 1 && (
-                      <select
-                        aria-label="Select store to delete"
-                        value={deleteTargetStoreId}
-                        onChange={(e) => {
-                          setDeleteTargetStoreId(e.target.value);
-                          setConfirmDeleteStore(false);
-                        }}
-                        className="rounded-xl bg-black/60 border border-white/[0.12] px-3 py-2 text-xs text-white focus:outline-none focus:border-[#FF453A]"
-                      >
-                        {managerOwnedStores.map((st) => (
-                          <option key={st.id} value={st.id}>
-                            {st.storeConfig.storeName}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </div>
-
-                  {confirmDeleteStore ? (
-                    <div className="rounded-xl border border-[#FF453A]/35 bg-[#FF453A]/10 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <span className="text-xs text-white">
-                        Delete{' '}
-                        <strong>
-                          {managerOwnedStores.find((s) => s.id === deleteTargetStoreId)
-                            ?.storeConfig.storeName ?? storeConfig.storeName}
-                        </strong>{' '}
-                        permanently?
-                      </span>
-                      <div className="flex items-center gap-3 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const idToDelete = deleteTargetStoreId || activeStoreId;
-                            setConfirmDeleteStore(false);
-                            setActiveTab('overview');
-                            onDeleteStore(idToDelete);
-                          }}
-                          className="rounded-lg bg-[#FF453A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#FF3B30]"
-                        >
-                          Confirm Delete
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteStore(false)}
-                          className="text-xs text-[#A1A1A6] hover:text-white"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteStore(true)}
-                      className="rounded-xl border border-[#FF453A]/35 bg-[#FF453A]/10 px-3.5 py-2 text-xs font-medium text-[#FF453A] hover:bg-[#FF453A]/20 transition-colors"
-                    >
-                      Delete Store
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          </section>
+          <ManagerSettingsView
+            manager={manager}
+            managerOwnedStores={managerOwnedStores}
+            activeStoreId={activeStoreId}
+            storeConfig={storeConfig}
+            primaryBranchPhone={branches[0]?.phone ?? manager.phone ?? ''}
+            theme={theme}
+            font={font}
+            onBackToOverview={() => {
+              setActiveTab('overview');
+              window.scrollTo(0, 0);
+            }}
+            onSelectOwnedStore={onSelectOwnedStore}
+            onChangeTheme={onChangeTheme}
+            onChangeFont={onChangeFont}
+            onUpdateStorePaymentMethods={onUpdateStorePaymentMethods}
+            onUpdateStoreDetails={onUpdateStoreDetails}
+            onUpdateStoreCheckoutRules={onUpdateStoreCheckoutRules}
+            onUpdateManagerSecurity={onUpdateManagerSecurity}
+            onResetDemoData={onResetDemoData}
+            onDeleteStore={onDeleteStore}
+          />
         )}
 
-        {/* Clean Footer with discreet Settings page link and right clearance for floating AI bubble */}
-        <footer className="pt-5 pb-2 pr-16 sm:pr-20 border-t border-white/[0.06] flex flex-wrap items-center justify-between gap-4 text-xs text-[#6E6E73]">
+        {/* Clean Footer with discreet Settings page link cleared from floating AI bubble & nudge */}
+        <footer className="pt-5 pb-2 pr-16 sm:pr-80 border-t border-white/[0.06] flex flex-wrap items-center justify-start gap-3 text-xs text-[#6E6E73]">
           <span>Point of Sale</span>
+          <span aria-hidden="true">·</span>
           {activeTab !== 'settings' ? (
             <button
               type="button"
               onClick={() => {
-                setConfirmResetDemo(false);
-                setConfirmDeleteStore(false);
                 setActiveTab('settings');
                 window.scrollTo(0, 0);
               }}
@@ -4917,6 +4635,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             .find((b) => b.id === selectedReceipt?.branchId) ?? managerBranch
         }
         currency={storeConfig.currency}
+        receiptFooterMessage={storeConfig.receiptFooterMessage}
+        showStoreContactOnReceipt={storeConfig.showStoreContactOnReceipt}
+        vatEnabled={storeConfig.vatEnabled}
+        vatRate={storeConfig.vatRate}
         primaryButtonLabel="Close"
         onClose={() => setSelectedReceipt(null)}
       />

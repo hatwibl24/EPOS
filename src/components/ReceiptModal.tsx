@@ -8,6 +8,10 @@ interface ReceiptModalProps {
   sale: SaleRecord | null;
   branch?: Branch;
   currency?: string;
+  receiptFooterMessage?: string;
+  showStoreContactOnReceipt?: boolean;
+  vatEnabled?: boolean;
+  vatRate?: number;
   primaryButtonLabel?: string;
   onClose: () => void;
 }
@@ -38,13 +42,25 @@ function getAmountPaidLabel(paymentMethod: SaleRecord['paymentMethod']): string 
 function buildReceiptHtml(
   sale: SaleRecord,
   branch: Branch | undefined,
-  currency: string
+  currency: string,
+  options?: {
+    receiptFooterMessage?: string;
+    showStoreContactOnReceipt?: boolean;
+    vatEnabled?: boolean;
+    vatRate?: number;
+  }
 ): string {
   const paymentDisplay =
     sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
       ? `Mobile Money (${sale.mobileMoneyProvider})`
       : sale.paymentMethod;
   const amountLabel = getAmountPaidLabel(sale.paymentMethod);
+  const showContact = options?.showStoreContactOnReceipt ?? true;
+  const footerMsg =
+    options?.receiptFooterMessage?.trim() || 'Thank you for shopping with us';
+  const vatPct = options?.vatEnabled ? Math.max(0, options.vatRate ?? 18) : 0;
+  const vatIncluded =
+    vatPct > 0 ? Math.round((sale.totalAmount * vatPct) / (100 + vatPct)) : 0;
 
   const itemsHtml = sale.items
     .map((item) => {
@@ -130,7 +146,7 @@ function buildReceiptHtml(
       <div class="section center">
         <div class="shop-name">${escapeHtml(sale.branchName)}</div>
         ${
-          branch
+          branch && showContact
             ? `<div class="muted">${escapeHtml(branch.address)}</div>
                ${
                  branch.phone
@@ -177,6 +193,14 @@ function buildReceiptHtml(
           <span>Total</span>
           <span class="num">${escapeHtml(formatCurrency(sale.totalAmount, currency))}</span>
         </div>
+        ${
+          vatPct > 0
+            ? `<div class="row meta-row">
+                 <span>VAT Incl. (${vatPct}%)</span>
+                 <span class="num">${escapeHtml(formatCurrency(vatIncluded, currency))}</span>
+               </div>`
+            : ''
+        }
         <div class="row meta-row">
           <span>${escapeHtml(amountLabel)}</span>
           <span class="num">${escapeHtml(formatCurrency(sale.amountTendered, currency))}</span>
@@ -188,7 +212,7 @@ function buildReceiptHtml(
       </div>
 
       <div class="center muted">
-        <div class="bold">Thank you for shopping with us</div>
+        <div class="bold">${escapeHtml(footerMsg)}</div>
       </div>
     </div>
   </body>
@@ -199,13 +223,30 @@ const ReceiptPaperContent: React.FC<{
   sale: SaleRecord;
   branch?: Branch;
   currency: string;
-}> = ({ sale, branch, currency }) => {
+  receiptFooterMessage?: string;
+  showStoreContactOnReceipt?: boolean;
+  vatEnabled?: boolean;
+  vatRate?: number;
+}> = ({
+  sale,
+  branch,
+  currency,
+  receiptFooterMessage,
+  showStoreContactOnReceipt = true,
+  vatEnabled = false,
+  vatRate = 18,
+}) => {
   const paymentDisplay =
     sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
       ? `Mobile Money (${sale.mobileMoneyProvider})`
       : sale.paymentMethod;
 
   const amountLabel = getAmountPaidLabel(sale.paymentMethod);
+  const footerText =
+    receiptFooterMessage?.trim() || 'Thank you for shopping with us';
+  const vatPct = vatEnabled ? Math.max(0, vatRate) : 0;
+  const vatIncluded =
+    vatPct > 0 ? Math.round((sale.totalAmount * vatPct) / (100 + vatPct)) : 0;
 
   return (
     <>
@@ -213,7 +254,7 @@ const ReceiptPaperContent: React.FC<{
         <div className="text-sm font-bold tracking-tight uppercase text-black">
           {sale.branchName}
         </div>
-        {branch && (
+        {branch && showStoreContactOnReceipt && (
           <>
             <div className="text-[11px] text-neutral-600 mt-0.5">
               {branch.address}
@@ -288,6 +329,12 @@ const ReceiptPaperContent: React.FC<{
           <span>Total</span>
           <span>{formatCurrency(sale.totalAmount, currency)}</span>
         </div>
+        {vatPct > 0 && (
+          <div className="flex justify-between text-[11px] text-neutral-600">
+            <span>VAT Incl. ({vatPct}%)</span>
+            <span>{formatCurrency(vatIncluded, currency)}</span>
+          </div>
+        )}
         <div className="flex justify-between text-[11px] text-neutral-700">
           <span>{amountLabel}</span>
           <span>{formatCurrency(sale.amountTendered, currency)}</span>
@@ -299,9 +346,7 @@ const ReceiptPaperContent: React.FC<{
       </div>
 
       <div className="text-center text-[11px] text-neutral-600 pt-1">
-        <p className="font-semibold text-neutral-800">
-          Thank you for shopping with us
-        </p>
+        <p className="font-semibold text-neutral-800">{footerText}</p>
       </div>
     </>
   );
@@ -311,6 +356,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   sale,
   branch,
   currency = 'UGX',
+  receiptFooterMessage,
+  showStoreContactOnReceipt = true,
+  vatEnabled = false,
+  vatRate = 18,
   primaryButtonLabel = 'New Sale',
   onClose,
 }) => {
@@ -318,8 +367,21 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
   const printableHtml = useMemo(() => {
     if (!sale) return '';
-    return buildReceiptHtml(sale, branch, currency);
-  }, [sale, branch, currency]);
+    return buildReceiptHtml(sale, branch, currency, {
+      receiptFooterMessage,
+      showStoreContactOnReceipt,
+      vatEnabled,
+      vatRate,
+    });
+  }, [
+    sale,
+    branch,
+    currency,
+    receiptFooterMessage,
+    showStoreContactOnReceipt,
+    vatEnabled,
+    vatRate,
+  ]);
 
   if (!sale) return null;
 
@@ -380,6 +442,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 sale={sale}
                 branch={branch}
                 currency={currency}
+                receiptFooterMessage={receiptFooterMessage}
+                showStoreContactOnReceipt={showStoreContactOnReceipt}
+                vatEnabled={vatEnabled}
+                vatRate={vatRate}
               />
             </div>
           </div>
@@ -432,6 +498,10 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               sale={sale}
               branch={branch}
               currency={currency}
+              receiptFooterMessage={receiptFooterMessage}
+              showStoreContactOnReceipt={showStoreContactOnReceipt}
+              vatEnabled={vatEnabled}
+              vatRate={vatRate}
             />
           </div>,
           document.body

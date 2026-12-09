@@ -1752,7 +1752,122 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('M. Redesigned Manager Settings: centered layout, store profile & receipt rules, VAT/low-stock rules, manager email/PIN security, visual theme previews & Delete modal', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    await registerStoreViaUI(page, {
+      managerName: 'Grace Namutebi',
+      managerEmail: 'grace.settings@example.com',
+      managerPhone: '0709112233',
+      managerPin: '4141',
+      storeName: 'Downtown Supermarket',
+      location: 'Kampala Road',
+      workers: [{ name: 'Ivan Kato', pin: '1212' }],
+    });
+
+    await page.locator('footer').getByRole('button', { name: 'Settings' }).click();
+    const settingsPage = page.getByRole('region', { name: 'Manager settings' });
+    await expect(settingsPage).toBeVisible();
+
+    // Header & global active store switcher
+    await expect(settingsPage).toContainText(
+      'Manage your stores, account security, checkout rules, and appearance'
+    );
+    const activeStoreSelect = settingsPage.getByLabel('Active store for settings');
+    await expect(activeStoreSelect).toBeVisible();
+
+    // Card 1: Store Profile & Receipt Setup
+    await settingsPage.locator('#settings-store-name').fill('Downtown Supermart');
+    await settingsPage.locator('#settings-store-phone').fill('+256 772 998877');
+    await settingsPage.locator('#settings-store-location').fill('Plot 42 Jinja Road');
+    await settingsPage
+      .locator('#settings-receipt-footer')
+      .fill('Thanks for choosing Downtown Supermart!');
+    await settingsPage.getByRole('button', { name: 'Save Store Details' }).click();
+    await expect(settingsPage).toContainText('Store details & receipt settings saved');
+
+    // Card 2: Checkout, Tax & Inventory Rules
+    await settingsPage.locator('#settings-daily-target').fill('250000');
+    await settingsPage.locator('#settings-low-stock-threshold').fill('12');
+    await settingsPage.getByRole('switch', { name: 'Enable VAT or Sales Tax' }).click();
+    await expect(settingsPage.locator('#settings-vat-rate')).toBeVisible();
+    await expect(settingsPage.locator('#settings-vat-rate')).toHaveValue('18');
+    await settingsPage.getByRole('button', { name: 'Save Checkout Rules' }).click();
+    await expect(settingsPage).toContainText('Checkout, tax & inventory rules saved');
+
+    // Card 3: Manager Account & Security (Email, Override PIN with eye toggle, Cashier Permissions)
+    await settingsPage.locator('#settings-manager-email').fill('grace.updated@example.com');
+    await settingsPage.getByRole('button', { name: 'Update Email' }).click();
+    await expect(settingsPage).toContainText('Manager email updated');
+
+    const pinInput = settingsPage.locator('#settings-manager-pin');
+    await expect(pinInput).toHaveAttribute('type', 'password');
+    await settingsPage.getByRole('button', { name: 'Show override PIN' }).click();
+    await expect(pinInput).toHaveAttribute('type', 'text');
+    await pinInput.fill('7373');
+    await settingsPage.getByRole('button', { name: 'Update PIN' }).click();
+    await expect(settingsPage).toContainText('Override PIN updated');
+
+    const discountSwitch = settingsPage.getByRole('switch', {
+      name: 'Allow cashiers to apply item discounts',
+    });
+    const voidPinSwitch = settingsPage.getByRole('switch', {
+      name: 'Require manager PIN to void a sale',
+    });
+    await expect(discountSwitch).toHaveAttribute('aria-checked', 'false');
+    await expect(voidPinSwitch).toHaveAttribute('aria-checked', 'true');
+    await discountSwitch.click();
+    await expect(discountSwitch).toHaveAttribute('aria-checked', 'true');
+
+    // Card 4: Appearance visual theme cards + font family pills
+    await settingsPage.getByRole('button', { name: 'Midnight', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('midnight');
+    await settingsPage.getByRole('button', { name: 'Dark', exact: true }).click();
+    await settingsPage.getByRole('button', { name: 'Poppins', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.font)).toBe('poppins');
+    await settingsPage.getByRole('button', { name: 'DM Sans', exact: true }).click();
+
+    // Card 5: Delete Store confirmation modal opens cleanly and cancels safely
+    await settingsPage.getByRole('button', { name: 'Delete Store' }).click();
+    const deleteDialog = page.getByRole('dialog', { name: 'Delete Store' });
+    await expect(deleteDialog).toBeVisible();
+    await expect(deleteDialog).toContainText('Downtown Supermart');
+    await deleteDialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(deleteDialog).toHaveCount(0);
+
+    // Back to Overview -> renamed store visible -> Open Till & complete sale to verify custom footer + VAT on receipt!
+    await settingsPage.getByRole('button', { name: /Back to Overview/ }).click();
+    await expect(page.getByRole('heading', { name: 'Downtown Supermart', level: 1 })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Open Till / Sell' }).click();
+    await page.getByLabel('Search products manually').fill('Fresh Sliced Bread');
+    await page.getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ }).first().click();
+    await page.locator('#cash-tendered-input').fill('5000');
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+
+    const receiptDialog = page.getByRole('dialog');
+    await expect(receiptDialog).toContainText('Downtown Supermart');
+    await expect(receiptDialog).toContainText('Plot 42 Jinja Road');
+    await expect(receiptDialog).toContainText('Tel: +256 772 998877');
+    await expect(receiptDialog).toContainText('VAT Incl. (18%)');
+    await expect(receiptDialog).toContainText('Thanks for choosing Downtown Supermart!');
+    await receiptDialog.getByRole('button', { name: 'New Sale' }).click();
+    await page.getByRole('button', { name: 'Back to Dashboard' }).click();
+
+    // Sign Out -> verify re-login succeeds with NEW manager email & NEW PIN 7373!
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsManager(page, 'grace.updated@example.com', 'Downtown Supermart', '7373');
+    await expect(page.getByRole('heading', { name: 'Downtown Supermart', level: 1 })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
 });
+
 
 
 

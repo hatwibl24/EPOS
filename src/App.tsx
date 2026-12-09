@@ -766,6 +766,154 @@ export default function App() {
     }));
   };
 
+  const handleUpdateStoreDetails = (
+    storeId: string,
+    patch: {
+      storeName?: string;
+      storePhone?: string;
+      location?: string;
+      receiptFooterMessage?: string;
+      autoPrintReceipt?: boolean;
+      showStoreContactOnReceipt?: boolean;
+    }
+  ) => {
+    setPersisted((prev) => ({
+      ...prev,
+      stores: prev.stores.map((st) => {
+        if (st.id !== storeId) return st;
+        const nextName =
+          patch.storeName !== undefined && patch.storeName.trim()
+            ? patch.storeName.trim()
+            : st.storeConfig.storeName;
+        const nextLocation =
+          patch.location !== undefined && patch.location.trim()
+            ? patch.location.trim()
+            : st.storeConfig.location;
+        const nextPhone =
+          patch.storePhone !== undefined
+            ? patch.storePhone.trim()
+            : st.storeConfig.storePhone ?? st.branches[0]?.phone ?? '';
+
+        return {
+          ...st,
+          storeConfig: {
+            ...st.storeConfig,
+            storeName: nextName,
+            location: nextLocation,
+            storePhone: nextPhone,
+            ...(patch.receiptFooterMessage !== undefined
+              ? { receiptFooterMessage: patch.receiptFooterMessage }
+              : {}),
+            ...(patch.autoPrintReceipt !== undefined
+              ? { autoPrintReceipt: patch.autoPrintReceipt }
+              : {}),
+            ...(patch.showStoreContactOnReceipt !== undefined
+              ? { showStoreContactOnReceipt: patch.showStoreContactOnReceipt }
+              : {}),
+          },
+          branches: st.branches.map((br, idx) =>
+            idx === 0
+              ? {
+                  ...br,
+                  name: st.branches.length === 1 ? nextName : br.name,
+                  address: nextLocation,
+                  phone: nextPhone,
+                }
+              : br
+          ),
+        };
+      }),
+    }));
+  };
+
+  const handleUpdateStoreCheckoutRules = (
+    storeId: string,
+    patch: {
+      dailyTarget?: number;
+      lowStockThresholdDefault?: number;
+      vatEnabled?: boolean;
+      vatRate?: number;
+    }
+  ) => {
+    setPersisted((prev) => ({
+      ...prev,
+      stores: prev.stores.map((st) => {
+        if (st.id !== storeId) return st;
+        const nextThreshold =
+          patch.lowStockThresholdDefault !== undefined
+            ? Math.max(0, Math.round(patch.lowStockThresholdDefault))
+            : st.storeConfig.lowStockThresholdDefault;
+        const nextDailyTarget =
+          patch.dailyTarget !== undefined
+            ? Math.max(0, Math.round(patch.dailyTarget))
+            : st.storeConfig.dailyTarget;
+        const nextVatRate =
+          patch.vatRate !== undefined
+            ? Math.min(100, Math.max(0, Number(patch.vatRate) || 0))
+            : st.storeConfig.vatRate;
+
+        return {
+          ...st,
+          storeConfig: {
+            ...st.storeConfig,
+            ...(nextDailyTarget !== undefined ? { dailyTarget: nextDailyTarget } : {}),
+            ...(nextThreshold !== undefined
+              ? { lowStockThresholdDefault: nextThreshold }
+              : {}),
+            ...(patch.vatEnabled !== undefined ? { vatEnabled: patch.vatEnabled } : {}),
+            ...(nextVatRate !== undefined ? { vatRate: nextVatRate } : {}),
+          },
+          ...(nextThreshold !== undefined
+            ? {
+                products: st.products.map((p) => ({
+                  ...p,
+                  lowStockThreshold: nextThreshold,
+                })),
+              }
+            : {}),
+        };
+      }),
+    }));
+  };
+
+  const handleUpdateManagerSecurity = (patch: {
+    email?: string;
+    pin?: string;
+    allowCashierDiscounts?: boolean;
+    requireManagerPinToVoid?: boolean;
+  }) => {
+    const currentMgrContact = activeStore.manager.contact.trim().toLowerCase();
+    setPersisted((prev) => ({
+      ...prev,
+      stores: prev.stores.map((st) => {
+        if (st.manager.contact.trim().toLowerCase() !== currentMgrContact) {
+          return st;
+        }
+        return {
+          ...st,
+          manager: {
+            ...st.manager,
+            ...(patch.email !== undefined && patch.email.trim()
+              ? { contact: patch.email.trim() }
+              : {}),
+            ...(patch.pin !== undefined && /^\d{4}$/.test(patch.pin)
+              ? { pin: patch.pin }
+              : {}),
+          },
+          storeConfig: {
+            ...st.storeConfig,
+            ...(patch.allowCashierDiscounts !== undefined
+              ? { allowCashierDiscounts: patch.allowCashierDiscounts }
+              : {}),
+            ...(patch.requireManagerPinToVoid !== undefined
+              ? { requireManagerPinToVoid: patch.requireManagerPinToVoid }
+              : {}),
+          },
+        };
+      }),
+    }));
+  };
+
   const handleDeleteStore = (storeId: string) => {
     const target = persisted.stores.find((s) => s.id === storeId);
     if (!target) return;
@@ -847,6 +995,11 @@ export default function App() {
           activeBranch.acceptedMobileMoneyProviders ??
           activeStore.storeConfig.acceptedMobileMoneyProviders
         }
+        receiptFooterMessage={activeStore.storeConfig.receiptFooterMessage}
+        autoPrintReceipt={activeStore.storeConfig.autoPrintReceipt}
+        showStoreContactOnReceipt={activeStore.storeConfig.showStoreContactOnReceipt}
+        vatEnabled={activeStore.storeConfig.vatEnabled}
+        vatRate={activeStore.storeConfig.vatRate}
         theme={preferences.theme}
         onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
         onLockTerminal={handleSignOut}
@@ -927,6 +1080,11 @@ export default function App() {
             activeBranch.acceptedMobileMoneyProviders ??
             activeStore.storeConfig.acceptedMobileMoneyProviders
           }
+          receiptFooterMessage={activeStore.storeConfig.receiptFooterMessage}
+          autoPrintReceipt={activeStore.storeConfig.autoPrintReceipt}
+          showStoreContactOnReceipt={activeStore.storeConfig.showStoreContactOnReceipt}
+          vatEnabled={activeStore.storeConfig.vatEnabled}
+          vatRate={activeStore.storeConfig.vatRate}
           roleSubtitle="Assistant Mgr"
           headerCenter={assistantHeaderSwitcher}
           theme={preferences.theme}
@@ -983,6 +1141,11 @@ export default function App() {
             activeBranch.acceptedMobileMoneyProviders ??
             activeStore.storeConfig.acceptedMobileMoneyProviders
           }
+          receiptFooterMessage={activeStore.storeConfig.receiptFooterMessage}
+          autoPrintReceipt={activeStore.storeConfig.autoPrintReceipt}
+          showStoreContactOnReceipt={activeStore.storeConfig.showStoreContactOnReceipt}
+          vatEnabled={activeStore.storeConfig.vatEnabled}
+          vatRate={activeStore.storeConfig.vatRate}
           roleSubtitle="Manager"
           exitLabel="Back to Dashboard"
           theme={preferences.theme}
@@ -1029,6 +1192,9 @@ export default function App() {
         onResetDemoData={handleResetDemoData}
         onDeleteStore={handleDeleteStore}
         onUpdateStorePaymentMethods={handleUpdateStorePaymentMethods}
+        onUpdateStoreDetails={handleUpdateStoreDetails}
+        onUpdateStoreCheckoutRules={handleUpdateStoreCheckoutRules}
+        onUpdateManagerSecurity={handleUpdateManagerSecurity}
         onRegisterNewStore={handleRegisterNewStoreFromDashboard}
         onAssignAssistantManagers={handleAssignAssistantManagers}
         onUpdateStoreTarget={handleUpdateStoreTarget}

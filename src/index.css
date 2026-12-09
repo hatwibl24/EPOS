@@ -44,6 +44,7 @@
   html[data-theme='midnight'] .bg-\[\#111113\] {
     background-color: #0B111E !important;
   }
+  html[data-theme='midnight'] .bg-\[\#141414\],
   html[data-theme='midnight'] .bg-\[\#141416\] {
     background-color: #0F172A !important;
   }
@@ -75,6 +76,7 @@
   html[data-theme='light'] .bg-black\/90 {
     background-color: rgba(255, 255, 255, 0.92) !important;
   }
+  html[data-theme='light'] .bg-\[\#141414\],
   html[data-theme='light'] .bg-\[\#141416\],
   html[data-theme='light'] .bg-\[\#1C1C1E\],
   html[data-theme='light'] .bg-\[\#1C1C1E\]\/95 {

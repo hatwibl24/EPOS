@@ -51,6 +51,11 @@ interface CashierRegisterProps {
   currency?: string;
   acceptedPaymentMethods?: PaymentMethod[];
   acceptedMomoProviders?: ('MTN MoMo' | 'Airtel Money')[];
+  receiptFooterMessage?: string;
+  autoPrintReceipt?: boolean;
+  showStoreContactOnReceipt?: boolean;
+  vatEnabled?: boolean;
+  vatRate?: number;
   roleSubtitle?: string;
   headerCenter?: React.ReactNode;
   exitLabel?: string;
@@ -126,6 +131,11 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   currency = 'UGX',
   acceptedPaymentMethods,
   acceptedMomoProviders,
+  receiptFooterMessage,
+  autoPrintReceipt = false,
+  showStoreContactOnReceipt = true,
+  vatEnabled = false,
+  vatRate = 18,
   roleSubtitle,
   headerCenter,
   exitLabel = 'Sign Out',
@@ -2422,7 +2432,11 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
         sale={completedReceipt}
         branch={branch}
         currency={currency}
-        primaryButtonLabel="New Sale"
+        receiptFooterMessage={receiptFooterMessage}
+        showStoreContactOnReceipt={showStoreContactOnReceipt}
+        vatEnabled={vatEnabled}
+        vatRate={vatRate}
+        primaryButtonLabel={autoPrintReceipt ? 'New Sale (Auto-Print Ready)' : 'New Sale'}
         onClose={() => setCompletedReceipt(null)}
       />
 
@@ -2431,6 +2445,10 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
         sale={inspectedShiftReceipt}
         branch={branch}
         currency={currency}
+        receiptFooterMessage={receiptFooterMessage}
+        showStoreContactOnReceipt={showStoreContactOnReceipt}
+        vatEnabled={vatEnabled}
+        vatRate={vatRate}
         primaryButtonLabel="Done"
         onClose={() => setInspectedShiftReceipt(null)}
       />
