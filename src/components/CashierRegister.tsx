@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   ArrowLeft,
   Camera,
-  ChevronRight,
   Clock,
   LogOut,
   MessageSquarePlus,
@@ -78,6 +77,7 @@ import {
   CreditLedgerPanel,
   CustomerSelectorModal,
 } from './CreditCustomersView';
+import { AppearanceSettingsView } from './AppearanceSettingsView';
 
 interface CashierRegisterProps {
   branch: Branch;
@@ -308,7 +308,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   onAddCustomer,
   onRecordCreditRepayment,
   onLinkProductBarcode,
-  onAddProduct,
   onCreateItemRequest,
   onAddHandoverNote,
 }) => {
@@ -385,11 +384,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   const [unknownBarcode, setUnknownBarcode] = useState<string | null>(null);
   const [linkTargetProductId, setLinkTargetProductId] = useState('');
   const [unknownBarcodeError, setUnknownBarcodeError] = useState('');
-  const [newProdName, setNewProdName] = useState('');
-  const [newProdCategory, setNewProdCategory] = useState('General');
-  const [newProdPrice, setNewProdPrice] = useState('');
-  const [newProdCost, setNewProdCost] = useState('');
-  const [newProdStock, setNewProdStock] = useState('10');
 
   // Shift modals & state
   const [showOpenShiftModal, setShowOpenShiftModal] = useState(false);
@@ -817,11 +811,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
     setUnknownBarcode(code);
     setLinkTargetProductId(products[0]?.id ?? '');
     setUnknownBarcodeError('');
-    setNewProdName('');
-    setNewProdCategory('General');
-    setNewProdPrice('');
-    setNewProdCost('');
-    setNewProdStock('10');
   };
 
   const updateCartQty = (cartItemId: string, delta: number) => {
@@ -1535,18 +1524,21 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
     </div>
   );
 
+  const isManagementOnTill = Boolean(roleSubtitle);
   const navTabs: { id: RegisterView; label: string; badge?: number }[] = [
     { id: 'register', label: 'Register' },
     ...(onOpenShift
       ? [{ id: 'shift' as const, label: 'Shift' }]
       : []),
-    { id: 'credit', label: 'Credit' },
+    ...(!isManagementOnTill
+      ? [{ id: 'credit' as const, label: 'Credit' }]
+      : []),
     {
       id: 'receipts',
       label: 'Receipts',
       badge: shiftSales.length,
     },
-    ...(onCreateItemRequest
+    ...(onCreateItemRequest && !isManagementOnTill
       ? [{ id: 'request' as const, label: 'Request Item' }]
       : []),
   ];
@@ -1663,24 +1655,22 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
 
         {onOpenShift && (
           <div className="shrink-0">
-            {activeOpenShift ? (
-              <button
-                type="button"
-                onClick={() => setActiveView('shift')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#30D158]/30 bg-[#30D158]/10 px-2.5 py-1 text-[11px] font-medium text-[#30D158] hover:bg-[#30D158]/15 whitespace-nowrap"
-              >
-                <Clock className="h-3 w-3" />
-                <span>Shift Open · {formatTime(activeOpenShift.openedAt)}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setShowOpenShiftModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#FF9F0A] px-2.5 py-1 text-[11px] font-semibold text-black hover:bg-[#FFB340] whitespace-nowrap"
-              >
-                Open Shift
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setActiveView('shift')}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                activeOpenShift
+                  ? 'border-[#30D158]/30 bg-[#30D158]/10 text-[#30D158] hover:bg-[#30D158]/15'
+                  : 'border-[#FF9F0A]/30 bg-[#FF9F0A]/10 text-[#FF9F0A] hover:bg-[#FF9F0A]/15'
+              }`}
+            >
+              <Clock className="h-3 w-3" />
+              <span>
+                {activeOpenShift
+                  ? `Shift Open · ${formatTime(activeOpenShift.openedAt)}`
+                  : 'Shift Closed'}
+              </span>
+            </button>
           </div>
         )}
       </div>
@@ -2356,75 +2346,23 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                     Select a customer account for Credit sales.
                   </p>
                 )}
+                {shiftGateBlocked && cart.length > 0 && (
+                  <p className="text-[11px] text-[#FF9F0A]">
+                    Open your shift in the banner above before completing sales.
+                  </p>
+                )}
               </div>
 
-              {shiftGateBlocked ? (
-                <button
-                  type="button"
-                  onClick={() => setShowOpenShiftModal(true)}
-                  className="w-full rounded-xl bg-[#FF9F0A] py-2.5 px-4 text-sm font-semibold text-black hover:bg-[#FFB340] transition-colors"
-                >
-                  Open Shift to Start Selling
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  disabled={!canCompleteSale}
-                  onClick={handleCompleteSaleClick}
-                  className="w-full rounded-xl bg-[#0A84FF] py-2.5 px-4 text-sm font-semibold text-white hover:bg-[#0077ED] disabled:bg-white/[0.06] disabled:text-[#6E6E73] disabled:cursor-not-allowed transition-colors"
-                >
-                  Complete Sale & Show Receipt
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={!canCompleteSale || shiftGateBlocked}
+                onClick={handleCompleteSaleClick}
+                className="w-full rounded-xl bg-[#0A84FF] py-2.5 px-4 text-sm font-semibold text-white hover:bg-[#0077ED] disabled:bg-white/[0.06] disabled:text-[#6E6E73] disabled:cursor-not-allowed transition-colors"
+              >
+                Complete Sale & Show Receipt
+              </button>
             </aside>
           </div>
-
-          {/* Desktop Bottom Bar */}
-          <footer className="hidden lg:block border-t border-white/[0.08] bg-[#080809] shrink-0">
-            <div className="w-full px-6 py-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 text-xs text-[#86868B]">
-                <Receipt className="h-3.5 w-3.5 text-[#0A84FF] shrink-0" />
-                <span>
-                  <span className="text-white font-medium">Shift Summary</span>
-                  <span className="mx-2" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="tabular-nums">
-                    {shiftSales.length}{' '}
-                    {shiftSales.length === 1 ? 'receipt' : 'receipts'}
-                  </span>
-                  <span className="mx-2" aria-hidden="true">
-                    ·
-                  </span>
-                  <span className="font-mono text-[#F5F5F7] tabular-nums">
-                    Total Made: {formatCurrency(shiftStats.total, currency)}
-                  </span>
-                </span>
-              </div>
-
-              <div className="flex items-center gap-4">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveView('settings');
-                    window.scrollTo(0, 0);
-                  }}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1A1A6] hover:text-white transition-colors whitespace-nowrap"
-                >
-                  <Settings className="h-3.5 w-3.5" />
-                  Settings
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveView('receipts')}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0A84FF] hover:text-[#409CFF] transition-colors whitespace-nowrap"
-                >
-                  My Receipts ({shiftSales.length})
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          </footer>
 
           {/* Mobile & Tablet Sticky Thumb Checkout Bar */}
           <div className="lg:hidden fixed bottom-0 inset-x-0 z-30 border-t border-white/[0.1] bg-[#0B0B0D]/95 backdrop-blur-xl px-4 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
@@ -2441,29 +2379,22 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setActiveView('receipts')}
-                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#1C1C1E] px-4 text-xs font-semibold text-white hover:bg-[#252528] transition-colors whitespace-nowrap shrink-0"
+                  onClick={() => {
+                    setActiveView('settings');
+                    window.scrollTo(0, 0);
+                  }}
+                  className="min-h-[44px] inline-flex items-center gap-1.5 rounded-xl border border-white/[0.1] bg-[#1C1C1E] px-3.5 text-xs font-medium text-[#A1A1A6] hover:text-white transition-colors whitespace-nowrap shrink-0"
                 >
-                  <Receipt className="h-3.5 w-3.5 text-[#0A84FF]" />
-                  My Receipts ({shiftSales.length})
+                  <Settings className="h-3.5 w-3.5" />
+                  Settings
                 </button>
               </div>
             ) : (
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-[11px] text-[#86868B]">
-                    <span>
-                      {totalUnits} {totalUnits === 1 ? 'item' : 'items'}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveView('receipts')}
-                      className="font-medium text-[#0A84FF]"
-                    >
-                      Receipts ({shiftSales.length})
-                    </button>
-                  </div>
+                  <p className="text-[11px] text-[#86868B]">
+                    {totalUnits} {totalUnits === 1 ? 'item' : 'items'}
+                  </p>
                   <p className="text-lg font-display font-semibold text-white tabular-nums truncate leading-tight">
                     {formatCurrency(grandTotal, currency)}
                   </p>
@@ -2544,28 +2475,20 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                   </div>
                 </div>
 
-                <div className="px-5 pt-3 border-t border-white/[0.08] shrink-0">
-                  {shiftGateBlocked ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowMobileCheckoutSheet(false);
-                        setShowOpenShiftModal(true);
-                      }}
-                      className="w-full h-12 rounded-xl bg-[#FF9F0A] px-4 text-sm font-semibold text-black hover:bg-[#FFB340] transition-colors"
-                    >
-                      Open Shift to Start Selling
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={!canCompleteSale}
-                      onClick={handleCompleteSaleClick}
-                      className="w-full h-12 rounded-xl bg-[#0A84FF] px-4 text-sm font-semibold text-white hover:bg-[#0077ED] disabled:bg-white/[0.06] disabled:text-[#6E6E73] disabled:cursor-not-allowed transition-colors"
-                    >
-                      Complete Sale & Show Receipt
-                    </button>
+                <div className="px-5 pt-3 border-t border-white/[0.08] shrink-0 space-y-2">
+                  {shiftGateBlocked && (
+                    <p className="text-xs text-[#FF9F0A] text-center">
+                      Open your shift in the banner above before completing sales.
+                    </p>
                   )}
+                  <button
+                    type="button"
+                    disabled={!canCompleteSale || shiftGateBlocked}
+                    onClick={handleCompleteSaleClick}
+                    className="w-full h-12 rounded-xl bg-[#0A84FF] px-4 text-sm font-semibold text-white hover:bg-[#0077ED] disabled:bg-white/[0.06] disabled:text-[#6E6E73] disabled:cursor-not-allowed transition-colors"
+                  >
+                    Complete Sale & Show Receipt
+                  </button>
                 </div>
               </div>
             </div>
@@ -2592,41 +2515,29 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {!activeOpenShift ? (
-                onOpenShift && (
+            {activeOpenShift && (
+              <div className="flex flex-wrap items-center gap-2">
+                {onAddCashMovement && (
                   <button
                     type="button"
-                    onClick={() => setShowOpenShiftModal(true)}
-                    className="rounded-xl bg-[#30D158] px-4 py-2 text-xs font-semibold text-black hover:bg-[#30D158]/90"
+                    onClick={() => setShowCashMovementModal(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#141416] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#1C1C1E]"
                   >
-                    Open Shift
+                    <Wallet className="h-3.5 w-3.5 text-[#FF9F0A]" />
+                    Cash Drop / Petty Cash
                   </button>
-                )
-              ) : (
-                <>
-                  {onAddCashMovement && (
-                    <button
-                      type="button"
-                      onClick={() => setShowCashMovementModal(true)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#141416] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#1C1C1E]"
-                    >
-                      <Wallet className="h-3.5 w-3.5 text-[#FF9F0A]" />
-                      Cash Drop / Petty Cash
-                    </button>
-                  )}
-                  {onCloseShift && (
-                    <button
-                      type="button"
-                      onClick={() => setShowCloseShiftModal(true)}
-                      className="rounded-xl bg-[#FF453A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#FF453A]/90"
-                    >
-                      Close Shift
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
+                )}
+                {onCloseShift && (
+                  <button
+                    type="button"
+                    onClick={() => setShowCloseShiftModal(true)}
+                    className="rounded-xl bg-[#FF453A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#FF453A]/90"
+                  >
+                    Close Shift
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {activeOpenShift ? (
@@ -3300,83 +3211,56 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
               </>
             )}
           </section>
+        </main>
+      ) : (
+        <main className="flex-1 max-w-2xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+          <AppearanceSettingsView
+            theme={theme}
+            backLabel="Back to Register"
+            subtitle="Customize your display theme for this terminal session."
+            helperText="Choose the colour mode that works best at your counter"
+            onBack={() => setActiveView('register')}
+            onChangeTheme={onChangeTheme}
+          />
+        </main>
+      )}
 
-          <footer className="border-t border-white/[0.08] px-4 sm:px-6 py-3 flex items-center justify-between gap-2 text-xs text-[#86868B]">
-            <span>{branch.name}</span>
+      {activeView !== 'settings' && (
+        <footer
+          className={`${
+            activeView === 'register' ? 'hidden lg:block' : 'block'
+          } border-t border-white/[0.08] bg-[#080809] shrink-0`}
+        >
+          <div className="w-full px-4 sm:px-6 py-3 flex items-center justify-between gap-2 text-xs text-[#86868B]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Receipt className="h-3.5 w-3.5 text-[#0A84FF] shrink-0 hidden sm:inline" />
+              <span className="truncate">
+                <span className="text-white font-medium">{branch.name}</span>
+                <span className="mx-2 hidden sm:inline" aria-hidden="true">
+                  ·
+                </span>
+                <span className="hidden sm:inline tabular-nums">
+                  {shiftSales.length}{' '}
+                  {shiftSales.length === 1 ? 'receipt' : 'receipts'} · Total Made:{' '}
+                  <span className="font-mono text-[#F5F5F7]">
+                    {formatCurrency(shiftStats.total, currency)}
+                  </span>
+                </span>
+              </span>
+            </div>
             <button
               type="button"
               onClick={() => {
                 setActiveView('settings');
                 window.scrollTo(0, 0);
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1A1A6] hover:text-white transition-colors whitespace-nowrap py-1"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#A1A1A6] hover:text-white transition-colors whitespace-nowrap py-1 shrink-0"
             >
               <Settings className="h-3.5 w-3.5" />
               Settings
             </button>
-          </footer>
-        </main>
-      ) : (
-        /* WORKER SETTINGS VIEW — Theme Only */
-        <main className="flex-1 max-w-2xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-          <div>
-            <button
-              type="button"
-              onClick={() => setActiveView('register')}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors mb-2 py-1"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back to Register
-            </button>
-            <h1 className="text-2xl font-display font-semibold tracking-tight text-white">
-              Settings
-            </h1>
-            <p className="text-xs text-[#86868B] mt-1">
-              Customize your display theme for this terminal session.
-            </p>
           </div>
-
-          <section
-            aria-label="Appearance settings"
-            className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5 sm:p-6 space-y-4"
-          >
-            <div>
-              <h2 className="text-sm font-display font-semibold text-white">
-                Theme
-              </h2>
-              <p className="text-xs text-[#86868B] mt-0.5">
-                Choose the colour mode that works best at your counter
-              </p>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2.5">
-              {(
-                [
-                  { id: 'dark', label: 'Dark' },
-                  { id: 'midnight', label: 'Midnight' },
-                  { id: 'light', label: 'Light' },
-                ] as const
-              ).map((opt) => {
-                const active = theme === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => onChangeTheme?.(opt.id)}
-                    className={`min-h-[44px] rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors ${
-                      active
-                        ? 'border-[#0A84FF] bg-[#0A84FF]/15 text-white'
-                        : 'border-white/[0.08] bg-black/40 text-[#A1A1A6] hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        </main>
+        </footer>
       )}
 
       {/* Unknown Barcode Modal */}
@@ -3477,84 +3361,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                   </button>
                 </div>
               )}
-
-              {/* Option 3: Create New Product (Manager / Asst Manager only) */}
-              {(worker.role === 'Manager' ||
-                worker.role === 'Assistant Manager') &&
-                onAddProduct && (
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      const sp = Math.round(Number(newProdPrice) || 0);
-                      const cp = Math.round(Number(newProdCost) || Math.round(sp * 0.75));
-                      const st = Math.max(0, Math.round(Number(newProdStock) || 0));
-                      if (!newProdName.trim() || sp <= 0) {
-                        setUnknownBarcodeError(
-                          'Enter product name and valid selling price.'
-                        );
-                        return;
-                      }
-                      onAddProduct({
-                        name: newProdName.trim(),
-                        category: newProdCategory.trim() || 'General',
-                        costPrice: cp,
-                        sellingPrice: sp,
-                        lowStockThreshold: 5,
-                        isQuickPick: false,
-                        barcode: unknownBarcode,
-                        stockByBranch: { [branch.id]: st },
-                      });
-                      setStockNotice(
-                        `Created ${newProdName.trim()} (${unknownBarcode}).`
-                      );
-                      setUnknownBarcode(null);
-                    }}
-                    className="rounded-xl border border-white/[0.12] bg-black/40 p-3.5 space-y-2.5"
-                  >
-                    <p className="text-xs font-semibold text-white">
-                      3. Create New Catalog Product
-                    </p>
-                    <input
-                      type="text"
-                      value={newProdName}
-                      onChange={(e) => setNewProdName(e.target.value)}
-                      placeholder="Product name"
-                      className="w-full rounded-xl bg-black border border-white/[0.12] px-3 py-2 text-xs text-white"
-                    />
-                    <div className="grid grid-cols-3 gap-2">
-                      <input
-                        type="number"
-                        min={1}
-                        value={newProdPrice}
-                        onChange={(e) => setNewProdPrice(e.target.value)}
-                        placeholder={`Price (${currency})`}
-                        className="rounded-xl bg-black border border-white/[0.12] px-2.5 py-2 text-xs text-white"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        value={newProdCost}
-                        onChange={(e) => setNewProdCost(e.target.value)}
-                        placeholder="Cost"
-                        className="rounded-xl bg-black border border-white/[0.12] px-2.5 py-2 text-xs text-white"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        value={newProdStock}
-                        onChange={(e) => setNewProdStock(e.target.value)}
-                        placeholder="Qty"
-                        className="rounded-xl bg-black border border-white/[0.12] px-2.5 py-2 text-xs text-white"
-                      />
-                    </div>
-                    <button
-                      type="submit"
-                      className="w-full rounded-xl bg-[#30D158] py-2 text-xs font-semibold text-black hover:bg-[#30D158]/90"
-                    >
-                      Save Product
-                    </button>
-                  </form>
-                )}
 
               {unknownBarcodeError && (
                 <p className="text-xs font-medium text-[#FF453A]">

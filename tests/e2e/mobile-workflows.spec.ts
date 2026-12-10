@@ -560,7 +560,10 @@ for (const vp of MOBILE_VIEWPORTS) {
       await momoReceipt.getByRole('button', { name: 'New Sale' }).tap();
 
       // Receipts navigation + inspecting receipt on mobile
-      await page.getByRole('button', { name: /My Receipts \(2\)/ }).tap();
+      await page
+        .getByRole('navigation', { name: 'Register sections' })
+        .getByRole('button', { name: 'Receipts (2)' })
+        .tap();
       await expect(page.getByRole('heading', { name: 'My Receipts' })).toBeVisible();
       await assertNoHorizontalOverflow(page, `${vp.name} My Receipts View`);
       await assertKeyButtonsAccessibleAndUnclipped(page, `${vp.name} My Receipts View`);
@@ -619,11 +622,15 @@ for (const vp of MOBILE_VIEWPORTS) {
         await assertKeyButtonsAccessibleAndUnclipped(page, `${vp.name} Manager Tab ${tabLabel}`);
       }
 
-      // Verify M&A date filter, Slow-Moving / Dead Stock card, and Log Expense modal fit viewport
+      // Verify M&A date filter and Slow-Moving / Dead Stock card render without duplicate Log Expense button
       await expect(page.getByRole('group', { name: 'Analysis date filter' })).toBeVisible();
       await expect(page.getByRole('region', { name: 'Slow-Moving / Dead Stock' })).toBeVisible();
-      await page.getByRole('button', { name: 'Log Expense' }).tap();
-      await assertDialogFitsViewport(page, `${vp.name} M&A Log Expense Modal`);
+      await expect(page.getByRole('button', { name: 'Log Expense' })).toHaveCount(0);
+
+      // Verify Record Expense modal from Overview fits viewport cleanly
+      await mobileMgrNav.getByRole('button', { name: 'Overview', exact: true }).tap();
+      await page.getByRole('button', { name: 'Record Expense' }).tap();
+      await assertDialogFitsViewport(page, `${vp.name} Overview Record Expense Modal`);
       await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).tap();
       await expect(page.getByRole('dialog')).toHaveCount(0);
 

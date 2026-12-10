@@ -681,7 +681,10 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
 
     // Receipts view displays newest first (POS-1002 above POS-1001)
-    await page.locator('footer').getByRole('button', { name: /My Receipts \(2\)/ }).click();
+    await page
+      .getByRole('navigation', { name: 'Register sections' })
+      .getByRole('button', { name: 'Receipts (2)' })
+      .click();
     const rows = page.locator('tbody tr');
     await expect(rows).toHaveCount(2);
     await expect(rows.nth(0)).toContainText('POS-1002');
@@ -730,7 +733,11 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(page.getByRole('dialog')).toContainText('POS-1001');
     await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
 
-    await expect(page.locator('footer').getByRole('button', { name: /My Receipts \(1\)/ })).toBeVisible();
+    await expect(
+      page
+        .getByRole('navigation', { name: 'Register sections' })
+        .getByRole('button', { name: 'Receipts (1)' })
+    ).toBeVisible();
     await page.getByRole('button', { name: 'Sign Out' }).click();
 
     // Cashier 2 / Linked Assistant Manager: Grace Akello completes 1 Sugar sale (UGX 5,500 -> POS-1002)
@@ -748,7 +755,10 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
 
     // Grace's Receipts shows ONLY POS-1002 (UGX 5,500), NOT Peter's sale
-    await page.locator('footer').getByRole('button', { name: /My Receipts \(1\)/ }).click();
+    await page
+      .getByRole('navigation', { name: 'Register sections' })
+      .getByRole('button', { name: 'Receipts (1)' })
+      .click();
     await expect(page.getByRole('heading', { name: 'My Receipts' })).toBeVisible();
     const graceRows = page.locator('tbody tr');
     await expect(graceRows).toHaveCount(1);
@@ -1724,15 +1734,25 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(main).toContainText('No category sales in today.');
     await expect(main).toContainText('No staff sales in today.');
 
-    // 3. Log an operational expense (UGX 2,000) via the Log Expense modal
-    await main.getByRole('button', { name: 'Log Expense' }).click();
-    const expenseDialog = page.getByRole('dialog', { name: 'Log Expense' });
+    // 3. Record an operational expense (UGX 2,000) via Overview's single canonical Record Expense flow, then inspect M&A KPIs
+    await expect(main.getByRole('button', { name: 'Log Expense' })).toHaveCount(0);
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Overview' })
+      .click();
+    await page.getByRole('button', { name: 'Record Expense' }).click();
+    const expenseDialog = page.getByRole('dialog', { name: 'Record Expense' });
     await expect(expenseDialog).toBeVisible();
     await expenseDialog.getByRole('button', { name: 'Utilities / Yaka' }).click();
-    await expenseDialog.locator('#ma-exp-desc').fill('Shop Yaka unit');
-    await expenseDialog.locator('#ma-exp-amount').fill('2000');
+    await expenseDialog.locator('input[type="text"]').fill('Shop Yaka unit');
+    await expenseDialog.locator('input[type="number"]').fill('2000');
     await expenseDialog.getByRole('button', { name: 'Save Expense' }).click();
     await expect(expenseDialog).toHaveCount(0);
+
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'M&A' })
+      .click();
 
     await expect(main).toContainText('UGX 2,000');
     await expect(main).toContainText('1 entry · Today');
@@ -1926,15 +1946,19 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await page.getByRole('button', { name: 'Sign Out' }).click();
     await loginAsWorker(page, 'Shift Fresh Mart', 'Ntinda', '3344');
 
-    // Shift gate blocks checkout before opening shift
+    // Shift gate blocks checkout before opening shift (single Open Shift banner CTA, disabled Complete Sale button)
     await expect(
-      page.getByRole('button', { name: /Open Shift to Start Selling/i }).first()
+      page.getByRole('button', { name: /Open Shift to Start Selling/i })
+    ).toHaveCount(1);
+    await expect(
+      page.getByRole('button', { name: /Open Shift to Start Selling/i })
     ).toBeVisible();
     await page
       .getByLabel('Quick picks')
       .getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ })
       .click();
-    await expect(page.getByRole('button', { name: 'Complete Sale & Show Receipt' })).toHaveCount(0);
+    await page.locator('#desktop-cash-tendered').fill('5000');
+    await expect(page.getByRole('button', { name: 'Complete Sale & Show Receipt' })).toBeDisabled();
 
     // Open Shift with UGX 50,000 float
     await openShiftIfNeeded(page, '50000');
@@ -2038,7 +2062,10 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
 
     // Open Receipts tab
-    await page.locator('footer').getByRole('button', { name: /My Receipts \(2\)/ }).click();
+    await page
+      .getByRole('navigation', { name: 'Register sections' })
+      .getByRole('button', { name: 'Receipts (2)' })
+      .click();
 
     // 1. Cashier attempts to self-approve void on POS-1001 with Cashier PIN 3344 -> blocked; Manager PIN 4729 approves!
     const pos1001Row = page.locator('tbody tr', { hasText: 'POS-1001' });
@@ -2068,7 +2095,10 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(breadPick).toContainText('28');
 
     // 2. Cashier sends Partial Refund request for 1x Eggs on POS-1002 -> Assistant Manager approves
-    await page.locator('footer').getByRole('button', { name: /My Receipts \(2\)/ }).click();
+    await page
+      .getByRole('navigation', { name: 'Register sections' })
+      .getByRole('button', { name: 'Receipts (2)' })
+      .click();
     const pos1002Row = page.locator('tbody tr', { hasText: 'POS-1002' });
     await pos1002Row.getByRole('button', { name: 'Void / Refund' }).click();
 

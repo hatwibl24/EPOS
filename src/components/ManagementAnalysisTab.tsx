@@ -4,14 +4,9 @@ import {
   ArrowLeft,
   CheckCircle2,
   ClipboardCheck,
-  Plus,
-  X,
 } from 'lucide-react';
 import {
   ActivityLogType,
-  ExpenseCategory,
-  ExpenseRecord,
-  ExpenseSource,
   SaleRecord,
   StoreWorkspace,
 } from '../types/pos';
@@ -91,18 +86,11 @@ interface StoreAnalysisRow {
 interface ManagementAnalysisTabProps {
   stores: StoreWorkspace[];
   defaultCurrency: string;
-  recorderName?: string;
-  onAddExpense?: (
-    expense: Omit<ExpenseRecord, 'id' | 'createdAt'>,
-    targetStoreId?: string
-  ) => void;
 }
 
 export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
   stores,
   defaultCurrency,
-  recorderName = 'Manager',
-  onAddExpense,
 }) => {
   const [dateRange, setDateRange] = useState<AnalysisDateRange>('today');
   const [auditStoreId, setAuditStoreId] = useState<string | null>(null);
@@ -118,39 +106,15 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
   >('all');
   const [activitySearch, setActivitySearch] = useState('');
 
-  // Fallback local expenses state when parent callback is not wired
-  const [localExpensesByStore, setLocalExpensesByStore] = useState<
-    Array<{ storeId: string; expense: ExpenseRecord }>
-  >([]);
-
-  // Quick "+ Log Expense" modal state
-  const [showLogExpenseModal, setShowLogExpenseModal] = useState(false);
-  const [expenseStoreId, setExpenseStoreId] = useState<string>(
-    stores[0]?.id ?? ''
-  );
-  const [expenseCategory, setExpenseCategory] =
-    useState<ExpenseCategory>('Utilities / Yaka');
-  const [expenseDescription, setExpenseDescription] = useState('');
-  const [expenseAmount, setExpenseAmount] = useState('');
-  const [expensePaidFrom, setExpensePaidFrom] =
-    useState<ExpenseSource>('Cash Drawer');
-  const [expenseFormError, setExpenseFormError] = useState('');
-
   const isMultiStore = stores.length > 1;
   const activeRangeMeta =
     DATE_RANGE_OPTIONS.find((opt) => opt.id === dateRange) ??
     DATE_RANGE_OPTIONS[0];
 
-  // Unified expenses lookup per store (persisted store.expenses + local fallback)
-  const getStoreExpensesForRange = (st: StoreWorkspace): ExpenseRecord[] => {
-    const persisted = st.expenses ?? [];
-    const fallback = localExpensesByStore
-      .filter((entry) => entry.storeId === st.id)
-      .map((entry) => entry.expense);
-    return [...persisted, ...fallback].filter((exp) =>
+  const getStoreExpensesForRange = (st: StoreWorkspace) =>
+    (st.expenses ?? []).filter((exp) =>
       isWithinAnalysisDateRange(exp.createdAt, dateRange)
     );
-  };
 
   // Overview analytics for 1 or N owned stores strictly filtered by dateRange
   const storeRows = useMemo<StoreAnalysisRow[]>(() => {
@@ -240,7 +204,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
       };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stores, dateRange, localExpensesByStore]);
+  }, [stores, dateRange]);
 
   const summaryMetrics = useMemo(() => {
     const totalRevenue = storeRows.reduce((s, r) => s + r.periodRevenue, 0);
@@ -275,7 +239,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
       stockValueRetail,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [storeRows, stores, dateRange, localExpensesByStore]);
+  }, [storeRows, stores, dateRange]);
 
   const paymentChannels = useMemo(() => {
     let cash = 0;
@@ -480,65 +444,6 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
       })
       .slice(0, 5);
   }, [stores, dateRange]);
-
-  const openLogExpenseModal = () => {
-    setExpenseStoreId(stores[0]?.id ?? '');
-    setExpenseCategory('Utilities / Yaka');
-    setExpenseDescription('');
-    setExpenseAmount('');
-    setExpensePaidFrom('Cash Drawer');
-    setExpenseFormError('');
-    setShowLogExpenseModal(true);
-  };
-
-  const handleLogExpenseSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const targetStore =
-      stores.find((st) => st.id === expenseStoreId) ?? stores[0];
-    if (!targetStore) {
-      setExpenseFormError('No store available.');
-      return;
-    }
-    const amt = Math.round(Number(expenseAmount));
-    if (!Number.isFinite(amt) || amt <= 0) {
-      setExpenseFormError('Enter a valid expense amount.');
-      return;
-    }
-    const desc = expenseDescription.trim() || expenseCategory;
-    const targetBranch = targetStore.branches[0];
-
-    if (onAddExpense) {
-      onAddExpense(
-        {
-          category: expenseCategory,
-          description: desc,
-          amount: amt,
-          paidFrom: expensePaidFrom,
-          branchId: targetBranch?.id ?? '',
-          branchName: targetStore.storeConfig.storeName,
-          recordedBy: recorderName,
-        },
-        targetStore.id
-      );
-    } else {
-      const localRecord: ExpenseRecord = {
-        id: `local-exp-${Date.now()}`,
-        branchId: targetBranch?.id ?? '',
-        branchName: targetStore.storeConfig.storeName,
-        description: desc,
-        category: expenseCategory,
-        amount: amt,
-        paidFrom: expensePaidFrom,
-        recordedBy: recorderName,
-        createdAt: new Date().toISOString(),
-      };
-      setLocalExpensesByStore((prev) => [
-        { storeId: targetStore.id, expense: localRecord },
-        ...prev,
-      ]);
-    }
-    setShowLogExpenseModal(false);
-  };
 
   // Active store selected for full Store Audit Page
   const auditedStore = useMemo(
@@ -1390,19 +1295,9 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
 
         {/* 2. Total Expenses */}
         <div className="rounded-xl sm:rounded-2xl border border-white/[0.08] bg-[#141416] p-3.5 sm:p-5">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
-              Total Expenses
-            </p>
-            <button
-              type="button"
-              onClick={openLogExpenseModal}
-              className="inline-flex items-center gap-1 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] px-2 py-1 text-[10px] sm:text-[11px] font-medium text-[#0A84FF] transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="h-3 w-3" />
-              Log Expense
-            </button>
-          </div>
+          <p className="text-[11px] sm:text-xs font-medium text-[#86868B] truncate">
+            Total Expenses
+          </p>
           <p className="text-lg sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2 truncate">
             {formatCurrency(summaryMetrics.totalExpenses, defaultCurrency)}
           </p>
@@ -1885,178 +1780,6 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         )}
       </section>
 
-      {/* Quick Log Expense Modal */}
-      {showLogExpenseModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="ma-log-expense-title"
-        >
-          <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
-              <div>
-                <h2
-                  id="ma-log-expense-title"
-                  className="text-base font-semibold text-white"
-                >
-                  Log Expense
-                </h2>
-                <p className="text-xs text-[#86868B] mt-0.5">
-                  Record Yaka, transport, or stock restock expenses
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowLogExpenseModal(false)}
-                aria-label="Close log expense dialog"
-                className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form
-              onSubmit={handleLogExpenseSubmit}
-              className="p-5 sm:p-6 space-y-4 overflow-y-auto"
-            >
-              {isMultiStore && (
-                <div>
-                  <label
-                    htmlFor="ma-exp-store"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                  >
-                    Store
-                  </label>
-                  <select
-                    id="ma-exp-store"
-                    value={expenseStoreId}
-                    onChange={(e) => setExpenseStoreId(e.target.value)}
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
-                  >
-                    {stores.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {st.storeConfig.storeName}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              <div>
-                <span className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
-                  Category
-                </span>
-                <div className="grid grid-cols-2 gap-2">
-                  {(
-                    [
-                      'Utilities / Yaka',
-                      'Delivery / Boda',
-                      'Stock Restock',
-                      'Staff / Lunch',
-                      'Supplies',
-                      'Other',
-                    ] as ExpenseCategory[]
-                  ).map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setExpenseCategory(cat)}
-                      className={`rounded-xl border px-3 py-2 text-xs font-medium text-left transition-colors ${
-                        expenseCategory === cat
-                          ? 'border-[#0A84FF] bg-[#0A84FF]/15 text-white'
-                          : 'border-white/[0.08] bg-black/40 text-[#A1A1A6] hover:text-white'
-                      }`}
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="ma-exp-desc"
-                  className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                >
-                  Description
-                </label>
-                <input
-                  id="ma-exp-desc"
-                  type="text"
-                  value={expenseDescription}
-                  onChange={(e) => setExpenseDescription(e.target.value)}
-                  placeholder="e.g. Yaka electricity token or boda transport"
-                  className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label
-                    htmlFor="ma-exp-amount"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                  >
-                    Amount ({defaultCurrency})
-                  </label>
-                  <input
-                    id="ma-exp-amount"
-                    type="number"
-                    min={1}
-                    value={expenseAmount}
-                    onChange={(e) => setExpenseAmount(e.target.value)}
-                    placeholder="15000"
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
-                  />
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="ma-exp-source"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                  >
-                    Paid From
-                  </label>
-                  <select
-                    id="ma-exp-source"
-                    value={expensePaidFrom}
-                    onChange={(e) =>
-                      setExpensePaidFrom(e.target.value as ExpenseSource)
-                    }
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
-                  >
-                    <option value="Cash Drawer">Cash Drawer</option>
-                    <option value="Mobile Money">Mobile Money</option>
-                    <option value="Bank / Other">Bank / Other</option>
-                  </select>
-                </div>
-              </div>
-
-              {expenseFormError && (
-                <p className="text-xs font-medium text-[#FF453A]">
-                  {expenseFormError}
-                </p>
-              )}
-
-              <div className="flex items-center justify-end gap-2.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setShowLogExpenseModal(false)}
-                  className="rounded-xl px-4 py-2 text-sm font-medium text-[#A1A1A6] hover:text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[#0A84FF] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0077ED]"
-                >
-                  Save Expense
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
     </section>
   );
 };

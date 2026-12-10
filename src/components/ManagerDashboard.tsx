@@ -293,12 +293,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [showDrawerCountInput, setShowDrawerCountInput] = useState(false);
   const [countedCashStr, setCountedCashStr] = useState('');
 
-  // Quick Action Modals & Settings Page state
-  const [showQuickRestockModal, setShowQuickRestockModal] = useState(false);
-  const [quickRestockScopeKey, setQuickRestockScopeKey] = useState('');
-  const [quickRestockProductId, setQuickRestockProductId] = useState('');
-  const [quickRestockQty, setQuickRestockQty] = useState('10');
-  const [quickRestockError, setQuickRestockError] = useState('');
+  // Unified Add Stock / Restock Modal, Record Expense Modal & Settings Page state
+  const [showRestockModal, setShowRestockModal] = useState(false);
+  const [restockMode, setRestockMode] = useState<'quick' | 'row'>('quick');
+  const [restockScopeKey, setRestockScopeKey] = useState('');
+  const [restockProductId, setRestockProductId] = useState('');
+  const [restockQty, setRestockQty] = useState('10');
+  const [restockError, setRestockError] = useState('');
 
   const [showExpenseModal, setShowExpenseModal] = useState(false);
   const [expenseCategory, setExpenseCategory] =
@@ -401,13 +402,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   );
   const [newProdInitialStock, setNewProdInitialStock] = useState('20');
   const [productFormError, setProductFormError] = useState('');
-
-  // Restock modal state
-  const [restockTarget, setRestockTarget] = useState<{
-    product: Product;
-    scopeKey: string;
-  } | null>(null);
-  const [restockQty, setRestockQty] = useState('20');
 
   // Edit price/barcode modal state
   const [editPriceTarget, setEditPriceTarget] = useState<Product | null>(null);
@@ -1315,28 +1309,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     setShowAddProductModal(false);
   };
 
-  const handleConfirmRestock = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!restockTarget) return;
-    const qty = Math.floor(Number(restockQty));
-    if (!Number.isFinite(qty) || qty <= 0) return;
-
-    const targetScope =
-      comparisonScopes.find((sc) => sc.key === restockTarget.scopeKey) ??
-      comparisonScopes[0];
-    if (!targetScope) return;
-
-    onRestockProduct(
-      restockTarget.product.name,
-      restockTarget.product.id,
-      targetScope.storeId,
-      targetScope.branchId,
-      qty
-    );
-    setRestockTarget(null);
-    setRestockQty('20');
-  };
-
   const handleConfirmEditPrice = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editPriceTarget) return;
@@ -1576,14 +1548,22 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     [stockCounts]
   );
 
-  const openQuickRestockModal = () => {
-    const defaultScope = overviewIncludedScopes[0] ?? comparisonScopes[0];
-    if (!defaultScope) return;
-    setQuickRestockScopeKey(defaultScope.key);
-    setQuickRestockProductId(defaultScope.products[0]?.id ?? '');
-    setQuickRestockQty('10');
-    setQuickRestockError('');
-    setShowQuickRestockModal(true);
+  const openRestockModal = (target?: { product: Product; scopeKey: string }) => {
+    if (target) {
+      setRestockMode('row');
+      setRestockScopeKey(target.scopeKey);
+      setRestockProductId(target.product.id);
+      setRestockQty('20');
+    } else {
+      const defaultScope = overviewIncludedScopes[0] ?? comparisonScopes[0];
+      if (!defaultScope) return;
+      setRestockMode('quick');
+      setRestockScopeKey(defaultScope.key);
+      setRestockProductId(defaultScope.products[0]?.id ?? '');
+      setRestockQty('10');
+    }
+    setRestockError('');
+    setShowRestockModal(true);
   };
 
   const openExpenseModal = () => {
@@ -1598,21 +1578,21 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     setShowExpenseModal(true);
   };
 
-  const handleQuickRestockSubmit = (e: React.FormEvent) => {
+  const handleRestockSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const targetScope =
-      comparisonScopes.find((sc) => sc.key === quickRestockScopeKey) ??
+      comparisonScopes.find((sc) => sc.key === restockScopeKey) ??
       comparisonScopes[0];
     const targetProduct = targetScope?.products.find(
-      (p) => p.id === quickRestockProductId
+      (p) => p.id === restockProductId
     );
-    const qty = Math.floor(Number(quickRestockQty));
+    const qty = Math.floor(Number(restockQty));
     if (!targetScope || !targetProduct) {
-      setQuickRestockError('Please select a product to restock.');
+      setRestockError('Please select a product to restock.');
       return;
     }
     if (!Number.isFinite(qty) || qty <= 0) {
-      setQuickRestockError('Enter a quantity greater than zero.');
+      setRestockError('Enter a quantity greater than zero.');
       return;
     }
     onRestockProduct(
@@ -1622,7 +1602,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       targetScope.branchId,
       qty
     );
-    setShowQuickRestockModal(false);
+    setShowRestockModal(false);
   };
 
   const handleRecordExpenseSubmit = (e: React.FormEvent) => {
@@ -1820,7 +1800,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={openQuickRestockModal}
+                    onClick={() => openRestockModal()}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#141416] px-3 py-2 text-xs font-medium text-white hover:bg-[#1C1C1E] hover:border-white/[0.22] transition-colors whitespace-nowrap"
                   >
                     <PackagePlus className="h-3.5 w-3.5 text-[#30D158]" />
@@ -2144,67 +2124,17 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </button>
                   </div>
 
-                  {/* Cash vs Mobile Money Breakdown */}
-                  <div className="px-3.5 sm:px-6 py-3.5 sm:py-4 border-b border-white/[0.06] grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 bg-black/25">
-                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
-                      <span className="text-[11px] sm:text-xs text-[#86868B] block">
-                        Cash
-                      </span>
-                      <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums mt-1 block truncate">
-                        {formatCurrency(
-                          overviewPaymentBreakdown.cashTotal,
-                          storeConfig.currency
-                        )}
-                      </span>
-                      <span className="text-[10px] sm:text-[11px] text-[#6E6E73] tabular-nums mt-0.5 block">
-                        {overviewPaymentBreakdown.cashCount}{' '}
-                        {overviewPaymentBreakdown.cashCount === 1 ? 'order' : 'orders'}
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
-                      <span className="text-[11px] sm:text-xs text-[#86868B] block">
-                        Mobile Money
-                      </span>
-                      <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums mt-1 block truncate">
-                        {formatCurrency(
-                          overviewPaymentBreakdown.momoTotal,
-                          storeConfig.currency
-                        )}
-                      </span>
-                      <span className="text-[10px] sm:text-[11px] text-[#6E6E73] tabular-nums mt-0.5 block truncate">
-                        {overviewPaymentBreakdown.mtnTotal > 0 ||
-                        overviewPaymentBreakdown.airtelTotal > 0
-                          ? `MTN ${formatCurrency(overviewPaymentBreakdown.mtnTotal, storeConfig.currency)} · Airtel ${formatCurrency(overviewPaymentBreakdown.airtelTotal, storeConfig.currency)}`
-                          : `${overviewPaymentBreakdown.momoCount} ${overviewPaymentBreakdown.momoCount === 1 ? 'order' : 'orders'}`}
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
-                      <span className="text-[11px] sm:text-xs text-[#86868B] block">
-                        Card &amp; Credit
-                      </span>
-                      <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums mt-1 block truncate">
-                        {formatCurrency(
-                          overviewPaymentBreakdown.cardTotal +
-                            overviewPaymentBreakdown.creditTotal,
-                          storeConfig.currency
-                        )}
-                      </span>
-                      <span className="text-[10px] sm:text-[11px] text-[#6E6E73] tabular-nums mt-0.5 block truncate">
-                        Card {formatCurrency(overviewPaymentBreakdown.cardTotal, storeConfig.currency)} · Credit {formatCurrency(overviewPaymentBreakdown.creditTotal, storeConfig.currency)}
-                      </span>
-                    </div>
-
-                    <div className="rounded-xl border border-white/[0.06] bg-[#141416] p-3 sm:p-3.5">
-                      <span className="text-[11px] sm:text-xs text-[#86868B] block">
-                        Units Sold
-                      </span>
-                      <span className="font-mono text-xs sm:text-sm font-semibold text-white tabular-nums mt-1 block">
+                  {/* Units Sold & Average Order Summary (payment channel split lives once in Payment Breakdown below) */}
+                  <div className="px-3.5 sm:px-6 py-3 border-b border-white/[0.06] flex flex-wrap items-center gap-4 sm:gap-6 bg-black/25 text-xs">
+                    <div>
+                      <span className="text-[#86868B]">Units Sold: </span>
+                      <span className="font-mono font-semibold text-white tabular-nums">
                         {overviewPaymentBreakdown.unitsSold}
                       </span>
-                      <span className="text-[10px] sm:text-[11px] text-[#6E6E73] tabular-nums mt-0.5 block truncate">
-                        Avg{' '}
+                    </div>
+                    <div>
+                      <span className="text-[#86868B]">Avg Sale: </span>
+                      <span className="font-mono font-semibold text-white tabular-nums">
                         {formatCurrency(
                           overviewTodaysSales.length > 0
                             ? overviewTodaysRevenue / overviewTodaysSales.length
@@ -2604,7 +2534,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setRestockTarget({
+                                    openRestockModal({
                                       product,
                                       scopeKey: scope.key,
                                     })
@@ -3229,7 +3159,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                       type="button"
                                       aria-label={`Restock ${product.name} at ${sc.label}`}
                                       onClick={() =>
-                                        setRestockTarget({
+                                        openRestockModal({
                                           product: getProductInScope(product, sc) ?? product,
                                           scopeKey: sc.key,
                                         })
@@ -3264,7 +3194,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                               type="button"
                               aria-label={`Restock ${product.name} at ${singleScope.label}`}
                               onClick={() =>
-                                setRestockTarget({
+                                openRestockModal({
                                   product: getProductInScope(product, singleScope) ?? product,
                                   scopeKey: singleScope.key,
                                 })
@@ -3364,11 +3294,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                       {hasItem ? qty : '—'}
                                     </span>
                                     {inventoryVisibleScopes.length > 1 && (
-                                      <button
+                                        <button
                                         type="button"
                                         aria-label={`Restock ${product.name} at ${sc.label}`}
                                         onClick={() =>
-                                          setRestockTarget({
+                                          openRestockModal({
                                             product: getProductInScope(product, sc) ?? product,
                                             scopeKey: sc.key,
                                           })
@@ -3425,7 +3355,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                     type="button"
                                     aria-label={`Restock ${product.name} at ${singleScope.label}`}
                                     onClick={() =>
-                                      setRestockTarget({
+                                      openRestockModal({
                                         product: getProductInScope(product, singleScope) ?? product,
                                         scopeKey: singleScope.key,
                                       })
@@ -3467,29 +3397,16 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                {isPrimaryMultiStore && (
-                  <button
-                    type="button"
-                    onClick={() => openAssistantManagerModal()}
-                    className="rounded-xl bg-white/[0.08] border border-white/[0.12] px-4 py-2 text-xs font-semibold text-white hover:bg-white/[0.14] transition-colors whitespace-nowrap"
-                  >
-                    {needsAssistantManagers
-                      ? 'Choose Assistant Managers'
-                      : 'Manage Assistant Managers'}
-                  </button>
-                )}
-                {!assistantManager && (
-                  <button
-                    type="button"
-                    onClick={handleOpenAddWorkerModal}
-                    className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl bg-white px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs sm:text-sm font-bold text-black hover:bg-neutral-200 transition-colors shadow-sm whitespace-nowrap"
-                  >
-                    <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4 stroke-[2.5]" />
-                    Add New Worker
-                  </button>
-                )}
-              </div>
+              {!assistantManager && (
+                <button
+                  type="button"
+                  onClick={handleOpenAddWorkerModal}
+                  className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl bg-white px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs sm:text-sm font-bold text-black hover:bg-neutral-200 transition-colors shadow-sm whitespace-nowrap self-start sm:self-auto"
+                >
+                  <Plus className="h-3.5 w-3.5 sm:h-4 sm:w-4 stroke-[2.5]" />
+                  Add New Worker
+                </button>
+              )}
             </div>
 
             {isPrimaryMultiStore && needsAssistantManagers && (
@@ -3996,8 +3913,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           <ManagementAnalysisTab
             stores={managerOwnedStores}
             defaultCurrency={storeConfig.currency}
-            recorderName={activePersonName}
-            onAddExpense={onAddExpense}
           />
         )}
 
@@ -4285,104 +4200,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           </div>
         </div>
       )}
-
-      {/* Restock Modal (Strictly updates the clicked store) */}
-      {restockTarget && (() => {
-        const restockScope =
-          comparisonScopes.find((sc) => sc.key === restockTarget.scopeKey) ??
-          comparisonScopes[0];
-        const currentStockInTarget = restockScope
-          ? getProductStockInScope(restockTarget.product, restockScope)
-          : 0;
-        return (
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="restock-modal-title"
-          >
-            <div className="w-full max-w-sm rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
-              <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08]">
-                <div>
-                  <h2 id="restock-modal-title" className="text-base font-semibold text-white">
-                    Restock
-                  </h2>
-                  <p className="text-xs text-[#86868B] mt-0.5">
-                    {restockTarget.product.name}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setRestockTarget(null)}
-                  className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <form onSubmit={handleConfirmRestock} className="p-6 space-y-4">
-                {restockScope && (
-                  <div className="rounded-xl border border-white/[0.08] bg-black/40 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
-                    <span className="text-[#A1A1A6]">
-                      Store:{' '}
-                      <strong className="text-white font-semibold">
-                        {restockScope.label}
-                      </strong>
-                    </span>
-                    <span className="font-mono text-[#86868B] tabular-nums">
-                      Current: {currentStockInTarget}
-                    </span>
-                  </div>
-                )}
-
-                <div>
-                  <label
-                    htmlFor="restock-qty"
-                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-                  >
-                    Quantity to Add
-                  </label>
-                  <input
-                    id="restock-qty"
-                    type="number"
-                    min={1}
-                    value={restockQty}
-                    onChange={(e) => setRestockQty(e.target.value)}
-                    className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-base font-mono font-medium text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
-                  />
-                  <div className="grid grid-cols-4 gap-2 mt-2">
-                    {[10, 24, 50, 100].map((preset) => (
-                      <button
-                        key={preset}
-                        type="button"
-                        onClick={() => setRestockQty(String(preset))}
-                        className="rounded-lg bg-white/[0.06] py-1.5 text-xs font-mono text-[#F5F5F7] hover:bg-white/[0.12]"
-                      >
-                        +{preset}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-end gap-2.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setRestockTarget(null)}
-                    className="rounded-xl px-4 py-2 text-sm font-medium text-[#A1A1A6] hover:text-white"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="rounded-xl bg-[#0A84FF] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0077ED]"
-                  >
-                    Confirm
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        );
-      })()}
 
       {/* Add New Worker Modal */}
       {showAddWorkerModal && (
@@ -4973,142 +4790,193 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         </div>
       )}
 
-      {/* Quick Add Stock Modal */}
-      {showQuickRestockModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="quick-restock-title"
-        >
-          <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
-              <h2
-                id="quick-restock-title"
-                className="text-base font-semibold text-white"
-              >
-                Add Stock
-              </h2>
-              <button
-                type="button"
-                onClick={() => setShowQuickRestockModal(false)}
-                aria-label="Close Add Stock dialog"
-                className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      {/* Unified Add Stock / Restock Modal */}
+      {showRestockModal && (() => {
+        const activeRestockScope =
+          comparisonScopes.find((sc) => sc.key === restockScopeKey) ??
+          comparisonScopes[0];
+        const scopeProducts = activeRestockScope?.products ?? [];
+        const activeRestockProduct = scopeProducts.find(
+          (p) => p.id === restockProductId
+        );
+        const currentStockInScope =
+          activeRestockScope && activeRestockProduct
+            ? getProductStockInScope(activeRestockProduct, activeRestockScope)
+            : 0;
 
-            <form
-              onSubmit={handleQuickRestockSubmit}
-              className="flex flex-col flex-1 min-h-0"
-            >
-              <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
-                {comparisonScopes.length > 1 && (
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="restock-modal-title"
+          >
+            <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-white/[0.08] shrink-0">
+                <div>
+                  <h2
+                    id="restock-modal-title"
+                    className="text-base font-semibold text-white"
+                  >
+                    {restockMode === 'row' ? 'Restock' : 'Add Stock'}
+                  </h2>
+                  {restockMode === 'row' && activeRestockProduct && (
+                    <p className="text-xs text-[#86868B] mt-0.5">
+                      {activeRestockProduct.name}
+                    </p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowRestockModal(false)}
+                  aria-label="Close restock dialog"
+                  className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <form
+                onSubmit={handleRestockSubmit}
+                className="flex flex-col flex-1 min-h-0"
+              >
+                <div className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+                  {restockMode === 'row' && activeRestockScope ? (
+                    <div className="rounded-xl border border-white/[0.08] bg-black/40 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                      <span className="text-[#A1A1A6]">
+                        Store:{' '}
+                        <strong className="text-white font-semibold">
+                          {activeRestockScope.label}
+                        </strong>
+                      </span>
+                      <span className="font-mono text-[#86868B] tabular-nums">
+                        Current: {currentStockInScope}
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      {comparisonScopes.length > 1 && (
+                        <div>
+                          <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+                            Store / Branch
+                          </label>
+                          <select
+                            value={restockScopeKey}
+                            onChange={(e) => {
+                              const nextKey = e.target.value;
+                              setRestockScopeKey(nextKey);
+                              const nextScope = comparisonScopes.find(
+                                (sc) => sc.key === nextKey
+                              );
+                              setRestockProductId(
+                                nextScope?.products[0]?.id ?? ''
+                              );
+                            }}
+                            className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                          >
+                            {comparisonScopes.map((sc) => (
+                              <option key={sc.key} value={sc.key}>
+                                {sc.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
+                          Select Product
+                        </label>
+                        <select
+                          value={restockProductId}
+                          onChange={(e) => setRestockProductId(e.target.value)}
+                          className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                        >
+                          {scopeProducts.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} (In stock:{' '}
+                              {activeRestockScope
+                                ? getProductStockInScope(p, activeRestockScope)
+                                : 0}
+                              )
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </>
+                  )}
+
                   <div>
-                    <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
-                      Store / Branch
-                    </label>
-                    <select
-                      value={quickRestockScopeKey}
-                      onChange={(e) => {
-                        const nextKey = e.target.value;
-                        setQuickRestockScopeKey(nextKey);
-                        const nextScope = comparisonScopes.find(
-                          (sc) => sc.key === nextKey
-                        );
-                        setQuickRestockProductId(nextScope?.products[0]?.id ?? '');
-                      }}
-                      className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
+                    <label
+                      htmlFor="restock-qty"
+                      className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
                     >
-                      {comparisonScopes.map((sc) => (
-                        <option key={sc.key} value={sc.key}>
-                          {sc.label}
-                        </option>
+                      Quantity Added
+                    </label>
+                    <input
+                      id="restock-qty"
+                      type="number"
+                      min="1"
+                      inputMode="numeric"
+                      value={restockQty}
+                      onChange={(e) => setRestockQty(e.target.value)}
+                      className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                      required
+                    />
+                    <div className="grid grid-cols-4 gap-2 mt-2">
+                      {[10, 24, 50, 100].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setRestockQty(String(preset))}
+                          className="rounded-lg bg-white/[0.06] py-1.5 text-xs font-mono text-[#F5F5F7] hover:bg-white/[0.12]"
+                        >
+                          +{preset}
+                        </button>
                       ))}
-                    </select>
+                    </div>
                   </div>
-                )}
 
-                <div>
-                  <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
-                    Select Product
-                  </label>
-                  {(() => {
-                    const activeQuickScope =
-                      comparisonScopes.find(
-                        (sc) => sc.key === quickRestockScopeKey
-                      ) ?? comparisonScopes[0];
-                    const scopeProducts = activeQuickScope?.products ?? [];
-                    return (
-                      <select
-                        value={quickRestockProductId}
-                        onChange={(e) => setQuickRestockProductId(e.target.value)}
-                        className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
-                      >
-                        {scopeProducts.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} (In stock:{' '}
-                            {p.stockByBranch[activeQuickScope.branchId] ?? 0})
-                          </option>
-                        ))}
-                      </select>
-                    );
-                  })()}
+                  {restockError && (
+                    <p className="text-xs font-medium text-[#FF453A]">
+                      {restockError}
+                    </p>
+                  )}
+
+                  {restockMode === 'quick' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowRestockModal(false);
+                        setShowAddProductModal(true);
+                      }}
+                      className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
+                    >
+                      + Add a brand new product instead
+                    </button>
+                  )}
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium text-[#A1A1A6] mb-1.5">
-                    Quantity Added
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    inputMode="numeric"
-                    value={quickRestockQty}
-                    onChange={(e) => setQuickRestockQty(e.target.value)}
-                    className="w-full rounded-xl bg-black/60 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
-                    required
-                  />
+                <div className="flex items-center justify-end gap-2.5 px-5 sm:px-6 py-4 border-t border-white/[0.08] bg-[#1C1C1E] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowRestockModal(false)}
+                    className="rounded-xl px-4 py-2 text-xs font-medium text-[#A1A1A6] hover:text-white"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-[#0A84FF] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0077ED]"
+                  >
+                    {restockMode === 'row' ? 'Confirm' : 'Update Stock'}
+                  </button>
                 </div>
-
-                {quickRestockError && (
-                  <p className="text-xs font-medium text-[#FF453A]">
-                    {quickRestockError}
-                  </p>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowQuickRestockModal(false);
-                    setShowAddProductModal(true);
-                  }}
-                  className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
-                >
-                  + Add a brand new product instead
-                </button>
-              </div>
-
-              <div className="flex items-center justify-end gap-2.5 px-5 sm:px-6 py-4 border-t border-white/[0.08] bg-[#1C1C1E] shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setShowQuickRestockModal(false)}
-                  className="rounded-xl px-4 py-2 text-xs font-medium text-[#A1A1A6] hover:text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[#0A84FF] px-5 py-2 text-xs font-semibold text-white hover:bg-[#0077ED]"
-                >
-                  Update Stock
-                </button>
-              </div>
-            </form>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Record Expense Modal */}
       {showExpenseModal && (
@@ -5150,6 +5018,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                       [
                         'Delivery / Boda',
                         'Utilities / Yaka',
+                        'Stock Restock',
                         'Staff / Lunch',
                         'Supplies',
                         'Other',

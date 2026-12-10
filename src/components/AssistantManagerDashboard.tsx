@@ -1,14 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowLeft,
-  Camera,
   CheckCircle2,
   ChevronRight,
   ClipboardCheck,
   Clock,
   LogOut,
   MessageSquarePlus,
-  PackagePlus,
   PackageSearch,
   Search,
   Settings,
@@ -44,17 +41,16 @@ import {
 import {
   formatCurrency,
   formatShortDayDateTime,
-  formatTime,
   isSameDay,
 } from '../utils/format';
 import { ReceiptModal } from './ReceiptModal';
 import { BrandMark } from './BrandMark';
 import { SalesTimelineSection } from './SalesTimelineSection';
 import { PinModal } from './PinModal';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { VoidRefundModal } from './VoidRefundModal';
 import { ShiftReportModal } from './ShiftViews';
 import { CreditLedgerPanel } from './CreditCustomersView';
+import { AppearanceSettingsView } from './AppearanceSettingsView';
 import {
   areSameStaffMember,
   computeShiftLiveSummary,
@@ -74,7 +70,6 @@ type AssistantDashboardTab =
 
 type InventorySubView =
   | 'levels'
-  | 'receive'
   | 'request-restock'
   | 'stock-count'
   | 'item-requests';
@@ -215,7 +210,6 @@ export const AssistantManagerDashboard: React.FC<
   handoverNotes = [],
   expenses = [],
   currency = 'UGX',
-  cameraScannerEnabled = true,
   headerCenter,
   theme = 'dark',
   onChangeTheme,
@@ -225,7 +219,6 @@ export const AssistantManagerDashboard: React.FC<
   onProcessVoidOrRefund,
   onReviewShift,
   onAddExpense,
-  onRestockProduct,
   onSubmitRestockRequest,
   onSubmitStockCount,
   onUpdateItemRequestStatus,
@@ -252,12 +245,6 @@ export const AssistantManagerDashboard: React.FC<
   const [approvalPinTarget, setApprovalPinTarget] =
     useState<ApprovalRequest | null>(null);
 
-  // Receive Stock state
-  const [receiveProductId, setReceiveProductId] = useState(
-    () => products[0]?.id ?? ''
-  );
-  const [receiveQtyStr, setReceiveQtyStr] = useState('12');
-  const [showReceiveScanner, setShowReceiveScanner] = useState(false);
   const [stockBanner, setStockBanner] = useState('');
 
   // Request Restock state
@@ -1065,126 +1052,6 @@ export const AssistantManagerDashboard: React.FC<
                 )}
               </section>
             </div>
-
-            {/* Handover Notes Card */}
-            {onAddHandoverNote && (
-              <section className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-5 space-y-3">
-                <h2 className="text-sm font-display font-semibold text-white flex items-center gap-2">
-                  <MessageSquarePlus className="h-4 w-4 text-[#0A84FF]" />
-                  Shift Handover Notes
-                </h2>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    if (!handoverNoteText.trim()) return;
-                    onAddHandoverNote({
-                      branchId: branch.id,
-                      author: actorInfo,
-                      note: handoverNoteText.trim(),
-                    });
-                    setHandoverNoteText('');
-                  }}
-                  className="flex items-center gap-2"
-                >
-                  <input
-                    type="text"
-                    value={handoverNoteText}
-                    onChange={(e) => setHandoverNoteText(e.target.value)}
-                    placeholder="Add handover note for branch staff or manager..."
-                    className="flex-1 min-h-[40px] rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2 text-xs text-white focus:outline-none focus:border-[#0A84FF]"
-                  />
-                  <button
-                    type="submit"
-                    className="min-h-[40px] rounded-xl bg-[#0A84FF] px-4 text-xs font-semibold text-white hover:bg-[#0077ED] whitespace-nowrap"
-                  >
-                    Post Note
-                  </button>
-                </form>
-                {branchHandoverNotes.length > 0 && (
-                  <div className="divide-y divide-white/[0.06] pt-1">
-                    {branchHandoverNotes.slice(0, 4).map((hn) => (
-                      <div key={hn.id} className="py-2 text-xs">
-                        <p className="text-white">{hn.note}</p>
-                        <p className="text-[11px] text-[#86868B] mt-0.5">
-                          {hn.authorName} · {formatShortDayDateTime(hn.createdAt)}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            )}
-
-            {/* Recent Sales Preview */}
-            <section className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
-              <div className="px-6 py-4 border-b border-white/[0.06] flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-display font-semibold text-white">
-                    Recent Sales
-                  </h2>
-                  <p className="text-xs text-[#86868B] mt-0.5">
-                    Tap any sale to view or print its receipt
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('sales')}
-                  className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
-                >
-                  See All ({branchSales.length})
-                </button>
-              </div>
-
-              {branchSales.length === 0 ? (
-                <div className="px-6 py-10 text-center text-xs text-[#86868B]">
-                  No sales recorded yet at {branch.name}.
-                </div>
-              ) : (
-                <div className="divide-y divide-white/[0.06]">
-                  {branchSales.slice(0, 5).map((sale) => (
-                    <button
-                      key={sale.id}
-                      type="button"
-                      onClick={() => setSelectedReceipt(sale)}
-                      className="w-full px-6 py-3.5 flex items-center justify-between gap-4 text-left hover:bg-white/[0.03] transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2.5 text-sm">
-                          <span className="font-mono font-medium text-white tabular-nums">
-                            {sale.receiptNumber}
-                          </span>
-                          <span className="text-xs text-[#86868B] tabular-nums">
-                            {formatTime(sale.createdAt)}
-                          </span>
-                          <span className="text-xs text-[#A1A1A6]">
-                            by{' '}
-                            <span className="text-white font-medium">
-                              {sale.workerName}
-                            </span>
-                          </span>
-                        </div>
-                        <p className="text-xs text-[#86868B] truncate mt-0.5">
-                          {sale.items
-                            .map((i) => `${i.name} ×${i.quantity}`)
-                            .join(', ')}
-                        </p>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <p className="font-mono text-sm font-medium text-white tabular-nums">
-                          {formatCurrency(getSaleNetTotal(sale), currency)}
-                        </p>
-                        <p className="text-[11px] text-[#86868B]">
-                          {sale.paymentMethod === 'Mobile Money' &&
-                          sale.mobileMoneyProvider
-                            ? sale.mobileMoneyProvider
-                            : sale.paymentMethod}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
           </div>
         )}
 
@@ -1323,9 +1190,6 @@ export const AssistantManagerDashboard: React.FC<
               {(
                 [
                   { id: 'levels', label: 'Stock Levels' },
-                  ...(onRestockProduct
-                    ? [{ id: 'receive' as const, label: 'Receive Stock' }]
-                    : []),
                   ...(onSubmitRestockRequest
                     ? [
                         {
@@ -1543,88 +1407,6 @@ export const AssistantManagerDashboard: React.FC<
                   </div>
                 </div>
               </>
-            )}
-
-            {inventorySubView === 'receive' && onRestockProduct && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  const prod = products.find((p) => p.id === receiveProductId);
-                  const qty = Math.max(1, Math.round(Number(receiveQtyStr) || 0));
-                  if (!prod || qty <= 0) return;
-                  onRestockProduct(
-                    prod.name,
-                    prod.id,
-                    storeId,
-                    branch.id,
-                    qty
-                  );
-                  setStockBanner(`Added +${qty} ${prod.name} to ${branch.name}.`);
-                }}
-                className="max-w-lg rounded-2xl border border-white/[0.08] bg-[#141416] p-5 space-y-4"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                    <PackagePlus className="h-4 w-4 text-[#30D158]" />
-                    Receive Delivery Stock
-                  </h2>
-                  {cameraScannerEnabled && (
-                    <button
-                      type="button"
-                      onClick={() => setShowReceiveScanner(true)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-white/[0.12] px-2.5 py-1 text-xs text-[#0A84FF]"
-                    >
-                      <Camera className="h-3.5 w-3.5" />
-                      Scan Barcode
-                    </button>
-                  )}
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="receive-prod-select"
-                    className="block text-xs text-[#A1A1A6] mb-1"
-                  >
-                    Product
-                  </label>
-                  <select
-                    id="receive-prod-select"
-                    value={receiveProductId}
-                    onChange={(e) => setReceiveProductId(e.target.value)}
-                    className="w-full min-h-[42px] rounded-xl bg-black border border-white/[0.12] px-3 py-2 text-sm text-white"
-                  >
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} (Now: {p.stockByBranch[branch.id] ?? 0})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="receive-qty-input"
-                    className="block text-xs text-[#A1A1A6] mb-1"
-                  >
-                    Units Received
-                  </label>
-                  <input
-                    id="receive-qty-input"
-                    type="number"
-                    min={1}
-                    value={receiveQtyStr}
-                    onChange={(e) => setReceiveQtyStr(e.target.value)}
-                    className="w-full min-h-[42px] rounded-xl bg-black border border-white/[0.12] px-3 py-2 text-sm font-mono text-white"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[#30D158] px-4 py-2.5 text-xs font-semibold text-black hover:bg-[#30D158]/90"
-                >
-                  Confirm Stock Received
-                </button>
-              </form>
             )}
 
             {inventorySubView === 'request-restock' && onSubmitRestockRequest && (
@@ -2049,6 +1831,55 @@ export const AssistantManagerDashboard: React.FC<
               )}
             </section>
 
+            {/* Shift Handover Notes */}
+            {onAddHandoverNote && (
+              <section className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 sm:p-5 space-y-3">
+                <h2 className="text-sm font-display font-semibold text-white flex items-center gap-2">
+                  <MessageSquarePlus className="h-4 w-4 text-[#0A84FF]" />
+                  Shift Handover Notes
+                </h2>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!handoverNoteText.trim()) return;
+                    onAddHandoverNote({
+                      branchId: branch.id,
+                      author: actorInfo,
+                      note: handoverNoteText.trim(),
+                    });
+                    setHandoverNoteText('');
+                  }}
+                  className="flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={handoverNoteText}
+                    onChange={(e) => setHandoverNoteText(e.target.value)}
+                    placeholder="Add handover note for branch staff or manager..."
+                    className="flex-1 min-h-[40px] rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2 text-xs text-white focus:outline-none focus:border-[#0A84FF]"
+                  />
+                  <button
+                    type="submit"
+                    className="min-h-[40px] rounded-xl bg-[#0A84FF] px-4 text-xs font-semibold text-white hover:bg-[#0077ED] whitespace-nowrap"
+                  >
+                    Post Note
+                  </button>
+                </form>
+                {branchHandoverNotes.length > 0 && (
+                  <div className="divide-y divide-white/[0.06] pt-1">
+                    {branchHandoverNotes.slice(0, 4).map((hn) => (
+                      <div key={hn.id} className="py-2 text-xs">
+                        <p className="text-white">{hn.note}</p>
+                        <p className="text-[11px] text-[#86868B] mt-0.5">
+                          {hn.authorName} · {formatShortDayDateTime(hn.createdAt)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
             {/* Quick Expense Logger */}
             {onAddExpense && (
               <form
@@ -2367,65 +2198,14 @@ export const AssistantManagerDashboard: React.FC<
 
         {/* TAB 6: SETTINGS (Theme Only for Assistant Manager) */}
         {activeTab === 'settings' && (
-          <section className="max-w-2xl space-y-5">
-            <div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('progress')}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] transition-colors mb-2 py-1"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Back to Store Progress
-              </button>
-              <h2 className="text-lg sm:text-xl font-display font-semibold text-white">
-                Settings
-              </h2>
-              <p className="text-xs text-[#86868B] mt-0.5">
-                Customize your display theme for this dashboard.
-              </p>
-            </div>
-
-            <div
-              role="region"
-              aria-label="Appearance settings"
-              className="rounded-2xl border border-white/[0.08] bg-[#141416] p-5 space-y-4"
-            >
-              <div>
-                <h3 className="text-sm font-display font-semibold text-white">
-                  Theme
-                </h3>
-                <p className="text-xs text-[#86868B] mt-0.5">
-                  Choose the colour mode that works best in your store
-                </p>
-              </div>
-              <div className="grid grid-cols-3 gap-2.5">
-                {(
-                  [
-                    { id: 'dark', label: 'Dark' },
-                    { id: 'midnight', label: 'Midnight' },
-                    { id: 'light', label: 'Light' },
-                  ] as const
-                ).map((opt) => {
-                  const active = theme === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => onChangeTheme?.(opt.id)}
-                      className={`min-h-[44px] rounded-xl border px-3 py-2.5 text-xs font-medium transition-colors ${
-                        active
-                          ? 'border-[#0A84FF] bg-[#0A84FF]/15 text-white'
-                          : 'border-white/[0.08] bg-black/40 text-[#A1A1A6] hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
+          <AppearanceSettingsView
+            subtitle="Customize your display theme for this dashboard."
+            helperText="Choose the colour mode that works best in your store"
+            backLabel="Back to Store Progress"
+            onBack={() => setActiveTab('progress')}
+            theme={theme}
+            onChangeTheme={onChangeTheme}
+          />
         )}
 
         <footer className="pt-5 pb-2 border-t border-white/[0.06] flex items-center justify-between gap-2 text-xs text-[#86868B]">
@@ -2508,26 +2288,6 @@ export const AssistantManagerDashboard: React.FC<
         onClose={() => setInspectedShift(null)}
       />
 
-      {cameraScannerEnabled && (
-        <BarcodeScannerModal
-          isOpen={showReceiveScanner}
-          onDetected={(code) => {
-            const matched = products.find(
-              (p) =>
-                p.barcode &&
-                p.barcode.trim().toLowerCase() === code.trim().toLowerCase()
-            );
-            if (matched) {
-              setReceiveProductId(matched.id);
-              setStockBanner(`Scanned: ${matched.name}`);
-            } else {
-              setStockBanner(`No product linked to barcode ${code}.`);
-            }
-            setShowReceiveScanner(false);
-          }}
-          onClose={() => setShowReceiveScanner(false)}
-        />
-      )}
     </div>
   );
 };
