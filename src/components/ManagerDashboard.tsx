@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Award,
+  Camera,
+  CheckCircle2,
   ChevronRight,
   PackagePlus,
   Plus,
   Receipt,
   Search,
   Settings,
+  ShieldAlert,
   ShoppingBag,
   Star,
   Wallet,
@@ -15,15 +19,22 @@ import {
 import {
   AppFont,
   AppTheme,
+  ApprovalRequest,
   AssistantManager,
   Branch,
+  CashMovement,
   ExpenseCategory,
   ExpenseRecord,
   ExpenseSource,
+  ItemRequest,
   ManagerProfile,
   PaymentMethod,
   Product,
+  RefundLineItem,
+  RestockRequest,
   SaleRecord,
+  Shift,
+  StockCount,
   StoreConfig,
   StoreWorkspace,
   Worker,
@@ -33,13 +44,19 @@ import {
   calculateMarginPercent,
   DateRangeFilter,
   formatCurrency,
+  formatShortDayDateTime,
   formatTime,
   isWithinDateRange,
 } from '../utils/format';
 import {
   areSameStaffMember,
+  getSaleCostTotal,
+  getSaleNetTotal,
+  getSalePaymentAllocations,
+  isSaleAttributedToWorker,
   resolveCanonicalStaffId,
   sortSalesNewestFirst,
+  validateUniqueBarcode,
 } from '../utils/posStoreHelpers';
 import { ReceiptModal } from './ReceiptModal';
 import { ManagementAnalysisTab } from './ManagementAnalysisTab';
@@ -47,6 +64,9 @@ import { FloatingManagerAiChat } from './FloatingManagerAiChat';
 import { BrandMark } from './BrandMark';
 import { SalesTimelineSection } from './SalesTimelineSection';
 import { ManagerSettingsView } from './ManagerSettingsView';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { VoidRefundModal } from './VoidRefundModal';
+import { ShiftReportModal } from './ShiftViews';
 
 type ManagerTab = 'overview' | 'inventory' | 'team' | 'sales' | 'ma' | 'settings';
 type OverviewCardDetail = 'revenue' | 'profit' | 'orders' | 'lowStock' | null;
@@ -137,9 +157,14 @@ interface ManagerDashboardProps {
   onUpdateManagerSecurity?: (patch: {
     email?: string;
     pin?: string;
-    allowCashierDiscounts?: boolean;
-    requireManagerPinToVoid?: boolean;
   }) => void;
+  onUpdateStoreHardwareSetup?: (
+    storeId: string,
+    patch: {
+      cameraBarcodeScanner?: boolean;
+      thermalPrinter?: boolean;
+    }
+  ) => void;
   onRegisterNewStore: () => void;
   onAssignAssistantManagers: (
     assignments: Array<{
@@ -152,6 +177,52 @@ interface ManagerDashboardProps {
     }>
   ) => void;
   onUpdateStoreTarget: (storeId: string, dailyTarget: number) => void;
+  cameraScannerEnabled?: boolean;
+  shifts?: Shift[];
+  cashMovements?: CashMovement[];
+  approvals?: ApprovalRequest[];
+  restockRequests?: RestockRequest[];
+  itemRequests?: ItemRequest[];
+  stockCounts?: StockCount[];
+  onVerifyAuthorizerPin?: (
+    pin: string,
+    requesterId: string,
+    requesterRole?: WorkerRole
+  ) =>
+    | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
+    | { ok: false; error: string };
+  onResolveApprovalRequest?: (
+    requestId: string,
+    decision: 'Approved' | 'Rejected',
+    reviewer: { id: string; name: string; role: WorkerRole },
+    reviewNote?: string
+  ) => void;
+  onProcessVoidOrRefund?: (params: {
+    saleId: string;
+    type: 'void' | 'refund';
+    items: RefundLineItem[];
+    method: PaymentMethod;
+    reason: string;
+    note?: string;
+    requestedBy: { id: string; name: string; role: WorkerRole };
+    approvedBy: { id: string; name: string; role: WorkerRole };
+  }) => void;
+  onResolveRestockRequest?: (
+    requestId: string,
+    status: 'Approved' | 'Declined',
+    reviewer: { id: string; name: string; role: WorkerRole },
+    reviewNote?: string
+  ) => void;
+  onResolveStockCount?: (
+    countId: string,
+    decision: 'Accepted' | 'Rejected',
+    reviewer: { id: string; name: string; role: WorkerRole },
+    reviewNote?: string
+  ) => void;
+  onUpdateItemRequestStatus?: (
+    requestId: string,
+    status: 'Open' | 'Ordered' | 'Stocked'
+  ) => void;
 }
 
 interface AssistantDraft {
@@ -194,9 +265,23 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   onUpdateStoreDetails,
   onUpdateStoreCheckoutRules,
   onUpdateManagerSecurity,
+  onUpdateStoreHardwareSetup,
   onRegisterNewStore,
   onAssignAssistantManagers,
   onUpdateStoreTarget,
+  cameraScannerEnabled = true,
+  shifts = [],
+  cashMovements = [],
+  approvals = [],
+  restockRequests = [],
+  itemRequests = [],
+  stockCounts = [],
+  onVerifyAuthorizerPin,
+  onResolveApprovalRequest,
+  onProcessVoidOrRefund,
+  onResolveRestockRequest,
+  onResolveStockCount,
+  onUpdateItemRequestStatus,
 }) => {
   const [activeTab, setActiveTab] = useState<ManagerTab>('overview');
   const [selectedOverviewDetail, setSelectedOverviewDetail] =
@@ -305,6 +390,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [showAddProductModal, setShowAddProductModal] = useState(false);
   const [newProdName, setNewProdName] = useState('');
   const [newProdCategory, setNewProdCategory] = useState('Pantry');
+  const [newProdBarcode, setNewProdBarcode] = useState('');
+  const [showAddProdScanner, setShowAddProdScanner] = useState(false);
   const [newProdCost, setNewProdCost] = useState('');
   const [newProdPrice, setNewProdPrice] = useState('');
   const [newProdThreshold, setNewProdThreshold] = useState('10');
@@ -322,10 +409,27 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   } | null>(null);
   const [restockQty, setRestockQty] = useState('20');
 
-  // Edit price modal state
+  // Edit price/barcode modal state
   const [editPriceTarget, setEditPriceTarget] = useState<Product | null>(null);
   const [editCostPrice, setEditCostPrice] = useState('');
   const [editSellingPrice, setEditSellingPrice] = useState('');
+  const [editBarcode, setEditBarcode] = useState('');
+  const [editPriceError, setEditPriceError] = useState('');
+  const [showEditBarcodeScanner, setShowEditBarcodeScanner] = useState(false);
+
+  // Worker report, shift inspection, and receipt void/refund modal states
+  const [workerReportTarget, setWorkerReportTarget] = useState<{
+    worker: Worker;
+    storeId: string;
+    branchId: string;
+    storeLabel: string;
+  } | null>(null);
+  const [inspectedShiftReport, setInspectedShiftReport] = useState<Shift | null>(
+    null
+  );
+  const [voidRefundTarget, setVoidRefundTarget] = useState<SaleRecord | null>(
+    null
+  );
 
   // Team state
   const [showAddWorkerModal, setShowAddWorkerModal] = useState(false);
@@ -619,8 +723,17 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     );
   }, [overviewIncludedScopes, overviewDateRange]);
 
+  const overviewActiveOrders = useMemo(
+    () => overviewTodaysSales.filter((entry) => entry.sale.status !== 'Voided'),
+    [overviewTodaysSales]
+  );
+
   const overviewTodaysRevenue = useMemo(
-    () => overviewTodaysSales.reduce((sum, entry) => sum + entry.sale.totalAmount, 0),
+    () =>
+      overviewTodaysSales.reduce(
+        (sum, entry) => sum + getSaleNetTotal(entry.sale),
+        0
+      ),
     [overviewTodaysSales]
   );
 
@@ -637,7 +750,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     return list.length > 0 ? list : ['Cash'];
   }, [overviewIncludedScopes]);
 
-  // Payment breakdown (Cash vs Mobile Money vs Card vs Credit vs Expenses)
+  // Payment breakdown (Cash vs Mobile Money vs Card vs Credit vs Expenses) — net & split-aware
   const overviewPaymentBreakdown = useMemo(() => {
     let cashTotal = 0;
     let cashCount = 0;
@@ -652,27 +765,37 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     let unitsSold = 0;
 
     for (const { sale } of overviewTodaysSales) {
+      if (sale.status === 'Voided') continue;
       for (const item of sale.items) {
         unitsSold += item.quantity;
       }
-      if (sale.paymentMethod === 'Cash') {
-        cashTotal += sale.totalAmount;
-        cashCount += 1;
-      } else if (sale.paymentMethod === 'Mobile Money') {
-        momoTotal += sale.totalAmount;
-        momoCount += 1;
-        if (sale.mobileMoneyProvider === 'MTN MoMo') {
-          mtnTotal += sale.totalAmount;
-        } else if (sale.mobileMoneyProvider === 'Airtel Money') {
-          airtelTotal += sale.totalAmount;
+      const allocs = getSalePaymentAllocations(sale);
+      let hasCash = false;
+      let hasMomo = false;
+      let hasCard = false;
+      let hasCredit = false;
+      for (const sp of allocs) {
+        if (sp.method === 'Cash') {
+          cashTotal += sp.amount;
+          hasCash = true;
+        } else if (sp.method === 'Mobile Money') {
+          momoTotal += sp.amount;
+          hasMomo = true;
+          const prov = sp.mobileMoneyProvider ?? sale.mobileMoneyProvider;
+          if (prov === 'MTN MoMo') mtnTotal += sp.amount;
+          else if (prov === 'Airtel Money') airtelTotal += sp.amount;
+        } else if (sp.method === 'Card') {
+          cardTotal += sp.amount;
+          hasCard = true;
+        } else if (sp.method === 'Credit') {
+          creditTotal += sp.amount;
+          hasCredit = true;
         }
-      } else if (sale.paymentMethod === 'Card') {
-        cardTotal += sale.totalAmount;
-        cardCount += 1;
-      } else if (sale.paymentMethod === 'Credit') {
-        creditTotal += sale.totalAmount;
-        creditCount += 1;
       }
+      if (hasCash) cashCount += 1;
+      if (hasMomo) momoCount += 1;
+      if (hasCard) cardCount += 1;
+      if (hasCredit) creditCount += 1;
     }
 
     let cashDrawerExpenses = 0;
@@ -709,7 +832,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     };
   }, [overviewTodaysSales, overviewPeriodExpenses]);
 
-  // Period Profit & Item Margin breakdown (Revenue - COGS - Recorded Expenses)
+  // Period Profit & Item Margin breakdown (Net Revenue - Net COGS - Recorded Expenses)
   const overviewProfitMetrics = useMemo(() => {
     let totalRevenue = 0;
     let totalCost = 0;
@@ -725,24 +848,40 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     >();
 
     for (const { sale, scope } of overviewTodaysSales) {
+      if (sale.status === 'Voided') continue;
       const productById = new Map(scope.products.map((p) => [p.id, p]));
       const productByName = new Map(
         scope.products.map((p) => [p.name.trim().toLowerCase(), p])
       );
+      totalRevenue += getSaleNetTotal(sale);
+      totalCost += getSaleCostTotal(sale, productById);
+
+      const refundedQtyByKey = new Map<string, number>();
+      for (const rf of sale.refunds ?? []) {
+        for (const ri of rf.items) {
+          const rKey = ri.productId ?? `name:${ri.name}`;
+          refundedQtyByKey.set(rKey, (refundedQtyByKey.get(rKey) ?? 0) + ri.quantity);
+        }
+      }
 
       for (const item of sale.items) {
+        const rKey = item.productId ?? `name:${item.name}`;
+        const refQty = refundedQtyByKey.get(rKey) ?? 0;
+        const netQty = Math.max(0, item.quantity - refQty);
+        if (refQty > 0) {
+          refundedQtyByKey.set(rKey, Math.max(0, refQty - item.quantity));
+        }
+        if (netQty <= 0) continue;
+
         const prod =
           (item.productId ? productById.get(item.productId) : undefined) ??
           productByName.get(item.name.trim().toLowerCase());
         const unitCost = prod
           ? prod.costPrice
           : Math.round(item.unitPrice * 0.78);
-        const itemCost = unitCost * item.quantity;
-        const itemRev = item.subtotal;
+        const itemCost = unitCost * netQty;
+        const itemRev = item.unitPrice * netQty;
         const itemProfit = itemRev - itemCost;
-
-        totalRevenue += itemRev;
-        totalCost += itemCost;
 
         const key = item.name.trim().toLowerCase();
         const prev = byProductMap.get(key) ?? {
@@ -752,7 +891,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           cost: 0,
           profit: 0,
         };
-        prev.qty += item.quantity;
+        prev.qty += netQty;
         prev.revenue += itemRev;
         prev.cost += itemCost;
         prev.profit += itemProfit;
@@ -805,6 +944,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       { workerId: string; workerName: string; revenue: number; txCount: number }
     >();
     for (const { sale, scope } of overviewTodaysSales) {
+      if (sale.status === 'Voided') continue;
+      const net = getSaleNetTotal(sale);
       const scopeWorkers = scope.workers.filter(
         (w) => w.branchId === scope.branchId
       );
@@ -817,13 +958,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       const mapKey = `${scope.storeId}:${canonicalId}`;
       const existing = map.get(mapKey);
       if (existing) {
-        existing.revenue += sale.totalAmount;
+        existing.revenue += net;
         existing.txCount += 1;
       } else {
         map.set(mapKey, {
           workerId: mapKey,
           workerName: matchedWorker?.fullName ?? sale.workerName,
-          revenue: sale.totalAmount,
+          revenue: net,
           txCount: 1,
         });
       }
@@ -847,6 +988,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     }> = [];
 
     for (const { sale, scope } of overviewTodaysSales) {
+      if (sale.status === 'Voided') continue;
       sale.items.forEach((item, idx) => {
         rows.push({
           id: `${sale.id}-item-${idx}`,
@@ -874,15 +1016,19 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       const periodSales = sc.sales.filter(
         (s) =>
           s.branchId === sc.branchId &&
-          isWithinDateRange(s.createdAt, overviewDateRange)
+          isWithinDateRange(s.createdAt, overviewDateRange) &&
+          s.status !== 'Voided'
       );
-      const revenue = periodSales.reduce((sum, s) => sum + s.totalAmount, 0);
-      const cash = periodSales
-        .filter((s) => s.paymentMethod === 'Cash')
-        .reduce((sum, s) => sum + s.totalAmount, 0);
-      const momo = periodSales
-        .filter((s) => s.paymentMethod === 'Mobile Money')
-        .reduce((sum, s) => sum + s.totalAmount, 0);
+      let revenue = 0;
+      let cash = 0;
+      let momo = 0;
+      for (const s of periodSales) {
+        revenue += getSaleNetTotal(s);
+        for (const sp of getSalePaymentAllocations(s)) {
+          if (sp.method === 'Cash') cash += sp.amount;
+          else if (sp.method === 'Mobile Money') momo += sp.amount;
+        }
+      }
       const lowStockCount = sc.products.filter(
         (p) => (p.stockByBranch[sc.branchId] ?? 0) <= p.lowStockThreshold
       ).length;
@@ -1049,7 +1195,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   ]);
 
   const filteredSalesTotal = useMemo(
-    () => filteredSales.reduce((sum, item) => sum + item.sale.totalAmount, 0),
+    () =>
+      filteredSales.reduce(
+        (sum, item) => sum + getSaleNetTotal(item.sale),
+        0
+      ),
     [filteredSales]
   );
 
@@ -1077,6 +1227,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           comparisonScopes[0]?.key ??
           `${activeStoreId}:${managerBranch.id}`;
     setNewProdScopeKey(defaultScopeKey);
+    setNewProdBarcode('');
     setNewProdInitialStock('20');
     setProductFormError('');
     setShowAddProductModal(true);
@@ -1122,6 +1273,15 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       comparisonScopes[0];
     if (!targetScope) return;
 
+    const barcodeCheck = validateUniqueBarcode(
+      targetScope.products,
+      newProdBarcode
+    );
+    if (!barcodeCheck.ok) {
+      setProductFormError(barcodeCheck.error);
+      return;
+    }
+
     const initialStock = Math.max(0, Math.floor(Number(newProdInitialStock) || 0));
     const stockByBranch: Record<string, number> = {
       [targetScope.branchId]: initialStock,
@@ -1134,6 +1294,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       {
         name,
         category,
+        ...(barcodeCheck.normalized ? { barcode: barcodeCheck.normalized } : {}),
         costPrice: Math.round(costPrice),
         sellingPrice: Math.round(sellingPrice),
         isQuickPick: newProdQuickPick,
@@ -1144,6 +1305,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     );
 
     setNewProdName('');
+    setNewProdBarcode('');
     setNewProdCost('');
     setNewProdPrice('');
     setNewProdThreshold('10');
@@ -1180,12 +1342,26 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     if (!editPriceTarget) return;
     const cost = Math.round(Number(editCostPrice));
     const sell = Math.round(Number(editSellingPrice));
-    if (!Number.isFinite(cost) || cost <= 0 || !Number.isFinite(sell) || sell <= 0) return;
+    if (!Number.isFinite(cost) || cost <= 0 || !Number.isFinite(sell) || sell <= 0) {
+      setEditPriceError('Enter valid cost and selling prices.');
+      return;
+    }
+    const barcodeCheck = validateUniqueBarcode(
+      products,
+      editBarcode,
+      editPriceTarget.id
+    );
+    if (!barcodeCheck.ok) {
+      setEditPriceError(barcodeCheck.error);
+      return;
+    }
     onUpdateProduct(editPriceTarget.id, {
       costPrice: cost,
       sellingPrice: sell,
+      barcode: barcodeCheck.normalized,
     });
     setEditPriceTarget(null);
+    setEditPriceError('');
   };
 
   const handleAddWorkerSubmit = (e: React.FormEvent) => {
@@ -1375,6 +1551,30 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   ];
 
   const activePersonName = assistantManager?.fullName ?? manager.fullName;
+  const activeActor: { id: string; name: string; role: WorkerRole } = assistantManager
+    ? {
+        id: assistantManager.workerId ?? assistantManager.id,
+        name: assistantManager.fullName,
+        role: 'Assistant Manager',
+      }
+    : {
+        id: manager.id,
+        name: manager.fullName,
+        role: 'Manager',
+      };
+
+  const pendingApprovals = useMemo(
+    () => approvals.filter((a) => a.status === 'Pending'),
+    [approvals]
+  );
+  const pendingRestocks = useMemo(
+    () => restockRequests.filter((r) => r.status === 'Pending'),
+    [restockRequests]
+  );
+  const submittedCounts = useMemo(
+    () => stockCounts.filter((c) => c.status === 'Submitted'),
+    [stockCounts]
+  );
 
   const openQuickRestockModal = () => {
     const defaultScope = overviewIncludedScopes[0] ?? comparisonScopes[0];
@@ -1680,6 +1880,96 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 </div>
               </div>
 
+              {/* Pending Approvals & Action Queue Strip */}
+              {(pendingApprovals.length > 0 ||
+                pendingRestocks.length > 0 ||
+                submittedCounts.length > 0) && (
+                <div className="mb-4 rounded-2xl border border-[#FF9F0A]/30 bg-[#FF9F0A]/10 p-3.5 sm:p-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-white">
+                      <ShieldAlert className="h-4 w-4 text-[#FF9F0A] shrink-0" />
+                      <span>
+                        Action Needed:{' '}
+                        {[
+                          pendingApprovals.length > 0
+                            ? `${pendingApprovals.length} void/refund`
+                            : '',
+                          pendingRestocks.length > 0
+                            ? `${pendingRestocks.length} restock`
+                            : '',
+                          submittedCounts.length > 0
+                            ? `${submittedCounts.length} stock count`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    </div>
+                    {(pendingRestocks.length > 0 || submittedCounts.length > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('inventory')}
+                        className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
+                      >
+                        Review in Inventory →
+                      </button>
+                    )}
+                  </div>
+
+                  {pendingApprovals.length > 0 && onResolveApprovalRequest && (
+                    <div className="space-y-2 pt-1">
+                      {pendingApprovals.map((req) => (
+                        <div
+                          key={req.id}
+                          className="rounded-xl border border-white/[0.08] bg-black/40 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-semibold text-white uppercase text-[10px] mr-1.5 text-[#FF9F0A]">
+                              {req.type}
+                            </span>
+                            <span className="font-medium text-white">
+                              {req.receiptNumber} ·{' '}
+                              {formatCurrency(req.amount, storeConfig.currency)}
+                            </span>
+                            <p className="text-[11px] text-[#86868B] mt-0.5 truncate">
+                              By {req.requestedByName} ({req.branchName}) · {req.reason}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onResolveApprovalRequest(
+                                  req.id,
+                                  'Approved',
+                                  activeActor
+                                )
+                              }
+                              className="rounded-lg bg-[#30D158] px-3 py-1.5 text-xs font-semibold text-black hover:opacity-90"
+                            >
+                              Approve
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onResolveApprovalRequest(
+                                  req.id,
+                                  'Rejected',
+                                  activeActor
+                                )
+                              }
+                              className="rounded-lg border border-[#FF453A]/35 px-3 py-1.5 text-xs font-medium text-[#FF453A] hover:bg-[#FF453A]/15"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* 4 Clickable Summary Cards: Revenue, Profit, Orders, Low Stock */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
                 <button
@@ -1780,13 +2070,13 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     />
                   </div>
                   <p className="text-base sm:text-2xl font-display font-semibold text-white tabular-nums mt-1.5 sm:mt-2">
-                    {overviewTodaysSales.length}
+                    {overviewActiveOrders.length}
                   </p>
                   <p className="text-[10px] sm:text-xs text-[#86868B] mt-1 sm:mt-1.5 tabular-nums truncate">
                     Avg{' '}
                     {formatCurrency(
-                      overviewTodaysSales.length > 0
-                        ? overviewTodaysRevenue / overviewTodaysSales.length
+                      overviewActiveOrders.length > 0
+                        ? overviewTodaysRevenue / overviewActiveOrders.length
                         : 0,
                       storeConfig.currency
                     )}
@@ -2213,7 +2503,16 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                 {sale.mobileMoneyProvider ?? sale.paymentMethod}
                               </td>
                               <td className="py-3 px-4 text-right font-mono font-medium text-white tabular-nums whitespace-nowrap">
-                                {formatCurrency(sale.totalAmount, scope.currency)}
+                                {sale.status === 'Voided' ? (
+                                  <span className="text-[#FF453A] text-xs font-semibold">
+                                    VOIDED
+                                  </span>
+                                ) : (
+                                  formatCurrency(
+                                    getSaleNetTotal(sale),
+                                    scope.currency
+                                  )
+                                )}
                               </td>
                               <td className="py-3 px-6 text-right">
                                 <button
@@ -2648,6 +2947,194 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               </div>
             </div>
 
+            {/* Restock Requests, Submitted Stock Counts & Customer Item Requests */}
+            {(pendingRestocks.length > 0 ||
+              submittedCounts.length > 0 ||
+              itemRequests.length > 0) && (
+              <div className="space-y-3">
+                {pendingRestocks.length > 0 && (
+                  <div className="rounded-2xl border border-[#FF9F0A]/30 bg-[#141416] p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-sm font-display font-semibold text-white">
+                        Pending Restock Requests ({pendingRestocks.length})
+                      </h2>
+                    </div>
+                    <div className="space-y-2">
+                      {pendingRestocks.map((req) => (
+                        <div
+                          key={req.id}
+                          className="rounded-xl border border-white/[0.08] bg-black/40 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium text-white">
+                              {req.productName} · +{req.requestedQty} units
+                            </p>
+                            <p className="text-[11px] text-[#86868B] mt-0.5">
+                              {req.branchName} · Requested by {req.requestedByName} (Stock: {req.currentStock})
+                              {req.note ? ` · ${req.note}` : ''}
+                            </p>
+                          </div>
+                          {onResolveRestockRequest && (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onResolveRestockRequest(
+                                    req.id,
+                                    'Approved',
+                                    activeActor
+                                  )
+                                }
+                                className="rounded-lg bg-[#30D158] px-3 py-1.5 text-xs font-semibold text-black hover:opacity-90"
+                              >
+                                Approve
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onResolveRestockRequest(
+                                    req.id,
+                                    'Declined',
+                                    activeActor
+                                  )
+                                }
+                                className="rounded-lg border border-[#FF453A]/35 px-3 py-1.5 text-xs font-medium text-[#FF453A] hover:bg-[#FF453A]/15"
+                              >
+                                Decline
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {submittedCounts.length > 0 && (
+                  <div className="rounded-2xl border border-[#0A84FF]/30 bg-[#141416] p-4 space-y-2.5">
+                    <h2 className="text-sm font-display font-semibold text-white">
+                      Submitted Stock Counts ({submittedCounts.length})
+                    </h2>
+                    <div className="space-y-2">
+                      {submittedCounts.map((sc) => {
+                        const variances = sc.lines.filter((l) => l.variance !== 0);
+                        return (
+                          <div
+                            key={sc.id}
+                            className="rounded-xl border border-white/[0.08] bg-black/40 p-3 space-y-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="font-medium text-white">
+                                  {sc.category} · {sc.branchName}
+                                </p>
+                                <p className="text-[11px] text-[#86868B] mt-0.5">
+                                  Counted by {sc.countedByName} · {sc.lines.length} items · {variances.length} variances
+                                </p>
+                              </div>
+                              {onResolveStockCount && (
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onResolveStockCount(
+                                        sc.id,
+                                        'Accepted',
+                                        activeActor
+                                      )
+                                    }
+                                    className="rounded-lg bg-[#30D158] px-3 py-1.5 text-xs font-semibold text-black hover:opacity-90"
+                                  >
+                                    Accept Count
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      onResolveStockCount(
+                                        sc.id,
+                                        'Rejected',
+                                        activeActor
+                                      )
+                                    }
+                                    className="rounded-lg border border-[#FF453A]/35 px-3 py-1.5 text-xs font-medium text-[#FF453A] hover:bg-[#FF453A]/15"
+                                  >
+                                    Reject
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                            {variances.length > 0 && (
+                              <div className="flex flex-wrap gap-1.5 pt-1 border-t border-white/[0.06]">
+                                {variances.map((line) => (
+                                  <span
+                                    key={line.productId}
+                                    className="rounded-md bg-white/[0.05] px-2 py-0.5 text-[11px] text-[#A1A1A6] tabular-nums"
+                                  >
+                                    {line.productName}: {line.systemStock} →{' '}
+                                    <strong className="text-white">
+                                      {line.countedStock}
+                                    </strong>{' '}
+                                    ({line.variance > 0 ? `+${line.variance}` : line.variance})
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {itemRequests.length > 0 && (
+                  <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 space-y-2.5">
+                    <h2 className="text-sm font-display font-semibold text-white">
+                      Customer Item Requests ({itemRequests.length})
+                    </h2>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {itemRequests.slice(0, 8).map((ir) => (
+                        <div
+                          key={ir.id}
+                          className="rounded-xl border border-white/[0.08] bg-black/40 px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-medium text-white truncate">
+                              {ir.itemName}
+                            </p>
+                            <p className="text-[11px] text-[#86868B] truncate">
+                              By {ir.requestedByName}
+                              {ir.customerPhone ? ` · ${ir.customerPhone}` : ''}
+                            </p>
+                          </div>
+                          {onUpdateItemRequestStatus ? (
+                            <select
+                              aria-label={`Status for ${ir.itemName}`}
+                              value={ir.status}
+                              onChange={(e) =>
+                                onUpdateItemRequestStatus(
+                                  ir.id,
+                                  e.target.value as 'Open' | 'Ordered' | 'Stocked'
+                                )
+                              }
+                              className="rounded-lg bg-black border border-white/[0.12] px-2 py-1 text-[11px] text-white shrink-0"
+                            >
+                              <option value="Open">Open</option>
+                              <option value="Ordered">Ordered</option>
+                              <option value="Stocked">Stocked</option>
+                            </select>
+                          ) : (
+                            <span className="text-[11px] font-medium text-[#A1A1A6]">
+                              {ir.status}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Compact 2-column Inventory Cards on Phone */}
             <div className="md:hidden">
               {filteredProducts.length === 0 ? (
@@ -2765,10 +3252,12 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                               setEditPriceTarget(product);
                               setEditCostPrice(String(product.costPrice));
                               setEditSellingPrice(String(product.sellingPrice));
+                              setEditBarcode(product.barcode ?? '');
+                              setEditPriceError('');
                             }}
                             className="font-medium text-[#A1A1A6] hover:text-white"
                           >
-                            Price
+                            Edit
                           </button>
                           {inventoryVisibleScopes.length === 1 && singleScope && (
                             <button
@@ -2924,6 +3413,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                     setEditPriceTarget(product);
                                     setEditCostPrice(String(product.costPrice));
                                     setEditSellingPrice(String(product.sellingPrice));
+                                    setEditBarcode(product.barcode ?? '');
+                                    setEditPriceError('');
                                   }}
                                   className="text-xs font-medium text-[#A1A1A6] hover:text-white"
                                 >
@@ -3141,6 +3632,24 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           const isAssignedAssistant = Boolean(
                             storeAssistant && areSameStaffMember(w, storeAssistant)
                           );
+                          const storeSales = storeObj?.sales ?? sales;
+                          const storeShifts =
+                            group.storeId === activeStoreId ? shifts : [];
+                          const workerVoidCount = storeSales.filter(
+                            (s) =>
+                              isSaleAttributedToWorker(
+                                s,
+                                w,
+                                storeObj?.assistantManagers ?? assistantManagers
+                              ) &&
+                              (s.status === 'Voided' ||
+                                (s.refunds?.length ?? 0) > 0)
+                          ).length;
+                          const workerClosedShifts = storeShifts.filter(
+                            (sh) => sh.workerId === w.id && sh.status !== 'Open'
+                          );
+                          const latestVariance =
+                            workerClosedShifts[0]?.variance ?? 0;
 
                           return (
                             <div
@@ -3159,7 +3668,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
                               <div className="flex items-center justify-between gap-1 text-[10px]">
                                 <span className="font-mono text-[#86868B] tabular-nums">
-                                  PIN: ••••
+                                  {workerVoidCount} voids
                                 </span>
                                 <span
                                   className={`font-medium ${
@@ -3169,8 +3678,28 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                   {w.status}
                                 </span>
                               </div>
+                              {latestVariance !== 0 && (
+                                <p className="text-[10px] font-mono text-[#FF9F0A] tabular-nums">
+                                  Last shift: {latestVariance > 0 ? '+' : ''}
+                                  {formatCurrency(latestVariance, storeConfig.currency)}
+                                </p>
+                              )}
 
                               <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-white/[0.06] text-[10px]">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setWorkerReportTarget({
+                                      worker: w,
+                                      storeId: group.storeId,
+                                      branchId: group.branchId,
+                                      storeLabel: group.storeLabel,
+                                    })
+                                  }
+                                  className="font-medium text-[#0A84FF] hover:text-[#409CFF]"
+                                >
+                                  Report
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() => {
@@ -3216,7 +3745,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           <tr className="border-b border-white/[0.06] text-xs font-medium text-[#86868B]">
                             <th className="py-3.5 px-6">Worker</th>
                             <th className="py-3.5 px-3">PIN</th>
-                            <th className="py-3.5 px-3">Status</th>
+                            <th className="py-3.5 px-3">Status &amp; Risk</th>
                             <th className="py-3.5 px-6 text-right">Actions</th>
                           </tr>
                         </thead>
@@ -3244,6 +3773,24 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                               const isAssignedAssistant = Boolean(
                                 storeAssistant && areSameStaffMember(w, storeAssistant)
                               );
+                              const storeSales = storeObj?.sales ?? sales;
+                              const storeShifts =
+                                group.storeId === activeStoreId ? shifts : [];
+                              const workerVoidCount = storeSales.filter(
+                                (s) =>
+                                  isSaleAttributedToWorker(
+                                    s,
+                                    w,
+                                    storeObj?.assistantManagers ?? assistantManagers
+                                  ) &&
+                                  (s.status === 'Voided' ||
+                                    (s.refunds?.length ?? 0) > 0)
+                              ).length;
+                              const workerClosedShifts = storeShifts.filter(
+                                (sh) => sh.workerId === w.id && sh.status !== 'Open'
+                              );
+                              const latestVariance =
+                                workerClosedShifts[0]?.variance ?? 0;
 
                               return (
                                 <tr key={w.id} className="hover:bg-white/[0.02]">
@@ -3264,16 +3811,44 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                                     </span>
                                   </td>
                                   <td className="py-3.5 px-3">
-                                    <span
-                                      className={`text-xs font-medium ${
-                                        isActive ? 'text-[#30D158]' : 'text-[#FF453A]'
-                                      }`}
-                                    >
-                                      {w.status}
-                                    </span>
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span
+                                        className={`text-xs font-medium ${
+                                          isActive ? 'text-[#30D158]' : 'text-[#FF453A]'
+                                        }`}
+                                      >
+                                        {w.status}
+                                      </span>
+                                      {workerVoidCount > 0 && (
+                                        <span className="rounded-md bg-[#FF9F0A]/15 px-1.5 py-0.5 text-[10px] font-medium text-[#FF9F0A]">
+                                          {workerVoidCount}{' '}
+                                          {workerVoidCount === 1 ? 'void/refund' : 'voids/refunds'}
+                                        </span>
+                                      )}
+                                      {latestVariance !== 0 && (
+                                        <span className="rounded-md bg-[#FF453A]/15 px-1.5 py-0.5 text-[10px] font-mono text-[#FF453A] tabular-nums">
+                                          Var {latestVariance > 0 ? '+' : ''}
+                                          {formatCurrency(latestVariance, storeConfig.currency)}
+                                        </span>
+                                      )}
+                                    </div>
                                   </td>
                                   <td className="py-3.5 px-6 text-right whitespace-nowrap">
                                     <div className="inline-flex items-center gap-4">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setWorkerReportTarget({
+                                            worker: w,
+                                            storeId: group.storeId,
+                                            branchId: group.branchId,
+                                            storeLabel: group.storeLabel,
+                                          })
+                                        }
+                                        className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
+                                      >
+                                        View Report
+                                      </button>
                                       <button
                                         type="button"
                                         onClick={() => {
@@ -3446,6 +4021,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             onUpdateStorePaymentMethods={onUpdateStorePaymentMethods}
             onUpdateStoreDetails={onUpdateStoreDetails}
             onUpdateStoreCheckoutRules={onUpdateStoreCheckoutRules}
+            onUpdateStoreHardwareSetup={onUpdateStoreHardwareSetup}
             onUpdateManagerSecurity={onUpdateManagerSecurity}
             onResetDemoData={onResetDemoData}
             onDeleteStore={onDeleteStore}
@@ -3508,7 +4084,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleAddProductSubmit} className="p-5 sm:p-6 space-y-4 overflow-y-auto">
+            <form
+              id="manager-add-product-form"
+              onSubmit={handleAddProductSubmit}
+              className="flex-1 min-h-0 p-5 sm:p-6 space-y-4 overflow-y-auto"
+            >
               {isMultiStore && (
                 <div>
                   <label
@@ -3622,6 +4202,35 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
               <div>
                 <label
+                  htmlFor="prod-barcode"
+                  className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                >
+                  Barcode / SKU (optional)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="prod-barcode"
+                    type="text"
+                    value={newProdBarcode}
+                    onChange={(e) => setNewProdBarcode(e.target.value)}
+                    placeholder="e.g. 6001087342018"
+                    className="flex-1 rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                  />
+                  {cameraScannerEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAddProdScanner(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.06] px-3 py-2 text-xs font-medium text-white hover:bg-white/[0.12] shrink-0"
+                    >
+                      <Camera className="h-3.5 w-3.5 text-[#0A84FF]" />
+                      Scan
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label
                   htmlFor="prod-initial-stock"
                   className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
                 >
@@ -3652,26 +4261,27 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               {productFormError && (
                 <p className="text-xs font-medium text-[#FF453A]">{productFormError}</p>
               )}
-
-              <div className="flex items-center justify-end gap-2.5 pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAddProductModal(false);
-                    setProductFormError('');
-                  }}
-                  className="rounded-xl px-4 py-2 text-sm font-medium text-[#A1A1A6] hover:text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-[#0A84FF] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0077ED]"
-                >
-                  Save Product
-                </button>
-              </div>
             </form>
+
+            <div className="shrink-0 flex items-center justify-end gap-2.5 px-5 sm:px-6 py-3.5 border-t border-white/[0.08] bg-[#1C1C1E]">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAddProductModal(false);
+                  setProductFormError('');
+                }}
+                className="rounded-xl px-4 py-2 text-sm font-medium text-[#A1A1A6] hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                form="manager-add-product-form"
+                className="rounded-xl bg-[#0A84FF] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0077ED]"
+              >
+                Save Product
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -3951,6 +4561,42 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   className="w-full rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
                 />
               </div>
+              <div>
+                <label
+                  htmlFor="edit-barcode"
+                  className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                >
+                  Barcode / SKU (optional)
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="edit-barcode"
+                    type="text"
+                    value={editBarcode}
+                    onChange={(e) => {
+                      setEditBarcode(e.target.value);
+                      setEditPriceError('');
+                    }}
+                    placeholder="e.g. 6001087342018"
+                    className="flex-1 rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                  />
+                  {cameraScannerEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => setShowEditBarcodeScanner(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-white/[0.06] px-3 py-2 text-xs font-medium text-white hover:bg-white/[0.12] shrink-0"
+                    >
+                      <Camera className="h-3.5 w-3.5 text-[#0A84FF]" />
+                      Scan
+                    </button>
+                  )}
+                </div>
+              </div>
+              {editPriceError && (
+                <p className="text-xs font-medium text-[#FF453A]">
+                  {editPriceError}
+                </p>
+              )}
               <div className="flex items-center justify-end gap-2.5">
                 <button
                   type="button"
@@ -4627,6 +5273,190 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         </div>
       )}
 
+      {/* Worker Performance & Shift Report Modal */}
+      {workerReportTarget && (() => {
+        const w = workerReportTarget.worker;
+        const matchedStore = managerOwnedStores.find(
+          (st) => st.id === workerReportTarget.storeId
+        );
+        const wSales = (matchedStore?.sales ?? sales).filter((s) =>
+          isSaleAttributedToWorker(
+            s,
+            w,
+            matchedStore?.assistantManagers ?? assistantManagers
+          )
+        );
+        const netSalesTotal = wSales.reduce(
+          (sum, s) => sum + getSaleNetTotal(s),
+          0
+        );
+        const wVoidsCount = wSales.filter(
+          (s) => s.status === 'Voided' || (s.refunds?.length ?? 0) > 0
+        ).length;
+        const wShifts = (
+          workerReportTarget.storeId === activeStoreId ? shifts : []
+        ).filter((sh) => sh.workerId === w.id);
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="worker-report-title"
+          >
+            <div className="w-full max-w-md max-h-[90dvh] flex flex-col rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
+              <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.08] shrink-0">
+                <div>
+                  <h2
+                    id="worker-report-title"
+                    className="text-base font-semibold text-white"
+                  >
+                    {w.fullName}
+                  </h2>
+                  <p className="text-xs text-[#86868B] mt-0.5">
+                    {workerReportTarget.storeLabel} · {w.role} ({w.status})
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWorkerReportTarget(null)}
+                  aria-label="Close worker report"
+                  className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="p-5 space-y-4 overflow-y-auto text-xs">
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="rounded-xl border border-white/[0.08] bg-black/40 p-3">
+                    <span className="text-[11px] text-[#86868B] block">
+                      Net Sales
+                    </span>
+                    <span className="font-mono text-sm font-semibold text-white tabular-nums mt-1 block truncate">
+                      {formatCurrency(netSalesTotal, storeConfig.currency)}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.08] bg-black/40 p-3">
+                    <span className="text-[11px] text-[#86868B] block">
+                      Receipts
+                    </span>
+                    <span className="font-mono text-sm font-semibold text-white tabular-nums mt-1 block">
+                      {wSales.length}
+                    </span>
+                  </div>
+                  <div className="rounded-xl border border-white/[0.08] bg-black/40 p-3">
+                    <span className="text-[11px] text-[#86868B] block">
+                      Voids / Refunds
+                    </span>
+                    <span
+                      className={`font-mono text-sm font-semibold tabular-nums mt-1 block ${
+                        wVoidsCount > 0 ? 'text-[#FF9F0A]' : 'text-[#30D158]'
+                      }`}
+                    >
+                      {wVoidsCount}
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <h3 className="text-xs font-semibold text-white mb-2">
+                    Recent Shifts ({wShifts.length})
+                  </h3>
+                  {wShifts.length === 0 ? (
+                    <p className="text-[#86868B] py-4 text-center rounded-xl border border-white/[0.06] bg-black/25">
+                      No shifts logged yet for this cashier.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {wShifts.slice(0, 8).map((sh) => {
+                        const variance = sh.variance ?? 0;
+                        return (
+                          <div
+                            key={sh.id}
+                            className="rounded-xl border border-white/[0.08] bg-black/40 px-3 py-2.5 flex items-center justify-between gap-2"
+                          >
+                            <div>
+                              <p className="font-medium text-white">
+                                {formatShortDayDateTime(sh.openedAt)} · {sh.status}
+                              </p>
+                              <p className="text-[11px] text-[#86868B]">
+                                Expected {formatCurrency(sh.expectedCash, storeConfig.currency)}
+                                {sh.countedCash !== undefined
+                                  ? ` · Counted ${formatCurrency(sh.countedCash, storeConfig.currency)}`
+                                  : ''}
+                                {sh.status !== 'Open' && variance !== 0
+                                  ? ` (${variance > 0 ? '+' : ''}${formatCurrency(variance, storeConfig.currency)})`
+                                  : ''}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setInspectedShiftReport(sh)}
+                              className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF] shrink-0"
+                            >
+                              Details
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      <ShiftReportModal
+        shift={inspectedShiftReport}
+        movements={
+          inspectedShiftReport
+            ? cashMovements.filter((m) => m.shiftId === inspectedShiftReport.id)
+            : []
+        }
+        currency={storeConfig.currency}
+        onClose={() => setInspectedShiftReport(null)}
+      />
+
+      {onVerifyAuthorizerPin && (
+        <VoidRefundModal
+          isOpen={Boolean(voidRefundTarget)}
+          sale={voidRefundTarget}
+          currency={storeConfig.currency}
+          requester={activeActor}
+          onVerifyPin={onVerifyAuthorizerPin}
+          onApproveNow={(payload) => {
+            onProcessVoidOrRefund?.({
+              ...payload,
+              requestedBy: activeActor,
+            });
+            setVoidRefundTarget(null);
+          }}
+          onSendForApproval={() => {}}
+          onClose={() => setVoidRefundTarget(null)}
+        />
+      )}
+
+      {cameraScannerEnabled && (
+        <BarcodeScannerModal
+          isOpen={showAddProdScanner || showEditBarcodeScanner}
+          onDetected={(code) => {
+            if (showAddProdScanner) {
+              setNewProdBarcode(code);
+              setShowAddProdScanner(false);
+            } else {
+              setEditBarcode(code);
+              setShowEditBarcodeScanner(false);
+            }
+          }}
+          onClose={() => {
+            setShowAddProdScanner(false);
+            setShowEditBarcodeScanner(false);
+          }}
+        />
+      )}
+
       <ReceiptModal
         sale={selectedReceipt}
         branch={
@@ -4640,6 +5470,14 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         vatEnabled={storeConfig.vatEnabled}
         vatRate={storeConfig.vatRate}
         primaryButtonLabel="Close"
+        onRequestVoidOrRefund={
+          onVerifyAuthorizerPin && onProcessVoidOrRefund
+            ? (saleToVoid) => {
+                setSelectedReceipt(null);
+                setVoidRefundTarget(saleToVoid);
+              }
+            : undefined
+        }
         onClose={() => setSelectedReceipt(null)}
       />
 

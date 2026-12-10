@@ -1,13 +1,21 @@
 import {
+  ActivityLogEntry,
+  ActivityLogType,
   AssistantManager,
   Branch,
   CartItem,
+  CashDenominations,
+  CreditEntry,
   HeldCart,
   ImportedProductSeed,
   ManagerProfile,
   PaymentMethod,
   Product,
+  RefundLineItem,
+  SalePaymentSplit,
   SaleRecord,
+  SaleRefundRecord,
+  Shift,
   StoreConfig,
   StoreWorkspace,
   Worker,
@@ -19,8 +27,19 @@ import {
   SEED_PRODUCTS,
   SEED_STORE_CONFIG,
   SEED_WORKERS,
+  createSeedActivityLog,
+  createSeedApprovals,
+  createSeedCashMovements,
+  createSeedCreditEntries,
+  createSeedCreditRepayments,
+  createSeedCustomers,
+  createSeedHandoverNotes,
   createSeedHeldCarts,
+  createSeedItemRequests,
+  createSeedRestockRequests,
   createSeedSales,
+  createSeedShifts,
+  createSeedStockCounts,
 } from '../data/seedData';
 
 let idSequence = 0;
@@ -194,15 +213,259 @@ export function computeVerifiedTotals(
   return { totalAmount, safeTendered, changeDue };
 }
 
+export function getSaleRefundedTotal(sale: Pick<SaleRecord, 'refunds'>): number {
+  return (sale.refunds ?? []).reduce((sum, r) => sum + r.totalRefunded, 0);
+}
+
+export function getSaleNetTotal(
+  sale: Pick<SaleRecord, 'totalAmount' | 'status' | 'refunds'>
+): number {
+  if (sale.status === 'Voided') return 0;
+  return Math.max(0, sale.totalAmount - getSaleRefundedTotal(sale));
+}
+
+export function getSalePaymentAllocations(
+  sale: Pick<
+    SaleRecord,
+    'totalAmount' | 'paymentMethod' | 'mobileMoneyProvider' | 'splitPayments' | 'status' | 'refunds'
+  >
+): SalePaymentSplit[] {
+  if (sale.status === 'Voided') return [];
+  const netTotal = getSaleNetTotal(sale);
+  if (netTotal <= 0) return [];
+
+  if (sale.splitPayments && sale.splitPayments.length > 0) {
+    const rawSum = sale.splitPayments.reduce((sum, p) => sum + p.amount, 0);
+    if (rawSum <= 0) return [];
+    const ratio = netTotal / rawSum;
+    return sale.splitPayments.map((p) => ({
+      ...p,
+      amount: Math.round(p.amount * ratio),
+    }));
+  }
+
+  return [
+    {
+      method: sale.paymentMethod,
+      ...(sale.mobileMoneyProvider ? { mobileMoneyProvider: sale.mobileMoneyProvider } : {}),
+      amount: netTotal,
+    },
+  ];
+}
+
+export function getSaleCostTotal(
+  sale: Pick<SaleRecord, 'items' | 'status' | 'refunds'>,
+  productsById: Map<string, Product>
+): number {
+  if (sale.status === 'Voided') return 0;
+  const refundedQtyByKey = new Map<string, number>();
+  for (const rf of sale.refunds ?? []) {
+    for (const item of rf.items) {
+      const key = item.productId ?? `name:${item.name}`;
+      refundedQtyByKey.set(key, (refundedQtyByKey.get(key) ?? 0) + item.quantity);
+    }
+  }
+  return sale.items.reduce((sum, item) => {
+    const key = item.productId ?? `name:${item.name}`;
+    const refundedQty = refundedQtyByKey.get(key) ?? 0;
+    const netQty = Math.max(0, item.quantity - refundedQty);
+    if (refundedQty > 0) {
+      refundedQtyByKey.set(key, Math.max(0, refundedQty - item.quantity));
+    }
+    const prod = item.productId ? productsById.get(item.productId) : undefined;
+    const unitCost = prod ? prod.costPrice : Math.round(item.unitPrice * 0.72);
+    return sum + unitCost * netQty;
+  }, 0);
+}
+
+export function validateUniqueBarcode(
+  products: Product[],
+  rawBarcode: string | undefined,
+  excludeProductId?: string
+): { ok: true; normalized?: string } | { ok: false; error: string } {
+  const clean = (rawBarcode ?? '').trim();
+  if (!clean) return { ok: true, normalized: undefined };
+  const duplicate = products.find(
+    (p) =>
+      p.id !== excludeProductId &&
+      (p.barcode ?? '').trim().toLowerCase() === clean.toLowerCase()
+  );
+  if (duplicate) {
+    return {
+      ok: false,
+      error: `Barcode ${clean} is already assigned to ${duplicate.name}.`,
+    };
+  }
+  return { ok: true, normalized: clean };
+}
+
+export function computeDenominationsTotal(d: CashDenominations): number {
+  return (
+    Math.max(0, Math.floor(d.n50000 || 0)) * 50000 +
+    Math.max(0, Math.floor(d.n20000 || 0)) * 20000 +
+    Math.max(0, Math.floor(d.n10000 || 0)) * 10000 +
+    Math.max(0, Math.floor(d.n5000 || 0)) * 5000 +
+    Math.max(0, Math.floor(d.n2000 || 0)) * 2000 +
+    Math.max(0, Math.floor(d.n1000 || 0)) * 1000 +
+    Math.max(0, Math.round(d.coins || 0))
+  );
+}
+
+export function computeShiftLiveSummary(
+  shift: Shift,
+  store: Pick<
+    StoreWorkspace,
+    'sales' | 'cashMovements' | 'creditRepayments' | 'expenses'
+  >
+): {
+  cashSales: number;
+  momoSales: number;
+  cardSales: number;
+  creditSales: number;
+  cashRefunds: number;
+  cashDrops: number;
+  pettyCash: number;
+  cashRepayments: number;
+  cashExpenses: number;
+  expectedCash: number;
+} {
+  if (shift.status !== 'Open') {
+    return {
+      cashSales: shift.cashSales,
+      momoSales: shift.momoSales,
+      cardSales: shift.cardSales,
+      creditSales: shift.creditSales,
+      cashRefunds: shift.cashRefunds,
+      cashDrops: shift.cashDrops,
+      pettyCash: shift.pettyCash,
+      cashRepayments: 0,
+      cashExpenses: 0,
+      expectedCash: shift.expectedCash,
+    };
+  }
+
+  const startMs = new Date(shift.openedAt).getTime();
+  const endMs = shift.closedAt ? new Date(shift.closedAt).getTime() : Date.now() + 60000;
+
+  let cashSales = 0;
+  let momoSales = 0;
+  let cardSales = 0;
+  let creditSales = 0;
+  let cashRefunds = 0;
+
+  for (const sale of store.sales) {
+    if (sale.branchId !== shift.branchId) continue;
+    const tMs = new Date(sale.createdAt).getTime();
+    const belongsToShift =
+      sale.shiftId === shift.id ||
+      (!sale.shiftId && tMs >= startMs && tMs <= endMs && sale.workerId === shift.workerId);
+    if (!belongsToShift) continue;
+
+    if (sale.status !== 'Voided') {
+      if (sale.splitPayments && sale.splitPayments.length > 0) {
+        for (const sp of sale.splitPayments) {
+          if (sp.method === 'Cash') cashSales += sp.amount;
+          else if (sp.method === 'Mobile Money') momoSales += sp.amount;
+          else if (sp.method === 'Card') cardSales += sp.amount;
+          else if (sp.method === 'Credit') creditSales += sp.amount;
+        }
+      } else {
+        if (sale.paymentMethod === 'Cash') cashSales += sale.totalAmount;
+        else if (sale.paymentMethod === 'Mobile Money') momoSales += sale.totalAmount;
+        else if (sale.paymentMethod === 'Card') cardSales += sale.totalAmount;
+        else if (sale.paymentMethod === 'Credit') creditSales += sale.totalAmount;
+      }
+    }
+
+    for (const rf of sale.refunds ?? []) {
+      const rfMs = new Date(rf.createdAt).getTime();
+      if (rf.method === 'Cash' && rfMs >= startMs && rfMs <= endMs) {
+        cashRefunds += rf.totalRefunded;
+      }
+    }
+  }
+
+  let cashDrops = 0;
+  let pettyCash = 0;
+  for (const mv of store.cashMovements ?? []) {
+    if (mv.shiftId !== shift.id) continue;
+    if (mv.type === 'Cash Drop') cashDrops += mv.amount;
+    else pettyCash += mv.amount;
+  }
+
+  let cashRepayments = 0;
+  for (const rep of store.creditRepayments ?? []) {
+    if (rep.branchId !== shift.branchId) continue;
+    const rMs = new Date(rep.createdAt).getTime();
+    if ((rep.shiftId === shift.id || (!rep.shiftId && rMs >= startMs && rMs <= endMs)) && rep.method === 'Cash') {
+      cashRepayments += rep.amount;
+    }
+  }
+
+  let cashExpenses = 0;
+  for (const exp of store.expenses ?? []) {
+    if (exp.branchId !== shift.branchId || exp.paidFrom !== 'Cash Drawer') continue;
+    const eMs = new Date(exp.createdAt).getTime();
+    if (eMs >= startMs && eMs <= endMs) {
+      cashExpenses += exp.amount;
+    }
+  }
+
+  const expectedCash = Math.max(
+    0,
+    shift.openingFloat +
+      cashSales +
+      cashRepayments -
+      cashRefunds -
+      cashDrops -
+      pettyCash -
+      cashExpenses
+  );
+
+  return {
+    cashSales,
+    momoSales,
+    cardSales,
+    creditSales,
+    cashRefunds,
+    cashDrops,
+    pettyCash,
+    cashRepayments,
+    cashExpenses,
+    expectedCash,
+  };
+}
+
+export function createActivityEntry(params: {
+  branchId: string;
+  branchName?: string;
+  type: ActivityLogType;
+  actorId: string;
+  actorName: string;
+  actorRole: WorkerRole;
+  summary: string;
+  details?: string;
+}): ActivityLogEntry {
+  return {
+    id: createUniqueId('act'),
+    ...params,
+    createdAt: new Date().toISOString(),
+  };
+}
+
 export function applySaleToStoreWorkspace(
   store: StoreWorkspace,
   params: {
     branch: Branch;
-    worker: { id: string; fullName: string };
+    worker: { id: string; fullName: string; role?: WorkerRole };
     items: CartItem[];
     paymentMethod: PaymentMethod;
     mobileMoneyProvider?: string;
+    splitPayments?: SalePaymentSplit[];
     amountTendered: number;
+    customer?: { id: string; name: string } | null;
+    shiftId?: string;
+    offlineQueued?: boolean;
     createdAt?: string;
   }
 ): { updatedStore: StoreWorkspace; sale: SaleRecord } {
@@ -227,6 +490,27 @@ export function applySaleToStoreWorkspace(
     throw new Error('Amount paid cannot be less than the total amount.');
   }
 
+  const cleanSplits = (params.splitPayments ?? []).filter((sp) => sp.amount > 0);
+  if (cleanSplits.length > 0) {
+    const splitSum = cleanSplits.reduce((s, p) => s + Math.round(p.amount), 0);
+    if (splitSum < totalAmount) {
+      throw new Error('Split payments must cover the grand total.');
+    }
+  }
+
+  const creditAmount =
+    cleanSplits.length > 0
+      ? cleanSplits
+          .filter((sp) => sp.method === 'Credit')
+          .reduce((s, p) => s + Math.round(p.amount), 0)
+      : params.paymentMethod === 'Credit'
+      ? totalAmount
+      : 0;
+
+  if (creditAmount > 0 && !params.customer) {
+    throw new Error('Select or add a customer for credit sales.');
+  }
+
   const canonicalWorkerId = resolveCanonicalStaffId(
     params.worker.id,
     store.workers,
@@ -234,6 +518,7 @@ export function applySaleToStoreWorkspace(
   );
 
   const { receiptNumber, nextCounter } = getNextReceiptNumber(store);
+  const nowIso = params.createdAt ?? new Date().toISOString();
 
   const sale: SaleRecord = {
     id: createUniqueId('sale'),
@@ -255,13 +540,20 @@ export function applySaleToStoreWorkspace(
       };
     }),
     totalAmount,
-    paymentMethod: params.paymentMethod,
-    ...(params.paymentMethod === 'Mobile Money' && params.mobileMoneyProvider
+    paymentMethod: cleanSplits[0]?.method ?? params.paymentMethod,
+    ...(cleanSplits.length === 0 && params.paymentMethod === 'Mobile Money' && params.mobileMoneyProvider
       ? { mobileMoneyProvider: params.mobileMoneyProvider }
       : {}),
+    ...(cleanSplits.length > 0 ? { splitPayments: cleanSplits } : {}),
     amountTendered: safeTendered,
     changeDue,
-    createdAt: params.createdAt ?? new Date().toISOString(),
+    createdAt: nowIso,
+    status: 'Completed',
+    ...(params.customer
+      ? { customerId: params.customer.id, customerName: params.customer.name }
+      : {}),
+    ...(params.shiftId ? { shiftId: params.shiftId } : {}),
+    ...(params.offlineQueued ? { offlineQueued: true } : {}),
   };
 
   const qtyByProductId: Record<string, number> = {};
@@ -271,6 +563,38 @@ export function applySaleToStoreWorkspace(
         (qtyByProductId[item.productId] ?? 0) + item.quantity;
     }
   }
+
+  const nextCreditEntries = [...(store.creditEntries ?? [])];
+  if (creditAmount > 0 && params.customer) {
+    const newCredit: CreditEntry = {
+      id: createUniqueId('cred'),
+      customerId: params.customer.id,
+      customerName: params.customer.name,
+      branchId: params.branch.id,
+      saleId: sale.id,
+      receiptNumber: sale.receiptNumber,
+      amount: creditAmount,
+      paidAmount: 0,
+      balance: creditAmount,
+      createdAt: nowIso,
+    };
+    nextCreditEntries.unshift(newCredit);
+  }
+
+  const actEntry = createActivityEntry({
+    branchId: params.branch.id,
+    branchName: params.branch.name,
+    type: 'sale',
+    actorId: canonicalWorkerId,
+    actorName: params.worker.fullName,
+    actorRole: params.worker.role ?? 'Cashier',
+    summary: `Completed sale ${sale.receiptNumber} (${totalAmount.toLocaleString()} via ${
+      cleanSplits.length > 1
+        ? cleanSplits.map((s) => s.method).join(' + ')
+        : sale.mobileMoneyProvider ?? sale.paymentMethod
+    })`,
+    details: params.offlineQueued ? 'Queued offline' : undefined,
+  });
 
   const updatedStore: StoreWorkspace = {
     ...store,
@@ -288,9 +612,181 @@ export function applySaleToStoreWorkspace(
         },
       };
     }),
+    creditEntries: nextCreditEntries,
+    activityLog: [actEntry, ...(store.activityLog ?? [])].slice(0, 250),
+    ...(params.offlineQueued
+      ? { offlineQueue: [sale, ...(store.offlineQueue ?? [])] }
+      : {}),
   };
 
   return { updatedStore, sale };
+}
+
+export function applyVoidOrRefundToStoreWorkspace(
+  store: StoreWorkspace,
+  params: {
+    saleId: string;
+    type: 'void' | 'refund';
+    items: RefundLineItem[];
+    method: PaymentMethod;
+    reason: string;
+    note?: string;
+    requestedBy: { id: string; name: string; role: WorkerRole };
+    approvedBy: { id: string; name: string; role: WorkerRole };
+  }
+): StoreWorkspace {
+  if (
+    params.approvedBy.role !== 'Manager' &&
+    params.approvedBy.role !== 'Assistant Manager'
+  ) {
+    throw new Error('Manager or Assistant Manager approval is required.');
+  }
+  const canonicalRequester = resolveCanonicalStaffId(
+    params.requestedBy.id,
+    store.workers,
+    store.assistantManagers ?? []
+  );
+  const canonicalApprover = resolveCanonicalStaffId(
+    params.approvedBy.id,
+    store.workers,
+    store.assistantManagers ?? []
+  );
+  if (
+    params.requestedBy.role === 'Cashier' &&
+    (canonicalRequester === canonicalApprover ||
+      params.requestedBy.id === params.approvedBy.id)
+  ) {
+    throw new Error('Cashiers cannot approve their own void or refund.');
+  }
+
+  const targetSale = store.sales.find((s) => s.id === params.saleId);
+  if (!targetSale) {
+    throw new Error('Sale not found.');
+  }
+  if (targetSale.status === 'Voided') {
+    throw new Error('This sale is already voided.');
+  }
+
+  const refundTotal =
+    params.type === 'void'
+      ? getSaleNetTotal(targetSale)
+      : params.items.reduce((sum, i) => sum + i.subtotal, 0);
+
+  if (refundTotal <= 0) {
+    throw new Error('Select at least one item to refund or void.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const restoreByProductId: Record<string, number> = {};
+  const itemsToRestore =
+    params.type === 'void'
+      ? targetSale.items.map((item) => {
+          const alreadyRefunded = (targetSale.refunds ?? []).reduce(
+            (s, rf) =>
+              s +
+              rf.items
+                .filter(
+                  (ri) =>
+                    ri.productId === item.productId && ri.name === item.name
+                )
+                .reduce((rs, ri) => rs + ri.quantity, 0),
+            0
+          );
+          const rem = Math.max(0, item.quantity - alreadyRefunded);
+          return { ...item, quantity: rem, subtotal: rem * item.unitPrice };
+        })
+      : params.items;
+
+  for (const item of itemsToRestore) {
+    if (item.productId && item.quantity > 0) {
+      restoreByProductId[item.productId] =
+        (restoreByProductId[item.productId] ?? 0) + item.quantity;
+    }
+  }
+
+  const refundRecord: SaleRefundRecord = {
+    id: createUniqueId('ref'),
+    receiptNumber: targetSale.receiptNumber,
+    items: itemsToRestore.filter((i) => i.quantity > 0),
+    totalRefunded: refundTotal,
+    method: params.method,
+    reason: params.reason,
+    ...(params.note ? { note: params.note } : {}),
+    requestedById: params.requestedBy.id,
+    requestedByName: params.requestedBy.name,
+    approvedById: params.approvedBy.id,
+    approvedByName: params.approvedBy.name,
+    createdAt: nowIso,
+  };
+
+  const nextRefunds = [...(targetSale.refunds ?? []), refundRecord];
+  const totalRefundedAfter = nextRefunds.reduce(
+    (sum, r) => sum + r.totalRefunded,
+    0
+  );
+  const nextStatus =
+    params.type === 'void' || totalRefundedAfter >= targetSale.totalAmount
+      ? 'Voided'
+      : 'Partially Refunded';
+
+  const actEntry = createActivityEntry({
+    branchId: targetSale.branchId,
+    branchName: targetSale.branchName,
+    type: nextStatus === 'Voided' ? 'void' : 'refund',
+    actorId: params.approvedBy.id,
+    actorName: params.approvedBy.name,
+    actorRole: params.approvedBy.role,
+    summary:
+      nextStatus === 'Voided'
+        ? `Voided sale ${targetSale.receiptNumber} (${refundTotal.toLocaleString()})`
+        : `Refunded ${refundTotal.toLocaleString()} on ${targetSale.receiptNumber}`,
+    details: `${params.reason} · Requested by ${params.requestedBy.name}`,
+  });
+
+  return {
+    ...store,
+    sales: store.sales.map((s) =>
+      s.id !== targetSale.id
+        ? s
+        : {
+            ...s,
+            status: nextStatus,
+            refunds: nextRefunds,
+            ...(nextStatus === 'Voided'
+              ? {
+                  voidedAt: nowIso,
+                  voidedBy: params.approvedBy.name,
+                  voidReason: params.reason,
+                  ...(params.note ? { voidNote: params.note } : {}),
+                }
+              : {}),
+          }
+    ),
+    products: store.products.map((product) => {
+      const addBack = restoreByProductId[product.id];
+      if (!addBack) return product;
+      return {
+        ...product,
+        stockByBranch: {
+          ...product.stockByBranch,
+          [targetSale.branchId]: Math.max(
+            0,
+            (product.stockByBranch[targetSale.branchId] ?? 0) + addBack
+          ),
+        },
+      };
+    }),
+    creditEntries: (store.creditEntries ?? []).map((ce) => {
+      if (ce.saleId !== targetSale.id) return ce;
+      const nextBal = Math.max(0, ce.balance - refundTotal);
+      return {
+        ...ce,
+        balance: nextBal,
+        ...(nextBal === 0 ? { settledAt: nowIso } : {}),
+      };
+    }),
+    activityLog: [actEntry, ...(store.activityLog ?? [])].slice(0, 250),
+  };
 }
 
 export function createDemoStore(): StoreWorkspace {
@@ -312,6 +808,7 @@ export function createDemoStore(): StoreWorkspace {
       ...SEED_STORE_CONFIG,
       storeName: primaryBranch.name,
       location: primaryBranch.address,
+      storePhone: primaryBranch.phone,
       employeeCount: branchWorkers.length,
     },
     manager: SEED_MANAGER,
@@ -328,6 +825,18 @@ export function createDemoStore(): StoreWorkspace {
     expenses: [],
     heldCarts: createSeedHeldCarts().filter((h) => h.branchId === primaryBranch.id),
     receiptCounter: nextCounter,
+    shifts: createSeedShifts(),
+    cashMovements: createSeedCashMovements(),
+    approvals: createSeedApprovals(),
+    customers: createSeedCustomers(),
+    creditEntries: createSeedCreditEntries(),
+    creditRepayments: createSeedCreditRepayments(),
+    restockRequests: createSeedRestockRequests(),
+    itemRequests: createSeedItemRequests(),
+    stockCounts: createSeedStockCounts(),
+    handoverNotes: createSeedHandoverNotes(),
+    activityLog: createSeedActivityLog(),
+    offlineQueue: [],
   };
 }
 
@@ -503,6 +1012,7 @@ export function buildNewStoreWorkspace(
             id: `${storeId}-prod-${prodSeq++}`,
             name: item.name.trim(),
             category: item.category.trim() || 'General',
+            ...(item.barcode ? { barcode: item.barcode } : {}),
             costPrice: item.costPrice,
             sellingPrice: item.sellingPrice,
             isQuickPick: item.isQuickPick,
@@ -592,5 +1102,17 @@ export function buildNewStoreWorkspace(
     expenses: [],
     heldCarts,
     receiptCounter: 1001,
+    shifts: [],
+    cashMovements: [],
+    approvals: [],
+    customers: [],
+    creditEntries: [],
+    creditRepayments: [],
+    restockRequests: [],
+    itemRequests: [],
+    stockCounts: [],
+    handoverNotes: [],
+    activityLog: [],
+    offlineQueue: [],
   };
 }

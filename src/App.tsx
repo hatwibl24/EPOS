@@ -14,27 +14,59 @@ import {
 } from './components/ManagerSetupScreen';
 import {
   applySaleToStoreWorkspace,
+  applyVoidOrRefundToStoreWorkspace,
   areSameStaffMember,
   buildNewStoreWorkspace,
+  computeDenominationsTotal,
+  computeShiftLiveSummary,
+  createActivityEntry,
   createDemoStore,
   createUniqueId,
   extractReceiptSequence,
   resolveLinkedWorker,
   sortSalesNewestFirst,
+  validateUniqueBarcode,
 } from './utils/posStoreHelpers';
+import {
+  createSeedActivityLog,
+  createSeedApprovals,
+  createSeedCashMovements,
+  createSeedCreditEntries,
+  createSeedCreditRepayments,
+  createSeedCustomers,
+  createSeedHandoverNotes,
+  createSeedItemRequests,
+  createSeedRestockRequests,
+  createSeedShifts,
+  createSeedStockCounts,
+} from './data/seedData';
 import {
   AppFont,
   AppScreen,
   AppTheme,
+  ApprovalRequest,
   AssistantManager,
   CartItem,
+  CashDenominations,
+  CashMovement,
+  CreditRepayment,
+  Customer,
   ExpenseRecord,
+  HandoverNote,
   HeldCart,
+  ItemRequest,
   PaymentMethod,
   Product,
+  RefundLineItem,
+  RestockRequest,
+  SalePaymentSplit,
   SaleRecord,
+  Shift,
+  StockCount,
+  StockCountLine,
   StoreWorkspace,
   Worker,
+  WorkerRole,
 } from './types/pos';
 
 const STORAGE_KEY = 'pos_multi_store_state_v3';
@@ -92,6 +124,7 @@ function normalizeLoadedStore(store: StoreWorkspace): StoreWorkspace {
     store.receiptCounter || 1001,
     maxSeq + 1
   );
+  const isLegacyDemo = store.id === 'store-demo';
   return {
     ...store,
     workers: (store.workers ?? []).map((w) => ({
@@ -102,6 +135,18 @@ function normalizeLoadedStore(store: StoreWorkspace): StoreWorkspace {
     expenses: store.expenses ?? [],
     heldCarts: store.heldCarts ?? [],
     receiptCounter: normalizedCounter,
+    shifts: store.shifts ?? (isLegacyDemo ? createSeedShifts() : []),
+    cashMovements: store.cashMovements ?? (isLegacyDemo ? createSeedCashMovements() : []),
+    approvals: store.approvals ?? (isLegacyDemo ? createSeedApprovals() : []),
+    customers: store.customers ?? (isLegacyDemo ? createSeedCustomers() : []),
+    creditEntries: store.creditEntries ?? (isLegacyDemo ? createSeedCreditEntries() : []),
+    creditRepayments: store.creditRepayments ?? (isLegacyDemo ? createSeedCreditRepayments() : []),
+    restockRequests: store.restockRequests ?? (isLegacyDemo ? createSeedRestockRequests() : []),
+    itemRequests: store.itemRequests ?? (isLegacyDemo ? createSeedItemRequests() : []),
+    stockCounts: store.stockCounts ?? (isLegacyDemo ? createSeedStockCounts() : []),
+    handoverNotes: store.handoverNotes ?? (isLegacyDemo ? createSeedHandoverNotes() : []),
+    activityLog: store.activityLog ?? (isLegacyDemo ? createSeedActivityLog() : []),
+    offlineQueue: store.offlineQueue ?? [],
   };
 }
 
@@ -153,6 +198,31 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [persisted]);
+
+  useEffect(() => {
+    const syncOfflineSales = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      setPersisted((prev) => {
+        const hasAnyQueued = prev.stores.some(
+          (s) => (s.offlineQueue?.length ?? 0) > 0 || s.sales.some((sa) => sa.offlineQueued)
+        );
+        if (!hasAnyQueued) return prev;
+        return {
+          ...prev,
+          stores: prev.stores.map((s) => ({
+            ...s,
+            sales: s.sales.map((sa) =>
+              sa.offlineQueued ? { ...sa, offlineQueued: false } : sa
+            ),
+            offlineQueue: [],
+          })),
+        };
+      });
+    };
+    window.addEventListener('online', syncOfflineSales);
+    syncOfflineSales();
+    return () => window.removeEventListener('online', syncOfflineSales);
+  }, []);
 
   useEffect(() => {
     try {
@@ -358,13 +428,19 @@ export default function App() {
     items,
     paymentMethod,
     mobileMoneyProvider,
+    splitPayments,
     amountTendered,
+    customer,
+    shiftId,
   }: {
     items: CartItem[];
     paymentMethod: PaymentMethod;
     mobileMoneyProvider?: string;
+    splitPayments?: SalePaymentSplit[];
     amountTendered: number;
     changeDue: number;
+    customer?: { id: string; name: string } | null;
+    shiftId?: string;
   }): SaleRecord => {
     const linkedAssistantWorker = activeAssistant
       ? resolveLinkedWorker(activeAssistant, activeStore.workers, activeBranch.id)
@@ -377,18 +453,24 @@ export default function App() {
         ? {
             id: activeAssistant.workerId ?? activeAssistant.id,
             fullName: activeAssistant.fullName,
+            role: 'Assistant Manager' as WorkerRole,
           }
         : null) ??
       (managerOnTill
         ? {
             id: activeStore.manager.id,
             fullName: activeStore.manager.fullName,
+            role: 'Manager' as WorkerRole,
           }
         : null) ??
       activeStore.workers[0] ?? {
         id: activeStore.manager.id,
         fullName: activeStore.manager.fullName,
+        role: 'Manager' as WorkerRole,
       };
+
+    const isOffline =
+      typeof navigator !== 'undefined' && navigator.onLine === false;
 
     const saleInput = {
       branch: activeBranch,
@@ -396,7 +478,11 @@ export default function App() {
       items,
       paymentMethod,
       mobileMoneyProvider,
+      splitPayments,
       amountTendered,
+      customer,
+      shiftId,
+      offlineQueued: isOffline,
     };
 
     // Validate and compute immediate receipt preview synchronously
@@ -592,6 +678,17 @@ export default function App() {
           );
 
           if (existingIdx >= 0) {
+            const brName =
+              store.branches.find((b) => b.id === branchId)?.name ?? 'Store';
+            const act = createActivityEntry({
+              type: 'stock',
+              branchId,
+              branchName: brName,
+              actorId: store.manager.id,
+              actorName: store.manager.fullName,
+              actorRole: 'Manager',
+              summary: `Restocked +${quantityToAdd} ${productName}`,
+            });
             return {
               ...store,
               products: store.products.map((p, idx) => {
@@ -605,6 +702,7 @@ export default function App() {
                   },
                 };
               }),
+              activityLog: [act, ...(store.activityLog ?? [])].slice(0, 250),
             };
           }
 
@@ -618,9 +716,22 @@ export default function App() {
             },
           };
 
+          const brName =
+            store.branches.find((b) => b.id === branchId)?.name ?? 'Store';
+          const act = createActivityEntry({
+            type: 'stock',
+            branchId,
+            branchName: brName,
+            actorId: store.manager.id,
+            actorName: store.manager.fullName,
+            actorRole: 'Manager',
+            summary: `Restocked +${quantityToAdd} ${productName}`,
+          });
+
           return {
             ...store,
             products: [clonedProduct, ...store.products],
+            activityLog: [act, ...(store.activityLog ?? [])].slice(0, 250),
           };
         }),
       };
@@ -641,6 +752,18 @@ export default function App() {
           expenses: [],
           heldCarts: [],
           receiptCounter: 1001,
+          shifts: [],
+          cashMovements: [],
+          approvals: [],
+          customers: [],
+          creditEntries: [],
+          creditRepayments: [],
+          restockRequests: [],
+          itemRequests: [],
+          stockCounts: [],
+          handoverNotes: [],
+          activityLog: [],
+          offlineQueue: [],
         };
       }),
     }));
@@ -876,11 +999,43 @@ export default function App() {
     }));
   };
 
+  const handleUpdateStoreHardwareSetup = (
+    storeId: string,
+    patch: {
+      cameraBarcodeScanner?: boolean;
+      thermalPrinter?: boolean;
+    }
+  ) => {
+    setPersisted((prev) => ({
+      ...prev,
+      stores: prev.stores.map((st) => {
+        if (st.id !== storeId) return st;
+        const current = st.storeConfig.hardwareSetup ?? {
+          cameraBarcodeScanner: true,
+          thermalPrinter: true,
+        };
+        const nextHw = { ...current, ...patch };
+        return {
+          ...st,
+          storeConfig: {
+            ...st.storeConfig,
+            hardwareSetup: nextHw,
+          },
+          branches: st.branches.map((br) => ({
+            ...br,
+            hardwareSetup: {
+              ...(br.hardwareSetup ?? nextHw),
+              ...patch,
+            },
+          })),
+        };
+      }),
+    }));
+  };
+
   const handleUpdateManagerSecurity = (patch: {
     email?: string;
     pin?: string;
-    allowCashierDiscounts?: boolean;
-    requireManagerPinToVoid?: boolean;
   }) => {
     const currentMgrContact = activeStore.manager.contact.trim().toLowerCase();
     setPersisted((prev) => ({
@@ -889,6 +1044,17 @@ export default function App() {
         if (st.manager.contact.trim().toLowerCase() !== currentMgrContact) {
           return st;
         }
+        const act = createActivityEntry({
+          branchId: st.branches[0]?.id ?? '',
+          branchName: st.storeConfig.storeName,
+          type: 'security',
+          actorId: st.manager.id,
+          actorName: st.manager.fullName,
+          actorRole: 'Manager',
+          summary: patch.pin
+            ? 'Updated manager override PIN'
+            : 'Updated manager security email',
+        });
         return {
           ...st,
           manager: {
@@ -900,17 +1066,749 @@ export default function App() {
               ? { pin: patch.pin }
               : {}),
           },
-          storeConfig: {
-            ...st.storeConfig,
-            ...(patch.allowCashierDiscounts !== undefined
-              ? { allowCashierDiscounts: patch.allowCashierDiscounts }
-              : {}),
-            ...(patch.requireManagerPinToVoid !== undefined
-              ? { requireManagerPinToVoid: patch.requireManagerPinToVoid }
-              : {}),
-          },
+          activityLog: [act, ...(st.activityLog ?? [])].slice(0, 250),
         };
       }),
+    }));
+  };
+
+  // --- Shift, Cash Movement, Void/Refund, Credit, Stock & Handover handlers ---
+  const verifyAuthorizerPin = (
+    pin: string,
+    requesterId: string,
+    requesterRole: WorkerRole = 'Cashier'
+  ):
+    | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
+    | { ok: false; error: string } => {
+    const clean = pin.trim();
+    if (!/^\d{4}$/.test(clean)) {
+      return { ok: false, error: 'Enter a valid 4-digit PIN.' };
+    }
+    if (activeStore.manager.pin === clean) {
+      return {
+        ok: true,
+        approver: {
+          id: activeStore.manager.id,
+          name: activeStore.manager.fullName,
+          role: 'Manager',
+        },
+      };
+    }
+    const matchedAsst = (activeStore.assistantManagers ?? []).find(
+      (am) =>
+        am.pin === clean &&
+        (!am.branchId || am.branchId === activeBranch.id)
+    );
+    if (matchedAsst) {
+      if (
+        requesterRole === 'Cashier' &&
+        (matchedAsst.id === requesterId ||
+          (matchedAsst.workerId && matchedAsst.workerId === requesterId))
+      ) {
+        return {
+          ok: false,
+          error: 'Cashiers cannot approve their own void or refund.',
+        };
+      }
+      return {
+        ok: true,
+        approver: {
+          id: matchedAsst.workerId ?? matchedAsst.id,
+          name: matchedAsst.fullName,
+          role: 'Assistant Manager',
+        },
+      };
+    }
+    const matchedSelfCashier = activeStore.workers.find(
+      (w) => w.id === requesterId && w.pin === clean && w.role === 'Cashier'
+    );
+    if (matchedSelfCashier) {
+      return {
+        ok: false,
+        error: 'Cashiers cannot approve voids or refunds. Manager or Assistant Manager PIN required.',
+      };
+    }
+    return {
+      ok: false,
+      error: 'Incorrect Manager or Assistant Manager PIN.',
+    };
+  };
+
+  const handleOpenShift = (
+    branchId: string,
+    worker: { id: string; fullName: string; role?: WorkerRole },
+    openingFloat: number
+  ): Shift => {
+    const targetBranch =
+      activeStore.branches.find((b) => b.id === branchId) ?? activeBranch;
+    const cleanFloat = Math.max(0, Math.round(openingFloat));
+    const newShift: Shift = {
+      id: createUniqueId('shift'),
+      branchId: targetBranch.id,
+      branchName: targetBranch.name,
+      workerId: worker.id,
+      workerName: worker.fullName,
+      openedAt: new Date().toISOString(),
+      openingFloat: cleanFloat,
+      status: 'Open',
+      cashSales: 0,
+      momoSales: 0,
+      cardSales: 0,
+      creditSales: 0,
+      cashRefunds: 0,
+      cashDrops: 0,
+      pettyCash: 0,
+      expectedCash: cleanFloat,
+    };
+    updateActiveStore((store) => ({
+      ...store,
+      shifts: [newShift, ...(store.shifts ?? [])],
+      activityLog: [
+        createActivityEntry({
+          branchId: targetBranch.id,
+          branchName: targetBranch.name,
+          type: 'shift',
+          actorId: worker.id,
+          actorName: worker.fullName,
+          actorRole: worker.role ?? 'Cashier',
+          summary: `Opened shift with float ${cleanFloat.toLocaleString()}`,
+        }),
+        ...(store.activityLog ?? []),
+      ].slice(0, 250),
+    }));
+    return newShift;
+  };
+
+  const handleAddCashMovement = (payload: {
+    shiftId: string;
+    branchId: string;
+    type: 'Cash Drop' | 'Petty Cash';
+    amount: number;
+    reason: string;
+    worker: { id: string; fullName: string; role?: WorkerRole };
+  }) => {
+    const cleanAmt = Math.max(0, Math.round(payload.amount));
+    if (cleanAmt <= 0) return;
+    const mv: CashMovement = {
+      id: createUniqueId('cm'),
+      shiftId: payload.shiftId,
+      branchId: payload.branchId,
+      type: payload.type,
+      amount: cleanAmt,
+      reason: payload.reason.trim() || payload.type,
+      workerId: payload.worker.id,
+      workerName: payload.worker.fullName,
+      createdAt: new Date().toISOString(),
+    };
+    const brName =
+      activeStore.branches.find((b) => b.id === payload.branchId)?.name ??
+      activeBranch.name;
+    updateActiveStore((store) => ({
+      ...store,
+      cashMovements: [mv, ...(store.cashMovements ?? [])],
+      activityLog: [
+        createActivityEntry({
+          branchId: payload.branchId,
+          branchName: brName,
+          type: 'cash_movement',
+          actorId: payload.worker.id,
+          actorName: payload.worker.fullName,
+          actorRole: payload.worker.role ?? 'Cashier',
+          summary: `${payload.type}: ${cleanAmt.toLocaleString()} (${mv.reason})`,
+        }),
+        ...(store.activityLog ?? []),
+      ].slice(0, 250),
+    }));
+  };
+
+  const handleCloseShift = (payload: {
+    shiftId: string;
+    denominations: CashDenominations;
+    countedCash?: number;
+    note?: string;
+    worker: { id: string; fullName: string; role?: WorkerRole };
+  }): Shift | null => {
+    let closedShiftResult: Shift | null = null;
+    updateActiveStore((store) => {
+      const target = (store.shifts ?? []).find((sh) => sh.id === payload.shiftId);
+      if (!target || target.status !== 'Open') return store;
+      const live = computeShiftLiveSummary(target, store);
+      const counted =
+        payload.countedCash !== undefined
+          ? Math.max(0, Math.round(payload.countedCash))
+          : computeDenominationsTotal(payload.denominations);
+      const variance = counted - live.expectedCash;
+      const updatedShift: Shift = {
+        ...target,
+        closedAt: new Date().toISOString(),
+        status: 'Closed',
+        cashSales: live.cashSales,
+        momoSales: live.momoSales,
+        cardSales: live.cardSales,
+        creditSales: live.creditSales,
+        cashRefunds: live.cashRefunds,
+        cashDrops: live.cashDrops,
+        pettyCash: live.pettyCash,
+        expectedCash: live.expectedCash,
+        countedCash: counted,
+        denominations: payload.denominations,
+        variance,
+        ...(payload.note?.trim() ? { closeNote: payload.note.trim() } : {}),
+      };
+      closedShiftResult = updatedShift;
+      return {
+        ...store,
+        shifts: (store.shifts ?? []).map((sh) =>
+          sh.id === updatedShift.id ? updatedShift : sh
+        ),
+        activityLog: [
+          createActivityEntry({
+            branchId: target.branchId,
+            branchName: target.branchName,
+            type: 'shift',
+            actorId: payload.worker.id,
+            actorName: payload.worker.fullName,
+            actorRole: payload.worker.role ?? 'Cashier',
+            summary: `Closed shift (Counted ${counted.toLocaleString()} vs Expected ${live.expectedCash.toLocaleString()})`,
+            details:
+              variance === 0
+                ? 'Balanced'
+                : `Variance: ${variance > 0 ? '+' : ''}${variance.toLocaleString()}`,
+          }),
+          ...(store.activityLog ?? []),
+        ].slice(0, 250),
+      };
+    });
+    return closedShiftResult;
+  };
+
+  const handleReviewShift = (
+    shiftId: string,
+    reviewer: { id: string; name: string; role: WorkerRole },
+    reviewNote?: string
+  ) => {
+    updateActiveStore((store) => {
+      const target = (store.shifts ?? []).find((sh) => sh.id === shiftId);
+      if (!target) return store;
+      return {
+        ...store,
+        shifts: (store.shifts ?? []).map((sh) =>
+          sh.id === shiftId
+            ? {
+                ...sh,
+                status: 'Reviewed',
+                reviewedBy: reviewer.name,
+                reviewedAt: new Date().toISOString(),
+                ...(reviewNote?.trim() ? { reviewNote: reviewNote.trim() } : {}),
+              }
+            : sh
+        ),
+        activityLog: [
+          createActivityEntry({
+            branchId: target.branchId,
+            branchName: target.branchName,
+            type: 'shift',
+            actorId: reviewer.id,
+            actorName: reviewer.name,
+            actorRole: reviewer.role,
+            summary: `Reviewed shift for ${target.workerName}`,
+            details: reviewNote?.trim() || undefined,
+          }),
+          ...(store.activityLog ?? []),
+        ].slice(0, 250),
+      };
+    });
+  };
+
+  const handleProcessVoidOrRefund = (params: {
+    saleId: string;
+    type: 'void' | 'refund';
+    items: RefundLineItem[];
+    method: PaymentMethod;
+    reason: string;
+    note?: string;
+    requestedBy: { id: string; name: string; role: WorkerRole };
+    approvedBy: { id: string; name: string; role: WorkerRole };
+  }) => {
+    updateActiveStore((store) => applyVoidOrRefundToStoreWorkspace(store, params));
+  };
+
+  const handleSubmitApprovalRequest = (params: {
+    type: 'void' | 'refund';
+    saleId: string;
+    receiptNumber: string;
+    branchId: string;
+    branchName: string;
+    requestedBy: { id: string; name: string; role: WorkerRole };
+    reason: string;
+    note?: string;
+    refundMethod: PaymentMethod;
+    items: RefundLineItem[];
+    amount: number;
+  }) => {
+    const req: ApprovalRequest = {
+      id: createUniqueId('apr'),
+      type: params.type,
+      saleId: params.saleId,
+      receiptNumber: params.receiptNumber,
+      branchId: params.branchId,
+      branchName: params.branchName,
+      requestedById: params.requestedBy.id,
+      requestedByName: params.requestedBy.name,
+      requestedAt: new Date().toISOString(),
+      reason: params.reason,
+      ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+      refundMethod: params.refundMethod,
+      items: params.items,
+      amount: params.amount,
+      status: 'Pending',
+    };
+    updateActiveStore((store) => ({
+      ...store,
+      approvals: [req, ...(store.approvals ?? [])],
+      activityLog: [
+        createActivityEntry({
+          branchId: params.branchId,
+          branchName: params.branchName,
+          type: params.type,
+          actorId: params.requestedBy.id,
+          actorName: params.requestedBy.name,
+          actorRole: params.requestedBy.role,
+          summary: `Sent ${params.type} approval request for ${params.receiptNumber}`,
+          details: params.reason,
+        }),
+        ...(store.activityLog ?? []),
+      ].slice(0, 250),
+    }));
+  };
+
+  const handleResolveApprovalRequest = (
+    requestId: string,
+    decision: 'Approved' | 'Rejected',
+    reviewer: { id: string; name: string; role: WorkerRole },
+    reviewNote?: string
+  ) => {
+    updateActiveStore((store) => {
+      const target = (store.approvals ?? []).find((a) => a.id === requestId);
+      if (!target || target.status !== 'Pending') return store;
+
+      let nextStore = store;
+      if (decision === 'Approved') {
+        nextStore = applyVoidOrRefundToStoreWorkspace(store, {
+          saleId: target.saleId,
+          type: target.type,
+          items: target.items,
+          method: target.refundMethod ?? 'Cash',
+          reason: target.reason,
+          note: target.note,
+          requestedBy: {
+            id: target.requestedById,
+            name: target.requestedByName,
+            role: 'Cashier',
+          },
+          approvedBy: reviewer,
+        });
+      } else {
+        nextStore = {
+          ...store,
+          activityLog: [
+            createActivityEntry({
+              branchId: target.branchId,
+              branchName: target.branchName,
+              type: target.type,
+              actorId: reviewer.id,
+              actorName: reviewer.name,
+              actorRole: reviewer.role,
+              summary: `Rejected ${target.type} request for ${target.receiptNumber}`,
+              details: reviewNote?.trim() || undefined,
+            }),
+            ...(store.activityLog ?? []),
+          ].slice(0, 250),
+        };
+      }
+
+      return {
+        ...nextStore,
+        approvals: (nextStore.approvals ?? []).map((a) =>
+          a.id === requestId
+            ? {
+                ...a,
+                status: decision,
+                reviewedById: reviewer.id,
+                reviewedByName: reviewer.name,
+                reviewedAt: new Date().toISOString(),
+                ...(reviewNote?.trim() ? { reviewNote: reviewNote.trim() } : {}),
+              }
+            : a
+        ),
+      };
+    });
+  };
+
+  const handleAddCustomer = (params: {
+    branchId: string;
+    name: string;
+    phone: string;
+    note?: string;
+  }): Customer => {
+    const newCustomer: Customer = {
+      id: createUniqueId('cust'),
+      branchId: params.branchId,
+      name: params.name.trim(),
+      phone: params.phone.trim(),
+      ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    updateActiveStore((store) => ({
+      ...store,
+      customers: [newCustomer, ...(store.customers ?? [])],
+    }));
+    return newCustomer;
+  };
+
+  const handleRecordCreditRepayment = (params: {
+    customerId: string;
+    customerName: string;
+    branchId: string;
+    shiftId?: string;
+    amount: number;
+    method: 'Cash' | 'Mobile Money' | 'Card';
+    mobileMoneyProvider?: string;
+    collectedBy: { id: string; name: string; role: WorkerRole };
+    note?: string;
+  }): CreditRepayment => {
+    const cleanAmt = Math.max(0, Math.round(params.amount));
+    const receiptNo = `PAY-${Math.floor(100 + Math.random() * 900)}`;
+    const rep: CreditRepayment = {
+      id: createUniqueId('repay'),
+      customerId: params.customerId,
+      customerName: params.customerName,
+      branchId: params.branchId,
+      ...(params.shiftId ? { shiftId: params.shiftId } : {}),
+      amount: cleanAmt,
+      method: params.method,
+      ...(params.method === 'Mobile Money' && params.mobileMoneyProvider
+        ? { mobileMoneyProvider: params.mobileMoneyProvider }
+        : {}),
+      collectedById: params.collectedBy.id,
+      collectedByName: params.collectedBy.name,
+      receiptNumber: receiptNo,
+      ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+      createdAt: new Date().toISOString(),
+    };
+
+    const brName =
+      activeStore.branches.find((b) => b.id === params.branchId)?.name ??
+      activeBranch.name;
+
+    updateActiveStore((store) => {
+      let remainingToApply = cleanAmt;
+      const nowIso = new Date().toISOString();
+      const nextEntries = (store.creditEntries ?? []).map((ce) => {
+        if (ce.customerId !== params.customerId || ce.balance <= 0 || remainingToApply <= 0) {
+          return ce;
+        }
+        const applied = Math.min(ce.balance, remainingToApply);
+        remainingToApply -= applied;
+        const nextBalance = ce.balance - applied;
+        return {
+          ...ce,
+          paidAmount: ce.paidAmount + applied,
+          balance: nextBalance,
+          ...(nextBalance === 0 ? { settledAt: nowIso } : {}),
+        };
+      });
+
+      return {
+        ...store,
+        creditEntries: nextEntries,
+        creditRepayments: [rep, ...(store.creditRepayments ?? [])],
+        activityLog: [
+          createActivityEntry({
+            branchId: params.branchId,
+            branchName: brName,
+            type: 'credit',
+            actorId: params.collectedBy.id,
+            actorName: params.collectedBy.name,
+            actorRole: params.collectedBy.role,
+            summary: `Collected credit payment ${cleanAmt.toLocaleString()} from ${params.customerName}`,
+            details: `${params.method} · ${receiptNo}`,
+          }),
+          ...(store.activityLog ?? []),
+        ].slice(0, 250),
+      };
+    });
+
+    return rep;
+  };
+
+  const handleLinkProductBarcode = (
+    productId: string,
+    rawBarcode: string
+  ): { ok: true } | { ok: false; error: string } => {
+    const check = validateUniqueBarcode(activeStore.products, rawBarcode, productId);
+    if (!check.ok) return check;
+    updateActiveStore((store) => ({
+      ...store,
+      products: store.products.map((p) =>
+        p.id === productId ? { ...p, barcode: check.normalized } : p
+      ),
+    }));
+    return { ok: true };
+  };
+
+  const handleSubmitRestockRequest = (params: {
+    branchId: string;
+    branchName: string;
+    productId: string;
+    productName: string;
+    currentStock: number;
+    requestedQty: number;
+    note?: string;
+    requestedBy: { id: string; name: string; role: WorkerRole };
+  }) => {
+    const req: RestockRequest = {
+      id: createUniqueId('rreq'),
+      branchId: params.branchId,
+      branchName: params.branchName,
+      productId: params.productId,
+      productName: params.productName,
+      currentStock: params.currentStock,
+      requestedQty: Math.max(1, Math.round(params.requestedQty)),
+      ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+      requestedById: params.requestedBy.id,
+      requestedByName: params.requestedBy.name,
+      requestedAt: new Date().toISOString(),
+      status: 'Pending',
+    };
+    updateActiveStore((store) => ({
+      ...store,
+      restockRequests: [req, ...(store.restockRequests ?? [])],
+      activityLog: [
+        createActivityEntry({
+          branchId: params.branchId,
+          branchName: params.branchName,
+          type: 'stock',
+          actorId: params.requestedBy.id,
+          actorName: params.requestedBy.name,
+          actorRole: params.requestedBy.role,
+          summary: `Requested restock +${req.requestedQty} ${req.productName}`,
+        }),
+        ...(store.activityLog ?? []),
+      ].slice(0, 250),
+    }));
+  };
+
+  const handleResolveRestockRequest = (
+    requestId: string,
+    status: 'Approved' | 'Declined',
+    reviewer: { id: string; name: string; role: WorkerRole },
+    reviewNote?: string
+  ) => {
+    updateActiveStore((store) => {
+      const target = (store.restockRequests ?? []).find((r) => r.id === requestId);
+      if (!target || target.status !== 'Pending') return store;
+
+      const updatedProducts =
+        status === 'Approved'
+          ? store.products.map((p) =>
+              p.id === target.productId
+                ? {
+                    ...p,
+                    stockByBranch: {
+                      ...p.stockByBranch,
+                      [target.branchId]:
+                        (p.stockByBranch[target.branchId] ?? 0) +
+                        target.requestedQty,
+                    },
+                  }
+                : p
+            )
+          : store.products;
+
+      return {
+        ...store,
+        products: updatedProducts,
+        restockRequests: (store.restockRequests ?? []).map((r) =>
+          r.id === requestId
+            ? {
+                ...r,
+                status,
+                reviewedByName: reviewer.name,
+                reviewedAt: new Date().toISOString(),
+                ...(reviewNote?.trim() ? { reviewNote: reviewNote.trim() } : {}),
+              }
+            : r
+        ),
+        activityLog: [
+          createActivityEntry({
+            branchId: target.branchId,
+            branchName: target.branchName,
+            type: 'stock',
+            actorId: reviewer.id,
+            actorName: reviewer.name,
+            actorRole: reviewer.role,
+            summary: `${status} restock for ${target.productName} (+${target.requestedQty})`,
+          }),
+          ...(store.activityLog ?? []),
+        ].slice(0, 250),
+      };
+    });
+  };
+
+  const handleCreateItemRequest = (params: {
+    branchId: string;
+    itemName: string;
+    customerPhone?: string;
+    note?: string;
+    requestedBy: { id: string; name: string; role: WorkerRole };
+  }) => {
+    const req: ItemRequest = {
+      id: createUniqueId('ireq'),
+      branchId: params.branchId,
+      itemName: params.itemName.trim(),
+      ...(params.customerPhone?.trim()
+        ? { customerPhone: params.customerPhone.trim() }
+        : {}),
+      ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+      requestedById: params.requestedBy.id,
+      requestedByName: params.requestedBy.name,
+      createdAt: new Date().toISOString(),
+      status: 'Open',
+    };
+    updateActiveStore((store) => ({
+      ...store,
+      itemRequests: [req, ...(store.itemRequests ?? [])],
+    }));
+  };
+
+  const handleUpdateItemRequestStatus = (
+    requestId: string,
+    status: 'Open' | 'Ordered' | 'Stocked'
+  ) => {
+    updateActiveStore((store) => ({
+      ...store,
+      itemRequests: (store.itemRequests ?? []).map((r) =>
+        r.id === requestId
+          ? { ...r, status, updatedAt: new Date().toISOString() }
+          : r
+      ),
+    }));
+  };
+
+  const handleSubmitStockCount = (params: {
+    branchId: string;
+    branchName: string;
+    category: string;
+    lines: StockCountLine[];
+    countedBy: { id: string; name: string; role: WorkerRole };
+  }) => {
+    const count: StockCount = {
+      id: createUniqueId('sc'),
+      branchId: params.branchId,
+      branchName: params.branchName,
+      category: params.category,
+      countedById: params.countedBy.id,
+      countedByName: params.countedBy.name,
+      createdAt: new Date().toISOString(),
+      lines: params.lines,
+      status: 'Submitted',
+    };
+    const diffLines = params.lines.filter((l) => l.variance !== 0).length;
+    updateActiveStore((store) => ({
+      ...store,
+      stockCounts: [count, ...(store.stockCounts ?? [])],
+      activityLog: [
+        createActivityEntry({
+          branchId: params.branchId,
+          branchName: params.branchName,
+          type: 'stock',
+          actorId: params.countedBy.id,
+          actorName: params.countedBy.name,
+          actorRole: params.countedBy.role,
+          summary: `Submitted ${params.category} stock count (${diffLines} ${
+            diffLines === 1 ? 'variance' : 'variances'
+          })`,
+        }),
+        ...(store.activityLog ?? []),
+      ].slice(0, 250),
+    }));
+  };
+
+  const handleResolveStockCount = (
+    countId: string,
+    decision: 'Accepted' | 'Rejected',
+    reviewer: { id: string; name: string; role: WorkerRole },
+    reviewNote?: string
+  ) => {
+    updateActiveStore((store) => {
+      const target = (store.stockCounts ?? []).find((sc) => sc.id === countId);
+      if (!target || target.status !== 'Submitted') return store;
+
+      const updatedProducts =
+        decision === 'Accepted'
+          ? store.products.map((p) => {
+              const line = target.lines.find((l) => l.productId === p.id);
+              if (!line) return p;
+              return {
+                ...p,
+                stockByBranch: {
+                  ...p.stockByBranch,
+                  [target.branchId]: line.countedStock,
+                },
+              };
+            })
+          : store.products;
+
+      return {
+        ...store,
+        products: updatedProducts,
+        stockCounts: (store.stockCounts ?? []).map((sc) =>
+          sc.id === countId
+            ? {
+                ...sc,
+                status: decision,
+                reviewedByName: reviewer.name,
+                reviewedAt: new Date().toISOString(),
+                ...(reviewNote?.trim() ? { reviewNote: reviewNote.trim() } : {}),
+              }
+            : sc
+        ),
+        activityLog: [
+          createActivityEntry({
+            branchId: target.branchId,
+            branchName: target.branchName,
+            type: 'stock',
+            actorId: reviewer.id,
+            actorName: reviewer.name,
+            actorRole: reviewer.role,
+            summary: `${decision} ${target.category} stock count`,
+          }),
+          ...(store.activityLog ?? []),
+        ].slice(0, 250),
+      };
+    });
+  };
+
+  const handleAddHandoverNote = (params: {
+    branchId: string;
+    author: { id: string; name: string; role: WorkerRole };
+    note: string;
+  }) => {
+    const clean = params.note.trim();
+    if (!clean) return;
+    const item: HandoverNote = {
+      id: createUniqueId('hn'),
+      branchId: params.branchId,
+      authorId: params.author.id,
+      authorName: params.author.name,
+      authorRole: params.author.role,
+      note: clean,
+      createdAt: new Date().toISOString(),
+    };
+    updateActiveStore((store) => ({
+      ...store,
+      handoverNotes: [item, ...(store.handoverNotes ?? [])],
     }));
   };
 
@@ -959,6 +1857,14 @@ export default function App() {
     setScreen('signup');
   };
 
+  const cameraScannerEnabled =
+    activeBranch.hardwareSetup?.cameraBarcodeScanner ??
+    activeStore.storeConfig.hardwareSetup?.cameraBarcodeScanner ??
+    true;
+  const offlineQueuedCount = (activeStore.sales ?? []).filter(
+    (s) => s.offlineQueued
+  ).length;
+
   if (screen === 'signup') {
     return (
       <ManagerSetupScreen
@@ -983,9 +1889,18 @@ export default function App() {
       <CashierRegister
         branch={activeBranch}
         worker={activeWorker}
+        assistantManagers={activeStore.assistantManagers}
         products={activeStore.products}
         heldCarts={activeStore.heldCarts}
         sales={activeStore.sales}
+        shifts={activeStore.shifts ?? []}
+        cashMovements={activeStore.cashMovements ?? []}
+        approvals={activeStore.approvals ?? []}
+        customers={activeStore.customers ?? []}
+        creditEntries={activeStore.creditEntries ?? []}
+        creditRepayments={activeStore.creditRepayments ?? []}
+        itemRequests={activeStore.itemRequests ?? []}
+        handoverNotes={activeStore.handoverNotes ?? []}
         currency={activeStore.storeConfig.currency}
         acceptedPaymentMethods={
           activeBranch.acceptedPaymentMethods ??
@@ -1000,12 +1915,26 @@ export default function App() {
         showStoreContactOnReceipt={activeStore.storeConfig.showStoreContactOnReceipt}
         vatEnabled={activeStore.storeConfig.vatEnabled}
         vatRate={activeStore.storeConfig.vatRate}
+        cameraScannerEnabled={cameraScannerEnabled}
+        offlineQueuedCount={offlineQueuedCount}
         theme={preferences.theme}
         onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
         onLockTerminal={handleSignOut}
         onHoldCart={handleHoldCart}
         onDiscardHeldCart={handleDiscardHeldCart}
         onCompleteSale={handleCompleteSale}
+        onVerifyAuthorizerPin={verifyAuthorizerPin}
+        onOpenShift={handleOpenShift}
+        onAddCashMovement={handleAddCashMovement}
+        onCloseShift={handleCloseShift}
+        onProcessVoidOrRefund={handleProcessVoidOrRefund}
+        onSubmitApprovalRequest={handleSubmitApprovalRequest}
+        onAddCustomer={handleAddCustomer}
+        onRecordCreditRepayment={handleRecordCreditRepayment}
+        onLinkProductBarcode={handleLinkProductBarcode}
+        onAddProduct={handleAddProduct}
+        onCreateItemRequest={handleCreateItemRequest}
+        onAddHandoverNote={handleAddHandoverNote}
       />
     );
   }
@@ -1071,6 +2000,14 @@ export default function App() {
           products={activeStore.products}
           heldCarts={activeStore.heldCarts}
           sales={activeStore.sales}
+          shifts={activeStore.shifts ?? []}
+          cashMovements={activeStore.cashMovements ?? []}
+          approvals={activeStore.approvals ?? []}
+          customers={activeStore.customers ?? []}
+          creditEntries={activeStore.creditEntries ?? []}
+          creditRepayments={activeStore.creditRepayments ?? []}
+          itemRequests={activeStore.itemRequests ?? []}
+          handoverNotes={activeStore.handoverNotes ?? []}
           currency={activeStore.storeConfig.currency}
           acceptedPaymentMethods={
             activeBranch.acceptedPaymentMethods ??
@@ -1085,6 +2022,8 @@ export default function App() {
           showStoreContactOnReceipt={activeStore.storeConfig.showStoreContactOnReceipt}
           vatEnabled={activeStore.storeConfig.vatEnabled}
           vatRate={activeStore.storeConfig.vatRate}
+          cameraScannerEnabled={cameraScannerEnabled}
+          offlineQueuedCount={offlineQueuedCount}
           roleSubtitle="Assistant Mgr"
           headerCenter={assistantHeaderSwitcher}
           theme={preferences.theme}
@@ -1093,6 +2032,18 @@ export default function App() {
           onHoldCart={handleHoldCart}
           onDiscardHeldCart={handleDiscardHeldCart}
           onCompleteSale={handleCompleteSale}
+          onVerifyAuthorizerPin={verifyAuthorizerPin}
+          onOpenShift={handleOpenShift}
+          onAddCashMovement={handleAddCashMovement}
+          onCloseShift={handleCloseShift}
+          onProcessVoidOrRefund={handleProcessVoidOrRefund}
+          onSubmitApprovalRequest={handleSubmitApprovalRequest}
+          onAddCustomer={handleAddCustomer}
+          onRecordCreditRepayment={handleRecordCreditRepayment}
+          onLinkProductBarcode={handleLinkProductBarcode}
+          onAddProduct={handleAddProduct}
+          onCreateItemRequest={handleCreateItemRequest}
+          onAddHandoverNote={handleAddHandoverNote}
         />
       );
     }
@@ -1101,15 +2052,41 @@ export default function App() {
       <AssistantManagerDashboard
         assistant={activeAssistant}
         branch={activeBranch}
+        storeId={activeStore.id}
         products={activeStore.products}
         sales={activeStore.sales}
         workers={activeStore.workers}
         assistantManagers={activeStore.assistantManagers}
+        shifts={activeStore.shifts ?? []}
+        cashMovements={activeStore.cashMovements ?? []}
+        approvals={activeStore.approvals ?? []}
+        customers={activeStore.customers ?? []}
+        creditEntries={activeStore.creditEntries ?? []}
+        creditRepayments={activeStore.creditRepayments ?? []}
+        restockRequests={activeStore.restockRequests ?? []}
+        itemRequests={activeStore.itemRequests ?? []}
+        stockCounts={activeStore.stockCounts ?? []}
+        handoverNotes={activeStore.handoverNotes ?? []}
+        expenses={activeStore.expenses ?? []}
         currency={activeStore.storeConfig.currency}
+        cameraScannerEnabled={cameraScannerEnabled}
         headerCenter={assistantHeaderSwitcher}
         theme={preferences.theme}
         onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
         onSignOut={handleSignOut}
+        onVerifyAuthorizerPin={verifyAuthorizerPin}
+        onResolveApprovalRequest={handleResolveApprovalRequest}
+        onProcessVoidOrRefund={handleProcessVoidOrRefund}
+        onReviewShift={handleReviewShift}
+        onAddExpense={handleAddExpense}
+        onRestockProduct={handleRestockProduct}
+        onSubmitRestockRequest={handleSubmitRestockRequest}
+        onSubmitStockCount={handleSubmitStockCount}
+        onUpdateItemRequestStatus={handleUpdateItemRequestStatus}
+        onAddCustomer={handleAddCustomer}
+        onRecordCreditRepayment={handleRecordCreditRepayment}
+        onUpdateWorker={handleUpdateWorker}
+        onAddHandoverNote={handleAddHandoverNote}
       />
     );
   }
@@ -1132,6 +2109,14 @@ export default function App() {
           products={activeStore.products}
           heldCarts={activeStore.heldCarts}
           sales={activeStore.sales}
+          shifts={activeStore.shifts ?? []}
+          cashMovements={activeStore.cashMovements ?? []}
+          approvals={activeStore.approvals ?? []}
+          customers={activeStore.customers ?? []}
+          creditEntries={activeStore.creditEntries ?? []}
+          creditRepayments={activeStore.creditRepayments ?? []}
+          itemRequests={activeStore.itemRequests ?? []}
+          handoverNotes={activeStore.handoverNotes ?? []}
           currency={activeStore.storeConfig.currency}
           acceptedPaymentMethods={
             activeBranch.acceptedPaymentMethods ??
@@ -1146,6 +2131,8 @@ export default function App() {
           showStoreContactOnReceipt={activeStore.storeConfig.showStoreContactOnReceipt}
           vatEnabled={activeStore.storeConfig.vatEnabled}
           vatRate={activeStore.storeConfig.vatRate}
+          cameraScannerEnabled={cameraScannerEnabled}
+          offlineQueuedCount={offlineQueuedCount}
           roleSubtitle="Manager"
           exitLabel="Back to Dashboard"
           theme={preferences.theme}
@@ -1154,6 +2141,18 @@ export default function App() {
           onHoldCart={handleHoldCart}
           onDiscardHeldCart={handleDiscardHeldCart}
           onCompleteSale={handleCompleteSale}
+          onVerifyAuthorizerPin={verifyAuthorizerPin}
+          onOpenShift={handleOpenShift}
+          onAddCashMovement={handleAddCashMovement}
+          onCloseShift={handleCloseShift}
+          onProcessVoidOrRefund={handleProcessVoidOrRefund}
+          onSubmitApprovalRequest={handleSubmitApprovalRequest}
+          onAddCustomer={handleAddCustomer}
+          onRecordCreditRepayment={handleRecordCreditRepayment}
+          onLinkProductBarcode={handleLinkProductBarcode}
+          onAddProduct={handleAddProduct}
+          onCreateItemRequest={handleCreateItemRequest}
+          onAddHandoverNote={handleAddHandoverNote}
         />
       );
     }
@@ -1172,6 +2171,13 @@ export default function App() {
         products={activeStore.products}
         sales={activeStore.sales}
         expenses={activeStore.expenses ?? []}
+        shifts={activeStore.shifts ?? []}
+        cashMovements={activeStore.cashMovements ?? []}
+        approvals={activeStore.approvals ?? []}
+        restockRequests={activeStore.restockRequests ?? []}
+        itemRequests={activeStore.itemRequests ?? []}
+        stockCounts={activeStore.stockCounts ?? []}
+        cameraScannerEnabled={cameraScannerEnabled}
         theme={preferences.theme}
         font={preferences.font}
         onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
@@ -1194,10 +2200,17 @@ export default function App() {
         onUpdateStorePaymentMethods={handleUpdateStorePaymentMethods}
         onUpdateStoreDetails={handleUpdateStoreDetails}
         onUpdateStoreCheckoutRules={handleUpdateStoreCheckoutRules}
+        onUpdateStoreHardwareSetup={handleUpdateStoreHardwareSetup}
         onUpdateManagerSecurity={handleUpdateManagerSecurity}
         onRegisterNewStore={handleRegisterNewStoreFromDashboard}
         onAssignAssistantManagers={handleAssignAssistantManagers}
         onUpdateStoreTarget={handleUpdateStoreTarget}
+        onVerifyAuthorizerPin={verifyAuthorizerPin}
+        onResolveApprovalRequest={handleResolveApprovalRequest}
+        onProcessVoidOrRefund={handleProcessVoidOrRefund}
+        onResolveRestockRequest={handleResolveRestockRequest}
+        onResolveStockCount={handleResolveStockCount}
+        onUpdateItemRequestStatus={handleUpdateItemRequestStatus}
       />
     );
   }

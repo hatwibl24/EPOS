@@ -192,6 +192,19 @@ async function loginAsManager(
   }
 }
 
+async function openShiftIfNeeded(page: Page, openingFloat = '50000') {
+  await expect(page.getByLabel('Search products manually')).toBeVisible();
+  const openBtn = page.getByRole('button', { name: /Open Shift to Start Selling/i }).first();
+  if (await openBtn.isVisible().catch(() => false)) {
+    await openBtn.click();
+    const shiftDialog = page.getByRole('dialog', { name: 'Open Register Shift' });
+    await expect(shiftDialog).toBeVisible();
+    await shiftDialog.locator('#opening-float-input').fill(openingFloat);
+    await shiftDialog.getByRole('button', { name: 'Start Shift' }).click();
+    await expect(shiftDialog).toHaveCount(0);
+  }
+}
+
 test.describe('POS Live Browser Integration Workflows', () => {
   test('A. Store setup: manager registration, zero initial sales/revenue, starter items & staff, no exposed PINs', async ({
     page,
@@ -421,6 +434,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     await page.getByRole('button', { name: 'Sign Out' }).click();
     await loginAsWorker(page, 'City Mart', 'Kampala Central', '3344');
+    await openShiftIfNeeded(page);
 
     const quickPicks = page.getByLabel('Quick picks');
     await expect(quickPicks).toBeVisible();
@@ -467,7 +481,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(page.locator('aside')).toContainText('UGX 23,500');
 
     // Insufficient cash payment (10,000 < 23,500)
-    const cashInput = page.locator('#cash-tendered-input');
+    const cashInput = page.locator('#desktop-cash-tendered');
     await cashInput.fill('10000');
     await expect(cashInput).toHaveValue('10,000');
     await expect(page.locator('aside')).toContainText('Amount Short');
@@ -501,7 +515,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     // Mobile Money (MTN MoMo) sale & insufficient MoMo check
     await quickPicks.getByRole('button', { name: /Whole Fresh Milk \(500ml\)/ }).click();
     await page.getByRole('button', { name: 'Mobile Money', exact: true }).click();
-    const momoInput = page.locator('#momo-amount-input');
+    const momoInput = page.locator('#desktop-momo-amount');
     await momoInput.fill('2000');
     await expect(page.locator('aside')).toContainText('Amount Short');
     await expect(completeSaleBtn).toBeDisabled();
@@ -564,6 +578,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     await page.getByRole('button', { name: 'Sign Out' }).click();
     await loginAsWorker(page, 'Corner Shop', 'Bukoto Street', '3344');
+    await openShiftIfNeeded(page);
 
     // Sale 1: Cash (2x Milk @ 3,200 = 6,400, tendered 10,000 -> change 3,600)
     const milkBtn = page
@@ -571,7 +586,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
       .getByRole('button', { name: /Whole Fresh Milk \(500ml\)/ });
     await milkBtn.click();
     await milkBtn.click();
-    await page.locator('#cash-tendered-input').fill('10000');
+    await page.locator('#desktop-cash-tendered').fill('10000');
     await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
 
     const receiptDialog1 = page.getByRole('dialog');
@@ -665,8 +680,8 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(page.getByRole('dialog')).toContainText('Amount Sent');
     await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
 
-    // My Receipts displays newest first (POS-1002 above POS-1001)
-    await page.getByRole('button', { name: /My Receipts \(2\)/ }).click();
+    // Receipts view displays newest first (POS-1002 above POS-1001)
+    await page.locator('footer').getByRole('button', { name: /My Receipts \(2\)/ }).click();
     const rows = page.locator('tbody tr');
     await expect(rows).toHaveCount(2);
     await expect(rows.nth(0)).toContainText('POS-1002');
@@ -705,20 +720,22 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     // Cashier 1: Peter Kato completes 1 Bread sale (UGX 4,500 -> POS-1001)
     await loginAsWorker(page, 'Makindye Store', 'Makindye Hill', '3344');
+    await openShiftIfNeeded(page);
     await page
       .getByLabel('Quick picks')
       .getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ })
       .click();
-    await page.locator('#cash-tendered-input').fill('5000');
+    await page.locator('#desktop-cash-tendered').fill('5000');
     await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
     await expect(page.getByRole('dialog')).toContainText('POS-1001');
     await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
 
-    await expect(page.getByRole('button', { name: /My Receipts \(1\)/ })).toBeVisible();
+    await expect(page.locator('footer').getByRole('button', { name: /My Receipts \(1\)/ })).toBeVisible();
     await page.getByRole('button', { name: 'Sign Out' }).click();
 
     // Cashier 2 / Linked Assistant Manager: Grace Akello completes 1 Sugar sale (UGX 5,500 -> POS-1002)
     await loginAsWorker(page, 'Makindye Store', 'Makindye Hill', '1122');
+    await openShiftIfNeeded(page);
     await expect(page.getByRole('banner').getByText('Grace Akello (Assistant Mgr)')).toBeVisible();
     await page
       .getByLabel('Quick picks')
@@ -730,8 +747,8 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(page.getByRole('dialog')).toContainText('POS-1002');
     await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
 
-    // Grace's My Receipts shows ONLY POS-1002 (UGX 5,500), NOT Peter's sale
-    await page.getByRole('button', { name: /My Receipts \(1\)/ }).click();
+    // Grace's Receipts shows ONLY POS-1002 (UGX 5,500), NOT Peter's sale
+    await page.locator('footer').getByRole('button', { name: /My Receipts \(1\)/ }).click();
     await expect(page.getByRole('heading', { name: 'My Receipts' })).toBeVisible();
     const graceRows = page.locator('tbody tr');
     await expect(graceRows).toHaveCount(1);
@@ -943,10 +960,11 @@ test.describe('POS Live Browser Integration Workflows', () => {
     // Verify Cashier can sell the arranged imported product immediately
     await page.getByRole('button', { name: 'Sign Out' }).click();
     await loginAsWorker(page, 'Mukasa Wholesale', 'Kikuubo Lane', '6421');
+    await openShiftIfNeeded(page);
     const searchInput = page.getByLabel('Search products manually');
     await searchInput.fill('Basmati');
     await page.getByRole('button', { name: /Basmati Rice \(5kg\)/ }).click();
-    await page.locator('#cash-tendered-input').fill('20000');
+    await page.locator('#desktop-cash-tendered').fill('20000');
     await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
     await expect(page.getByRole('dialog')).toContainText('Receipt POS-1001');
     await expect(page.getByRole('dialog')).toContainText('UGX 18,500');
@@ -1075,6 +1093,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     // 1. Open Till / Sell -> complete Cash sale of 2x Fresh Sliced Bread (500g) (UGX 9,000 total, cost 6,800 -> profit 2,200)
     await page.getByRole('button', { name: 'Open Till / Sell' }).click();
     await expect(page.getByRole('button', { name: 'Back to Dashboard' })).toBeVisible();
+    await openShiftIfNeeded(page, '0');
 
     await page.getByLabel('Search products manually').fill('Fresh Sliced Bread');
     const breadItemBtn = page
@@ -1082,7 +1101,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
       .first();
     await breadItemBtn.click();
     await breadItemBtn.click();
-    await page.locator('#cash-tendered-input').fill('10000');
+    await page.locator('#desktop-cash-tendered').fill('10000');
     await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
     await expect(page.getByRole('dialog')).toContainText('Receipt POS-1001');
     await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
@@ -1442,9 +1461,10 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     // Complete 1 live sale via Open Till / Sell to verify ReceiptModal shows Day & Date + Time
     await page.getByRole('button', { name: 'Open Till / Sell' }).click();
+    await openShiftIfNeeded(page, '0');
     await page.getByLabel('Search products manually').fill('Fresh Sliced Bread');
     await page.getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ }).first().click();
-    await page.locator('#cash-tendered-input').fill('5000');
+    await page.locator('#desktop-cash-tendered').fill('5000');
     await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
 
     const receiptModal = page.getByRole('dialog');
@@ -1813,16 +1833,24 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await settingsPage.getByRole('button', { name: 'Update PIN' }).click();
     await expect(settingsPage).toContainText('Override PIN updated');
 
-    const discountSwitch = settingsPage.getByRole('switch', {
-      name: 'Allow cashiers to apply item discounts',
+    // Cashier discounts & void-PIN toggle were removed (voids/refunds always require PIN); verify note & Camera Scanner toggle
+    await expect(
+      settingsPage.getByRole('switch', { name: 'Allow cashiers to apply item discounts' })
+    ).toHaveCount(0);
+    await expect(
+      settingsPage.getByRole('switch', { name: 'Require manager PIN to void a sale' })
+    ).toHaveCount(0);
+    await expect(settingsPage).toContainText(
+      'Voids and refunds always require a manager or assistant manager PIN.'
+    );
+    const cameraScannerSwitch = settingsPage.getByRole('switch', {
+      name: 'Enable camera barcode scanner',
     });
-    const voidPinSwitch = settingsPage.getByRole('switch', {
-      name: 'Require manager PIN to void a sale',
-    });
-    await expect(discountSwitch).toHaveAttribute('aria-checked', 'false');
-    await expect(voidPinSwitch).toHaveAttribute('aria-checked', 'true');
-    await discountSwitch.click();
-    await expect(discountSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect(cameraScannerSwitch).toHaveAttribute('aria-checked', 'true');
+    await cameraScannerSwitch.click();
+    await expect(cameraScannerSwitch).toHaveAttribute('aria-checked', 'false');
+    await cameraScannerSwitch.click();
+    await expect(cameraScannerSwitch).toHaveAttribute('aria-checked', 'true');
 
     // Card 4: Appearance visual theme cards + font family pills
     await settingsPage.getByRole('button', { name: 'Midnight', exact: true }).click();
@@ -1845,9 +1873,10 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(page.getByRole('heading', { name: 'Downtown Supermart', level: 1 })).toBeVisible();
 
     await page.getByRole('button', { name: 'Open Till / Sell' }).click();
+    await openShiftIfNeeded(page, '0');
     await page.getByLabel('Search products manually').fill('Fresh Sliced Bread');
     await page.getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ }).first().click();
-    await page.locator('#cash-tendered-input').fill('5000');
+    await page.locator('#desktop-cash-tendered').fill('5000');
     await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
 
     const receiptDialog = page.getByRole('dialog');
@@ -1863,6 +1892,464 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await page.getByRole('button', { name: 'Sign Out' }).click();
     await loginAsManager(page, 'grace.updated@example.com', 'Downtown Supermart', '7373');
     await expect(page.getByRole('heading', { name: 'Downtown Supermart', level: 1 })).toBeVisible();
+
+    expect(errors).toEqual([]);
+  });
+
+  test('N. Shift gate, opening float, Cash Drop, Close Shift with denominations & Assistant Manager shift review', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    await registerStoreViaUI(page, {
+      managerName: 'Sarah Nakato',
+      managerEmail: 'sarah.shift@example.com',
+      managerPhone: '0707112233',
+      managerPin: '4949',
+      storeName: 'Shift Fresh Mart',
+      location: 'Ntinda',
+      workers: [
+        { name: 'Peter Kato', pin: '3344' },
+        { name: 'Grace Akello', pin: '1122' },
+      ],
+      extraBranch: {
+        name: 'Shift Annex',
+        location: 'Bukoto',
+        workers: [{ name: 'Ivan Otim', pin: '5566' }],
+      },
+      assignAssistantName: 'Grace Akello',
+      assistantContact: 'grace.shift@example.com',
+    });
+
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsWorker(page, 'Shift Fresh Mart', 'Ntinda', '3344');
+
+    // Shift gate blocks checkout before opening shift
+    await expect(
+      page.getByRole('button', { name: /Open Shift to Start Selling/i }).first()
+    ).toBeVisible();
+    await page
+      .getByLabel('Quick picks')
+      .getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ })
+      .click();
+    await expect(page.getByRole('button', { name: 'Complete Sale & Show Receipt' })).toHaveCount(0);
+
+    // Open Shift with UGX 50,000 float
+    await openShiftIfNeeded(page, '50000');
+    await page.locator('#desktop-cash-tendered').fill('5000');
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+    await expect(page.getByRole('dialog')).toContainText('POS-1001');
+    await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
+
+    // Navigate to Shift tab -> Record Cash Drop (UGX 20,000) -> Close Shift with denominations
+    await page.getByRole('navigation', { name: 'Register sections' }).getByRole('button', { name: 'Shift' }).click();
+    await expect(page.getByRole('heading', { name: /Register Shift & Cash Drawer/ })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Cash Drop / Petty Cash' }).click();
+    const cashMoveDialog = page.getByRole('dialog');
+    await cashMoveDialog.locator('#cash-mv-amount').fill('20000');
+    await cashMoveDialog.locator('#cash-mv-reason').fill('Mid-day safe drop');
+    await cashMoveDialog.getByRole('button', { name: 'Record Cash Drop' }).click();
+    await expect(cashMoveDialog).toHaveCount(0);
+
+    // Expected cash = 50,000 (float) + 4,500 (sale) - 20,000 (drop) = 34,500
+    await expect(page.locator('main')).toContainText('UGX 34,500');
+
+    // Close Shift with 1x 20k, 1x 10k, 4,500 coins = 34,500 -> Balanced
+    await page.getByRole('button', { name: 'Close Shift' }).click();
+    const closeDialog = page.getByRole('dialog');
+    await closeDialog.locator('#denom-n20000').fill('1');
+    await closeDialog.locator('#denom-n10000').fill('1');
+    await closeDialog.locator('#denom-coins').fill('4500');
+    await expect(closeDialog).toContainText('Balanced (0)');
+    await closeDialog.locator('#close-shift-note').fill('Drawer balanced cleanly');
+    await closeDialog.getByRole('button', { name: 'Confirm & Close Shift' }).click();
+
+    // Shift Report opens cleanly
+    const reportDialog = page.getByRole('dialog');
+    await expect(reportDialog).toContainText('Shift Cash-Up Report');
+    await expect(reportDialog).toContainText('Variance0 (Balanced)');
+    await reportDialog.getByRole('button', { name: 'Done' }).click();
+
+    // Assistant Manager signs in and reviews closed shift
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsManager(page, 'grace.shift@example.com', 'Shift Fresh Mart', '1122');
+    await page
+      .getByRole('navigation', { name: 'Assistant manager dashboard sections' })
+      .getByRole('button', { name: 'Cash & Credit' })
+      .click();
+    await expect(page.locator('main')).toContainText('Peter Kato');
+    await expect(page.locator('main')).toContainText('Closed');
+    await page.getByRole('button', { name: 'Mark Reviewed' }).click();
+    await expect(page.locator('main')).toContainText('Reviewed');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('O. Void & Refund PIN enforcement: cashier self-approval blocked, Manager PIN approves full void, Send for Approval -> Asst Manager approves partial refund', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    await registerStoreViaUI(page, {
+      managerName: 'Sarah Nakato',
+      managerEmail: 'sarah.void@example.com',
+      managerPhone: '0707223344',
+      managerPin: '4729',
+      storeName: 'Void Check Store',
+      location: 'Kampala Central',
+      workers: [
+        { name: 'Peter Kato', pin: '3344' },
+        { name: 'Grace Akello', pin: '1122' },
+      ],
+      extraBranch: {
+        name: 'Void West',
+        location: 'Wandegeya',
+        workers: [{ name: 'Moses Otim', pin: '6677' }],
+      },
+      assignAssistantName: 'Grace Akello',
+      assistantContact: 'grace.void@example.com',
+    });
+
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsWorker(page, 'Void Check Store', 'Kampala Central', '3344');
+    await openShiftIfNeeded(page, '20000');
+
+    // Ring up Sale 1 (Bread x2 = 9,000) and Sale 2 (Eggs x2 = 29,000)
+    const breadPick = page
+      .getByLabel('Quick picks')
+      .getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ });
+    await expect(breadPick).toContainText('28');
+    await breadPick.click();
+    await breadPick.click();
+    await page.locator('#desktop-cash-tendered').fill('10000');
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
+
+    await page.getByLabel('Search products manually').fill('Farm Fresh Eggs');
+    await page.getByRole('button', { name: /Farm Fresh Eggs \(Tray of 30\)/ }).click();
+    await page.locator('table').getByLabel('Increase Farm Fresh Eggs (Tray of 30) quantity').click();
+    await page.locator('#desktop-cash-tendered').fill('30000');
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+    await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
+
+    // Open Receipts tab
+    await page.locator('footer').getByRole('button', { name: /My Receipts \(2\)/ }).click();
+
+    // 1. Cashier attempts to self-approve void on POS-1001 with Cashier PIN 3344 -> blocked; Manager PIN 4729 approves!
+    const pos1001Row = page.locator('tbody tr', { hasText: 'POS-1001' });
+    await pos1001Row.getByRole('button', { name: 'Void / Refund' }).click();
+
+    const voidDialog = page.getByRole('dialog');
+    await expect(voidDialog).toBeVisible();
+    await voidDialog.getByRole('button', { name: 'Void Entire Sale' }).click();
+    await voidDialog.getByRole('button', { name: 'Approve with Manager PIN' }).click();
+
+    const pinPrompt = page.getByRole('dialog', { name: 'Manager Authorization' });
+    await expect(pinPrompt).toBeVisible();
+    for (const d of '3344') {
+      await pinPrompt.getByRole('button', { name: d, exact: true }).click();
+    }
+    await expect(
+      pinPrompt.getByText(/Manager or Assistant Manager PIN required/i)
+    ).toBeVisible();
+
+    for (const d of '4729') {
+      await pinPrompt.getByRole('button', { name: d, exact: true }).click();
+    }
+    await expect(pos1001Row).toContainText('VOIDED');
+
+    // Bread stock restored to 28
+    await page.getByRole('button', { name: 'Back to Register' }).click();
+    await expect(breadPick).toContainText('28');
+
+    // 2. Cashier sends Partial Refund request for 1x Eggs on POS-1002 -> Assistant Manager approves
+    await page.locator('footer').getByRole('button', { name: /My Receipts \(2\)/ }).click();
+    const pos1002Row = page.locator('tbody tr', { hasText: 'POS-1002' });
+    await pos1002Row.getByRole('button', { name: 'Void / Refund' }).click();
+
+    const refundDialog = page.getByRole('dialog');
+    await refundDialog.getByRole('button', { name: 'Item Refund' }).click();
+    await refundDialog
+      .getByRole('button', { name: 'Increase refund quantity for Farm Fresh Eggs (Tray of 30)' })
+      .click();
+    await refundDialog.getByRole('button', { name: 'Send for Approval' }).click();
+    await expect(pos1002Row).toContainText('PENDING');
+
+    // Sign in as Assistant Manager -> Approvals tab -> Approve with Assistant PIN 1122
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsManager(page, 'grace.void@example.com', 'Void Check Store', '1122');
+    await page
+      .getByRole('navigation', { name: 'Assistant manager dashboard sections' })
+      .getByRole('button', { name: /Approvals \(1\)/ })
+      .click();
+    await page.getByRole('button', { name: 'Approve', exact: true }).click();
+    const asstPinDialog = page.getByRole('dialog');
+    for (const d of '1122') {
+      await asstPinDialog.getByRole('button', { name: d, exact: true }).click();
+    }
+    await expect(page.locator('main')).toContainText('Approved by Grace Akello');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('P. Split payment, Credit customer requirement & Debt repayment ledger', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    // Register store and enable Credit payment method in Manager Settings
+    await registerStoreViaUI(page, {
+      managerName: 'Rachel Kigozi',
+      managerEmail: 'rachel.credit@example.com',
+      managerPhone: '0708112233',
+      managerPin: '5190',
+      storeName: 'Credit Plus Mart',
+      location: 'Kabalagala',
+      workers: [{ name: 'Moses Otim', pin: '2424' }],
+    });
+
+    await page.locator('footer').getByRole('button', { name: 'Settings' }).click();
+    const settingsPage = page.getByRole('region', { name: 'Manager settings' });
+    await settingsPage.getByRole('button', { name: 'Credit', exact: true }).click();
+    await settingsPage.getByRole('button', { name: /Back to Overview/ }).click();
+
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsWorker(page, 'Credit Plus Mart', 'Kabalagala', '2424');
+    await openShiftIfNeeded(page, '10000');
+
+    // Add 2x Fresh Sliced Bread (9,000 total)
+    const breadPick = page
+      .getByLabel('Quick picks')
+      .getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ });
+    await breadPick.click();
+    await breadPick.click();
+
+    // Switch to Split Payment: 4,000 Cash + 5,000 Credit
+    await page.getByRole('button', { name: 'Split Payment' }).click();
+    await page.getByLabel('Split Cash amount').fill('4000');
+    await page.getByLabel('Split Credit amount').fill('5000');
+
+    // Credit portion requires selecting a customer -> Complete button disabled until selected
+    const completeBtn = page.getByRole('button', {
+      name: 'Complete Sale & Show Receipt',
+    });
+    await expect(completeBtn).toBeDisabled();
+
+    await page.locator('aside').getByRole('button', { name: 'Select' }).click();
+    const custDialog = page.getByRole('dialog');
+    await expect(custDialog).toBeVisible();
+    await custDialog.getByRole('button', { name: 'New' }).click();
+    await custDialog.locator('#new-cust-name').fill('Mama Amina');
+    await custDialog.locator('#new-cust-phone').fill('0772554433');
+    await custDialog.getByRole('button', { name: 'Save & Select' }).click();
+    await expect(custDialog).toHaveCount(0);
+
+    await expect(completeBtn).toBeEnabled();
+    await completeBtn.click();
+
+    const receiptDialog = page.getByRole('dialog');
+    await expect(receiptDialog).toContainText('Split (Cash + Credit)');
+    await receiptDialog.getByRole('button', { name: 'New Sale' }).click();
+
+    // Open Credit tab -> Collect UGX 5,000 cash repayment -> balance becomes Clear / UGX 0
+    await page
+      .getByRole('navigation', { name: 'Register sections' })
+      .getByRole('button', { name: 'Credit' })
+      .click();
+    await expect(page.locator('main')).toContainText('Mama Amina');
+    await expect(page.locator('main')).toContainText('UGX 5,000');
+
+    await page.getByRole('button', { name: 'Collect Payment' }).click();
+    const repayDialog = page.getByRole('dialog');
+    await repayDialog.getByRole('button', { name: 'Confirm Payment' }).click();
+    const repayReceipt = page.getByRole('dialog');
+    await expect(repayReceipt).toContainText('CREDIT PAYMENT RECEIPT');
+    await repayReceipt.getByRole('button', { name: 'Done' }).click();
+    await expect(page.locator('main')).toContainText('BalanceUGX 0');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('Q. Barcode linking & duplicate rejection, Cashier Item Request, Assistant Stock Count & Restock Request -> Manager approval', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    await registerStoreViaUI(page, {
+      managerName: 'David Ssebaggala',
+      managerEmail: 'david.stock@example.com',
+      managerPhone: '0709334455',
+      managerPin: '6262',
+      storeName: 'Barcode Mart',
+      location: 'Bugolobi',
+      workers: [
+        { name: 'Peter Kato', pin: '3344' },
+        { name: 'Grace Akello', pin: '1122' },
+      ],
+      extraBranch: {
+        name: 'Barcode Annex',
+        location: 'Luzira',
+        workers: [{ name: 'Ivan Otim', pin: '5566' }],
+      },
+      assignAssistantName: 'Grace Akello',
+      assistantContact: 'grace.stock@example.com',
+    });
+
+    // Manager tries to add a product with duplicate barcode of existing catalog item -> rejected if duplicate
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Inventory' })
+      .click();
+    await page.getByRole('button', { name: '+ Add Product' }).click();
+    const addDialog = page.getByRole('dialog', { name: 'Add Product' });
+    await addDialog.locator('#prod-store').selectOption({ label: 'Barcode Mart' });
+    await addDialog.locator('#prod-name').fill('Custom Juice');
+    await addDialog.locator('#prod-category').fill('Beverages');
+    await addDialog.locator('#prod-barcode').fill('6001001001001');
+    await addDialog.locator('#prod-cost').fill('2000');
+    await addDialog.locator('#prod-sell').fill('3000');
+    await addDialog.locator('#prod-initial-stock').fill('10');
+    await addDialog.getByRole('button', { name: 'Save Product' }).click();
+
+    // Now try adding a 2nd product with the exact same barcode '6001001001001' -> blocked!
+    await page.getByRole('button', { name: '+ Add Product' }).click();
+    const dupDialog = page.getByRole('dialog', { name: 'Add Product' });
+    await dupDialog.locator('#prod-store').selectOption({ label: 'Barcode Mart' });
+    await dupDialog.locator('#prod-name').fill('Duplicate Barcode Item');
+    await dupDialog.locator('#prod-category').fill('Beverages');
+    await dupDialog.locator('#prod-barcode').fill('6001001001001');
+    await dupDialog.locator('#prod-cost').fill('1000');
+    await dupDialog.locator('#prod-sell').fill('1500');
+    await dupDialog.locator('#prod-initial-stock').fill('5');
+    await dupDialog.getByRole('button', { name: 'Save Product' }).click();
+    await expect(dupDialog).toContainText(/already assigned/i);
+    await dupDialog.getByRole('button', { name: 'Cancel' }).click();
+
+    // Cashier scans/enters unknown barcode '6009998887771' -> Links to Existing Product -> auto-adds to cart!
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsWorker(page, 'Barcode Mart', 'Bugolobi', '3344');
+    await openShiftIfNeeded(page, '10000');
+
+    const searchInput = page.getByLabel('Search products manually');
+    await searchInput.fill('6009998887771');
+    await searchInput.press('Enter');
+    const unknownDialog = page.getByRole('dialog');
+    await expect(unknownDialog).toContainText('Unknown Barcode');
+    await unknownDialog.getByRole('button', { name: 'Link Barcode & Add to Cart' }).click();
+    await expect(page.locator('aside')).not.toContainText('UGX 0');
+
+    // Cashier logs a missing customer item request
+    await page
+      .getByRole('navigation', { name: 'Register sections' })
+      .getByRole('button', { name: 'Request Item' })
+      .click();
+    await page.locator('#req-item-name').fill('Almond Milk 1L');
+    await page.locator('#req-cust-phone').fill('0772001122');
+    await page.getByRole('button', { name: 'Log Item Request' }).click();
+    await expect(page.locator('main')).toContainText('Almond Milk 1L');
+
+    // Assistant Manager submits Restock Request (+10) & Category Stock Count
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsManager(page, 'grace.stock@example.com', 'Barcode Mart', '1122');
+    await page
+      .getByRole('navigation', { name: 'Assistant manager dashboard sections' })
+      .getByRole('button', { name: 'Inventory' })
+      .click();
+
+    await page.getByRole('button', { name: 'Request Restock' }).click();
+    await page.getByLabel('Requested quantity').fill('15');
+    await page.getByRole('button', { name: 'Submit Restock Request' }).click();
+    await expect(page.locator('main')).toContainText('+15');
+
+    await page.getByRole('button', { name: 'Stock Count' }).click();
+    await page.getByRole('button', { name: 'Submit Stock Count' }).click();
+    await expect(page.locator('main')).toContainText('Submitted');
+
+    // Manager approves Restock Request and accepts Stock Count in Inventory tab
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsManager(page, 'david.stock@example.com', 'Barcode Mart', '6262');
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'Inventory' })
+      .click();
+    await expect(page.locator('main')).toContainText('Pending Restock Requests (1)');
+    await expect(page.locator('main')).toContainText('Submitted Stock Counts (1)');
+    await expect(page.locator('main')).toContainText('Almond Milk 1L');
+
+    await page.getByRole('button', { name: 'Approve', exact: true }).click();
+    await page.getByRole('button', { name: 'Accept Count', exact: true }).click();
+    await expect(page.locator('main')).not.toContainText('Pending Restock Requests');
+    await expect(page.locator('main')).not.toContainText('Submitted Stock Counts');
+
+    expect(errors).toEqual([]);
+  });
+
+  test('R. Offline mode sale queueing + automatic online sync & M&A Activity Log filtering', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    await registerStoreViaUI(page, {
+      managerName: 'Grace Nabirye',
+      managerEmail: 'grace.offline@example.com',
+      managerPhone: '0701223344',
+      managerPin: '8181',
+      storeName: 'Resilient Market',
+      location: 'Kisaasi',
+      workers: [{ name: 'Peter Kato', pin: '3344' }],
+    });
+
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsWorker(page, 'Resilient Market', 'Kisaasi', '3344');
+    await openShiftIfNeeded(page, '25000');
+
+    // Go offline -> Offline pill & queued receipt badge appear -> back online syncs queue
+    await page.context().setOffline(true);
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await expect(page.getByRole('banner')).toContainText('Offline');
+
+    await page
+      .getByLabel('Quick picks')
+      .getByRole('button', { name: /Fresh Sliced Bread \(500g\)/ })
+      .click();
+    await page.locator('#desktop-cash-tendered').fill('5000');
+    await page.getByRole('button', { name: 'Complete Sale & Show Receipt' }).click();
+    await expect(page.getByRole('dialog')).toContainText('Offline · Queued');
+    await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
+    await expect(page.getByRole('banner')).toContainText('1 queued');
+
+    await page.context().setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(page.getByRole('banner')).toContainText('Online');
+    await expect(page.getByRole('banner')).not.toContainText('queued');
+
+    // Sign in as Manager -> M&A tab -> verify Store Activity Log records Shift & Sale and filters cleanly
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await loginAsManager(page, 'grace.offline@example.com', 'Resilient Market', '8181');
+    await page
+      .getByRole('navigation', { name: 'Manager sections' })
+      .getByRole('button', { name: 'M&A' })
+      .click();
+
+    const activitySection = page.getByRole('region', { name: 'Store Activity Log' });
+    await expect(activitySection).toBeVisible();
+    await activitySection.getByLabel('Filter activity log by event type').selectOption('shift');
+    await expect(activitySection).toContainText('Opened shift');
+    await expect(activitySection).not.toContainText('POS-1001');
+
+    await activitySection.getByLabel('Filter activity log by event type').selectOption('sale');
+    await expect(activitySection).toContainText('POS-1001');
 
     expect(errors).toEqual([]);
   });

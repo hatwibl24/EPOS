@@ -41,6 +41,19 @@ async function startFreshApp(page: Page) {
   await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
 }
 
+async function openShiftIfNeeded(page: Page, openingFloat = '50000') {
+  await expect(page.getByLabel('Search products manually')).toBeVisible();
+  const openBtn = page.getByRole('button', { name: /Open Shift to Start Selling/i }).first();
+  if (await openBtn.isVisible().catch(() => false)) {
+    await openBtn.click();
+    const shiftDialog = page.getByRole('dialog', { name: 'Open Register Shift' });
+    await expect(shiftDialog).toBeVisible();
+    await shiftDialog.locator('#opening-float-input').fill(openingFloat);
+    await shiftDialog.getByRole('button', { name: 'Start Shift' }).click();
+    await expect(shiftDialog).toHaveCount(0);
+  }
+}
+
 async function assertNoHorizontalOverflow(page: Page, contextLabel: string) {
   const metrics = await page.evaluate(() => {
     const docEl = document.documentElement;
@@ -406,11 +419,12 @@ for (const vp of MOBILE_VIEWPORTS) {
         await page.getByRole('dialog').getByRole('button', { name: d, exact: true }).tap();
       }
 
-      // Cashier Dashboard loaded
+      // Cashier Dashboard loaded -> open shift cleanly
       const searchInput = page.getByLabel('Search products manually');
       await expect(searchInput).toBeVisible();
       await assertNoHorizontalOverflow(page, `${vp.name} Cashier Register Empty`);
       await assertKeyButtonsAccessibleAndUnclipped(page, `${vp.name} Cashier Register Empty`);
+      await openShiftIfNeeded(page);
 
       // Test Quick Picks
       const quickPicks = page.getByLabel('Quick picks');
@@ -531,7 +545,7 @@ for (const vp of MOBILE_VIEWPORTS) {
       await expect(checkoutDrawer).toContainText('Amount Short');
       await expect(completeBtn).toBeDisabled();
 
-      await checkoutDrawer.getByRole('button', { name: /^Exact \(/ }).tap();
+      await checkoutDrawer.getByRole('button', { name: 'Exact', exact: true }).tap();
       await expect(momoInput).toHaveValue('3,200');
       await expect(checkoutDrawer).toContainText('Balance / Change');
       await expect(checkoutDrawer).toContainText('UGX 0');
@@ -545,7 +559,7 @@ for (const vp of MOBILE_VIEWPORTS) {
       await assertDialogFitsViewport(page, `${vp.name} MoMo ReceiptModal`);
       await momoReceipt.getByRole('button', { name: 'New Sale' }).tap();
 
-      // My Receipts navigation + inspecting receipt on mobile
+      // Receipts navigation + inspecting receipt on mobile
       await page.getByRole('button', { name: /My Receipts \(2\)/ }).tap();
       await expect(page.getByRole('heading', { name: 'My Receipts' })).toBeVisible();
       await assertNoHorizontalOverflow(page, `${vp.name} My Receipts View`);

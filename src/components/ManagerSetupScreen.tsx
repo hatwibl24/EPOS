@@ -1951,6 +1951,13 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                                     <th className="py-2 px-2 font-semibold whitespace-nowrap">
                                       Category
                                     </th>
+                                    {analysis.arrangedProducts.some(
+                                      (p) => Boolean(p.barcode)
+                                    ) && (
+                                      <th className="py-2 px-2 font-semibold whitespace-nowrap">
+                                        Barcode
+                                      </th>
+                                    )}
                                     <th className="py-2 px-2 font-semibold text-right whitespace-nowrap">
                                       Buying
                                     </th>
@@ -1973,6 +1980,13 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                                         <td className="py-1.5 px-2 text-[#9CA3AF] whitespace-nowrap">
                                           {item.category}
                                         </td>
+                                        {analysis.arrangedProducts.some(
+                                          (p) => Boolean(p.barcode)
+                                        ) && (
+                                          <td className="py-1.5 px-2 font-mono text-[#9CA3AF] whitespace-nowrap">
+                                            {item.barcode || '—'}
+                                          </td>
+                                        )}
                                         <td className="py-1.5 px-2 text-right font-mono tabular-nums text-[#D1D5DB] whitespace-nowrap">
                                           {item.costPrice.toLocaleString()}
                                         </td>

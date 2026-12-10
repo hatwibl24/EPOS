@@ -8,7 +8,8 @@ export type SystemProductField =
   | 'stock'
   | 'category'
   | 'lowStockThreshold'
-  | 'isQuickPick';
+  | 'isQuickPick'
+  | 'barcode';
 
 export interface SystemFieldSpec {
   key: SystemProductField;
@@ -59,6 +60,12 @@ export const SYSTEM_PRODUCT_FIELDS: SystemFieldSpec[] = [
     label: 'Quick Pick',
     required: false,
     description: 'Yes/No (defaults to No)',
+  },
+  {
+    key: 'barcode',
+    label: 'Barcode',
+    required: false,
+    description: 'EAN / UPC / SKU code for scanner checkout',
   },
 ];
 
@@ -157,6 +164,7 @@ const FIELD_ALIASES: Record<SystemProductField, string[]> = {
     'min qty',
   ],
   isQuickPick: ['quick pick', 'quickpick', 'favorite', 'favourite', 'popular', 'pinned'],
+  barcode: ['barcode', 'bar code', 'ean', 'ean13', 'upc', 'sku', 'gtin', 'item code'],
 };
 
 function normalizeHeader(value: unknown): string {
@@ -322,6 +330,7 @@ function detectAutoColumnMapping(
     category: null,
     lowStockThreshold: null,
     isQuickPick: null,
+    barcode: null,
   };
   const usedCols = new Set<number>();
 
@@ -352,6 +361,7 @@ export function analyzeAndArrangeSpreadsheet(
       category: null,
       lowStockThreshold: null,
       isQuickPick: null,
+      barcode: null,
     };
     const fieldStatuses: ColumnMatchInfo[] = SYSTEM_PRODUCT_FIELDS.map((spec) => ({
       field: spec.key,
@@ -475,6 +485,10 @@ export function analyzeAndArrangeSpreadsheet(
         mapping.isQuickPick !== null
           ? parseQuickPickFlag(row[mapping.isQuickPick])
           : false;
+      const barcodeVal =
+        mapping.barcode !== null
+          ? String(row[mapping.barcode] ?? '').trim() || undefined
+          : undefined;
 
       if (!nameVal) {
         rowErrors.push({
@@ -511,6 +525,7 @@ export function analyzeAndArrangeSpreadsheet(
         // Merge duplicate product rows cleanly by summing opening stock and keeping latest price
         arrangedProducts[existingIdx] = {
           ...arrangedProducts[existingIdx],
+          ...(barcodeVal ? { barcode: barcodeVal } : {}),
           costPrice: Math.round(costVal),
           sellingPrice: Math.round(sellVal),
           stock: arrangedProducts[existingIdx].stock + stockVal,
@@ -528,6 +543,7 @@ export function analyzeAndArrangeSpreadsheet(
       arrangedProducts.push({
         name: nameVal,
         category: catVal,
+        ...(barcodeVal ? { barcode: barcodeVal } : {}),
         costPrice: Math.round(costVal),
         sellingPrice: Math.round(sellVal),
         stock: stockVal,
@@ -590,15 +606,16 @@ export function downloadProductTemplateXlsx() {
     [
       'Product Name',
       'Category',
+      'Barcode',
       'Buying Price',
       'Selling Price',
       'Stock Quantity',
       'Low Stock Alert',
       'Quick Pick',
     ],
-    ['Fresh Sliced Bread (500g)', 'Bakery', 3200, 4500, 28, 8, 'Yes'],
-    ['Whole Fresh Milk (500ml)', 'Dairy', 2400, 3200, 34, 10, 'Yes'],
-    ['Sunseed Cooking Oil (1L)', 'Pantry', 8500, 10500, 18, 6, 'Yes'],
+    ['Fresh Sliced Bread (500g)', 'Bakery', '6161101120014', 3200, 4500, 28, 8, 'Yes'],
+    ['Whole Fresh Milk (500ml)', 'Dairy', '6161101120021', 2400, 3200, 34, 10, 'Yes'],
+    ['Sunseed Cooking Oil (1L)', 'Pantry', '6161101120045', 8500, 10500, 18, 6, 'Yes'],
   ];
 
   const worksheet = XLSX.utils.aoa_to_sheet(sampleRows);

@@ -65,8 +65,6 @@ export interface StoreConfig {
   receiptFooterMessage?: string;
   autoPrintReceipt?: boolean;
   showStoreContactOnReceipt?: boolean;
-  allowCashierDiscounts?: boolean;
-  requireManagerPinToVoid?: boolean;
   acceptedPaymentMethods?: PaymentMethod[];
   acceptedMobileMoneyProviders?: ('MTN MoMo' | 'Airtel Money')[];
   inventoryStartMode?: InventoryStartMode;
@@ -80,6 +78,7 @@ export interface Product {
   id: string;
   name: string;
   category: string;
+  barcode?: string;
   costPrice: number;
   sellingPrice: number;
   isQuickPick: boolean;
@@ -90,6 +89,7 @@ export interface Product {
 export interface ImportedProductSeed {
   name: string;
   category: string;
+  barcode?: string;
   costPrice: number;
   sellingPrice: number;
   stock: number;
@@ -124,6 +124,38 @@ export interface SaleItem {
   isUnlisted: boolean;
 }
 
+export interface SalePaymentSplit {
+  method: PaymentMethod;
+  mobileMoneyProvider?: string;
+  amount: number;
+}
+
+export interface RefundLineItem {
+  productId: string | null;
+  name: string;
+  unitPrice: number;
+  quantity: number;
+  subtotal: number;
+  isUnlisted: boolean;
+}
+
+export interface SaleRefundRecord {
+  id: string;
+  receiptNumber: string;
+  items: RefundLineItem[];
+  totalRefunded: number;
+  method: PaymentMethod;
+  reason: string;
+  note?: string;
+  requestedById: string;
+  requestedByName: string;
+  approvedById: string;
+  approvedByName: string;
+  createdAt: string;
+}
+
+export type SaleStatus = 'Completed' | 'Voided' | 'Partially Refunded';
+
 export interface SaleRecord {
   id: string;
   receiptNumber: string;
@@ -135,8 +167,219 @@ export interface SaleRecord {
   totalAmount: number;
   paymentMethod: PaymentMethod;
   mobileMoneyProvider?: string;
+  splitPayments?: SalePaymentSplit[];
   amountTendered: number;
   changeDue: number;
+  createdAt: string;
+  status?: SaleStatus;
+  refunds?: SaleRefundRecord[];
+  voidedAt?: string;
+  voidedBy?: string;
+  voidReason?: string;
+  voidNote?: string;
+  customerId?: string;
+  customerName?: string;
+  shiftId?: string;
+  offlineQueued?: boolean;
+}
+
+export interface ApprovalRequest {
+  id: string;
+  type: 'void' | 'refund';
+  saleId: string;
+  receiptNumber: string;
+  branchId: string;
+  branchName: string;
+  requestedById: string;
+  requestedByName: string;
+  requestedAt: string;
+  reason: string;
+  note?: string;
+  refundMethod?: PaymentMethod;
+  items: RefundLineItem[];
+  amount: number;
+  status: 'Pending' | 'Approved' | 'Rejected';
+  reviewedById?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
+export type ShiftStatus = 'Open' | 'Closed' | 'Reviewed';
+
+export interface CashDenominations {
+  n50000: number;
+  n20000: number;
+  n10000: number;
+  n5000: number;
+  n2000: number;
+  n1000: number;
+  coins: number;
+}
+
+export interface Shift {
+  id: string;
+  branchId: string;
+  branchName: string;
+  workerId: string;
+  workerName: string;
+  openedAt: string;
+  closedAt?: string;
+  openingFloat: number;
+  status: ShiftStatus;
+  cashSales: number;
+  momoSales: number;
+  cardSales: number;
+  creditSales: number;
+  cashRefunds: number;
+  cashDrops: number;
+  pettyCash: number;
+  expectedCash: number;
+  countedCash?: number;
+  denominations?: CashDenominations;
+  variance?: number;
+  closeNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
+export interface CashMovement {
+  id: string;
+  shiftId: string;
+  branchId: string;
+  type: 'Cash Drop' | 'Petty Cash';
+  amount: number;
+  reason: string;
+  workerId: string;
+  workerName: string;
+  createdAt: string;
+}
+
+export interface Customer {
+  id: string;
+  branchId: string;
+  name: string;
+  phone: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface CreditEntry {
+  id: string;
+  customerId: string;
+  customerName: string;
+  branchId: string;
+  saleId: string;
+  receiptNumber: string;
+  amount: number;
+  paidAmount: number;
+  balance: number;
+  createdAt: string;
+  settledAt?: string;
+}
+
+export interface CreditRepayment {
+  id: string;
+  customerId: string;
+  customerName: string;
+  branchId: string;
+  shiftId?: string;
+  amount: number;
+  method: 'Cash' | 'Mobile Money' | 'Card';
+  mobileMoneyProvider?: string;
+  collectedById: string;
+  collectedByName: string;
+  receiptNumber: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface RestockRequest {
+  id: string;
+  branchId: string;
+  branchName: string;
+  productId: string;
+  productName: string;
+  currentStock: number;
+  requestedQty: number;
+  note?: string;
+  requestedById: string;
+  requestedByName: string;
+  requestedAt: string;
+  status: 'Pending' | 'Approved' | 'Declined';
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
+export interface ItemRequest {
+  id: string;
+  branchId: string;
+  itemName: string;
+  customerPhone?: string;
+  note?: string;
+  requestedById: string;
+  requestedByName: string;
+  createdAt: string;
+  status: 'Open' | 'Ordered' | 'Stocked';
+  updatedAt?: string;
+}
+
+export interface StockCountLine {
+  productId: string;
+  productName: string;
+  category: string;
+  systemStock: number;
+  countedStock: number;
+  variance: number;
+}
+
+export interface StockCount {
+  id: string;
+  branchId: string;
+  branchName: string;
+  category: string;
+  countedById: string;
+  countedByName: string;
+  createdAt: string;
+  lines: StockCountLine[];
+  status: 'Submitted' | 'Accepted' | 'Rejected';
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
+export interface HandoverNote {
+  id: string;
+  branchId: string;
+  authorId: string;
+  authorName: string;
+  authorRole: WorkerRole;
+  note: string;
+  createdAt: string;
+}
+
+export type ActivityLogType =
+  | 'sale'
+  | 'void'
+  | 'refund'
+  | 'shift'
+  | 'cash_movement'
+  | 'stock'
+  | 'credit'
+  | 'security';
+
+export interface ActivityLogEntry {
+  id: string;
+  branchId: string;
+  branchName?: string;
+  type: ActivityLogType;
+  actorId: string;
+  actorName: string;
+  actorRole: WorkerRole;
+  summary: string;
+  details?: string;
   createdAt: string;
 }
 
@@ -174,6 +417,18 @@ export interface StoreWorkspace {
   expenses?: ExpenseRecord[];
   heldCarts: HeldCart[];
   receiptCounter: number;
+  shifts?: Shift[];
+  cashMovements?: CashMovement[];
+  approvals?: ApprovalRequest[];
+  customers?: Customer[];
+  creditEntries?: CreditEntry[];
+  creditRepayments?: CreditRepayment[];
+  restockRequests?: RestockRequest[];
+  itemRequests?: ItemRequest[];
+  stockCounts?: StockCount[];
+  handoverNotes?: HandoverNote[];
+  activityLog?: ActivityLogEntry[];
+  offlineQueue?: SaleRecord[];
 }
 
 export type AppTheme = 'dark' | 'midnight' | 'light';

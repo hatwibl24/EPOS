@@ -1,8 +1,9 @@
-import React, { useMemo, useRef } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Printer, X } from 'lucide-react';
+import { Check, Copy, MessageSquare, Printer, Share2, X } from 'lucide-react';
 import { Branch, SaleRecord } from '../types/pos';
 import { formatCurrency, formatDateTime, formatDayDate, formatTime } from '../utils/format';
+import { getSaleNetTotal, getSaleRefundedTotal } from '../utils/posStoreHelpers';
 
 interface ReceiptModalProps {
   sale: SaleRecord | null;
@@ -13,6 +14,7 @@ interface ReceiptModalProps {
   vatEnabled?: boolean;
   vatRate?: number;
   primaryButtonLabel?: string;
+  onRequestVoidOrRefund?: (sale: SaleRecord) => void;
   onClose: () => void;
 }
 
@@ -51,16 +53,26 @@ function buildReceiptHtml(
   }
 ): string {
   const paymentDisplay =
-    sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
+    sale.splitPayments && sale.splitPayments.length > 1
+      ? sale.splitPayments
+          .map((sp) =>
+            sp.method === 'Mobile Money' && sp.mobileMoneyProvider
+              ? `${sp.mobileMoneyProvider}: ${formatCurrency(sp.amount, currency)}`
+              : `${sp.method}: ${formatCurrency(sp.amount, currency)}`
+          )
+          .join(' | ')
+      : sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
       ? `Mobile Money (${sale.mobileMoneyProvider})`
       : sale.paymentMethod;
   const amountLabel = getAmountPaidLabel(sale.paymentMethod);
   const showContact = options?.showStoreContactOnReceipt ?? true;
   const footerMsg =
     options?.receiptFooterMessage?.trim() || 'Thank you for shopping with us';
+  const netTotal = getSaleNetTotal(sale);
+  const refundedTotal = getSaleRefundedTotal(sale);
   const vatPct = options?.vatEnabled ? Math.max(0, options.vatRate ?? 18) : 0;
   const vatIncluded =
-    vatPct > 0 ? Math.round((sale.totalAmount * vatPct) / (100 + vatPct)) : 0;
+    vatPct > 0 ? Math.round((netTotal * vatPct) / (100 + vatPct)) : 0;
 
   const itemsHtml = sale.items
     .map((item) => {
@@ -178,6 +190,16 @@ function buildReceiptHtml(
           <span class="muted">Payment</span>
           <span class="bold">${escapeHtml(paymentDisplay)}</span>
         </div>
+        ${
+          sale.customerName
+            ? `<div class="row meta-row"><span class="muted">Customer</span><span>${escapeHtml(sale.customerName)}</span></div>`
+            : ''
+        }
+        ${
+          sale.status && sale.status !== 'Completed'
+            ? `<div class="row meta-row"><span class="muted">Status</span><span class="bold">${escapeHtml(sale.status.toUpperCase())}</span></div>`
+            : ''
+        }
       </div>
 
       <div class="section">
@@ -186,12 +208,17 @@ function buildReceiptHtml(
           <span>Amount</span>
         </div>
         ${itemsHtml}
+        ${
+          refundedTotal > 0
+            ? `<div class="row meta-row"><span>Refunded / Voided</span><span class="num bold">-${escapeHtml(formatCurrency(refundedTotal, currency))}</span></div>`
+            : ''
+        }
       </div>
 
       <div class="section">
         <div class="row total-row">
-          <span>Total</span>
-          <span class="num">${escapeHtml(formatCurrency(sale.totalAmount, currency))}</span>
+          <span>${refundedTotal > 0 ? 'Net Total' : 'Total'}</span>
+          <span class="num">${escapeHtml(formatCurrency(netTotal, currency))}</span>
         </div>
         ${
           vatPct > 0
@@ -237,16 +264,20 @@ const ReceiptPaperContent: React.FC<{
   vatRate = 18,
 }) => {
   const paymentDisplay =
-    sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
+    sale.splitPayments && sale.splitPayments.length > 1
+      ? `Split (${sale.splitPayments.map((s) => s.method).join(' + ')})`
+      : sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
       ? `Mobile Money (${sale.mobileMoneyProvider})`
       : sale.paymentMethod;
 
   const amountLabel = getAmountPaidLabel(sale.paymentMethod);
   const footerText =
     receiptFooterMessage?.trim() || 'Thank you for shopping with us';
+  const netTotal = getSaleNetTotal(sale);
+  const refundedTotal = getSaleRefundedTotal(sale);
   const vatPct = vatEnabled ? Math.max(0, vatRate) : 0;
   const vatIncluded =
-    vatPct > 0 ? Math.round((sale.totalAmount * vatPct) / (100 + vatPct)) : 0;
+    vatPct > 0 ? Math.round((netTotal * vatPct) / (100 + vatPct)) : 0;
 
   return (
     <>
@@ -265,6 +296,16 @@ const ReceiptPaperContent: React.FC<{
               </div>
             )}
           </>
+        )}
+        {sale.status === 'Voided' && (
+          <div className="mt-2 inline-block rounded border border-red-600 px-2 py-0.5 text-[10px] font-bold uppercase text-red-700">
+            VOIDED
+          </div>
+        )}
+        {sale.status === 'Partially Refunded' && (
+          <div className="mt-2 inline-block rounded border border-amber-600 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-700">
+            PARTIALLY REFUNDED
+          </div>
         )}
       </div>
 
@@ -291,12 +332,32 @@ const ReceiptPaperContent: React.FC<{
           <span className="text-neutral-600">Cashier</span>
           <span className="text-right">{sale.workerName}</span>
         </div>
+        {sale.customerName && (
+          <div className="flex justify-between gap-2">
+            <span className="text-neutral-600">Customer</span>
+            <span className="text-right font-medium">{sale.customerName}</span>
+          </div>
+        )}
         <div className="flex justify-between gap-2">
           <span className="text-neutral-600">Payment</span>
           <span className="font-medium text-neutral-900 text-right">
             {paymentDisplay}
           </span>
         </div>
+        {sale.splitPayments && sale.splitPayments.length > 1 && (
+          <div className="pt-1 space-y-0.5 text-[10px] text-neutral-600">
+            {sale.splitPayments.map((sp, idx) => (
+              <div key={`${sp.method}-${idx}`} className="flex justify-between">
+                <span>
+                  · {sp.mobileMoneyProvider ? `${sp.method} (${sp.mobileMoneyProvider})` : sp.method}
+                </span>
+                <span className="tabular-nums">
+                  {formatCurrency(sp.amount, currency)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="border-b border-dashed border-neutral-300 pb-3.5 mb-3.5">
@@ -322,12 +383,31 @@ const ReceiptPaperContent: React.FC<{
             </div>
           ))}
         </div>
+
+        {(sale.refunds?.length ?? 0) > 0 && (
+          <div className="mt-3 pt-2.5 border-t border-dashed border-neutral-300 space-y-1.5 text-[11px] text-red-700">
+            <div className="text-[10px] font-bold uppercase">Refunds / Voids</div>
+            {sale.refunds!.map((rf) => (
+              <div key={rf.id} className="space-y-0.5">
+                <div className="flex justify-between font-semibold">
+                  <span>{rf.reason}</span>
+                  <span className="tabular-nums">
+                    -{formatCurrency(rf.totalRefunded, currency)}
+                  </span>
+                </div>
+                <div className="text-[10px] text-neutral-600">
+                  Approved by {rf.approvedByName} · {rf.method}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="space-y-1.5 border-b border-dashed border-neutral-300 pb-3.5 mb-3.5 tabular-nums">
         <div className="flex justify-between text-sm font-bold text-black">
-          <span>Total</span>
-          <span>{formatCurrency(sale.totalAmount, currency)}</span>
+          <span>{refundedTotal > 0 ? 'Net Total' : 'Total'}</span>
+          <span>{formatCurrency(netTotal, currency)}</span>
         </div>
         {vatPct > 0 && (
           <div className="flex justify-between text-[11px] text-neutral-600">
@@ -361,9 +441,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   vatEnabled = false,
   vatRate = 18,
   primaryButtonLabel = 'New Sale',
+  onRequestVoidOrRefund,
   onClose,
 }) => {
   const printFrameRef = useRef<HTMLIFrameElement>(null);
+  const [copied, setCopied] = useState(false);
 
   const printableHtml = useMemo(() => {
     if (!sale) return '';
@@ -383,6 +465,22 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     vatRate,
   ]);
 
+  const plainShareText = useMemo(() => {
+    if (!sale) return '';
+    const netTotal = getSaleNetTotal(sale);
+    const lines = [
+      `${sale.branchName} · Receipt ${sale.receiptNumber}`,
+      `${formatDateTime(sale.createdAt)}`,
+      ...sale.items.map(
+        (i) => `- ${i.name} x${i.quantity}: ${formatCurrency(i.subtotal, currency)}`
+      ),
+      `Total: ${formatCurrency(netTotal, currency)}`,
+      sale.status && sale.status !== 'Completed' ? `Status: ${sale.status}` : '',
+      receiptFooterMessage?.trim() || 'Thank you for shopping with us!',
+    ].filter(Boolean);
+    return lines.join('\n');
+  }, [sale, currency, receiptFooterMessage]);
+
   if (!sale) return null;
 
   const handlePrint = () => {
@@ -399,10 +497,25 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     window.print();
   };
 
+  const handleCopyText = async () => {
+    try {
+      await navigator.clipboard?.writeText(plainShareText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Ignore clipboard restriction
+    }
+  };
+
   const paymentSummary =
-    sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
+    sale.splitPayments && sale.splitPayments.length > 1
+      ? `Split (${sale.splitPayments.map((s) => s.method).join(' + ')})`
+      : sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
       ? `Mobile Money (${sale.mobileMoneyProvider})`
       : sale.paymentMethod;
+
+  const whatsappHref = `https://wa.me/?text=${encodeURIComponent(plainShareText)}`;
+  const smsHref = `sms:?body=${encodeURIComponent(plainShareText)}`;
 
   return (
     <>
@@ -414,14 +527,31 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       >
         <div className="w-full max-w-md rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden flex flex-col max-h-[92vh]">
           <div className="flex items-center justify-between px-6 py-4 border-b border-white/[0.08] shrink-0">
-            <div>
-              <h2
-                id="receipt-modal-title"
-                className="text-sm font-semibold text-white"
-              >
-                Receipt {sale.receiptNumber}
-              </h2>
-              <p className="text-xs text-[#86868B] mt-0.5 tabular-nums">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  id="receipt-modal-title"
+                  className="text-sm font-semibold text-white"
+                >
+                  Receipt {sale.receiptNumber}
+                </h2>
+                {sale.status === 'Voided' && (
+                  <span className="rounded-md bg-[#FF453A]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#FF453A]">
+                    VOIDED
+                  </span>
+                )}
+                {sale.status === 'Partially Refunded' && (
+                  <span className="rounded-md bg-[#FF9F0A]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#FF9F0A]">
+                    REFUNDED
+                  </span>
+                )}
+                {sale.offlineQueued && (
+                  <span className="rounded-md bg-[#FF9F0A]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#FF9F0A]">
+                    Offline · Queued
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#86868B] mt-0.5 tabular-nums truncate">
                 {paymentSummary} · {formatDateTime(sale.createdAt)}
               </p>
             </div>
@@ -429,7 +559,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close receipt"
-              className="rounded-full p-1.5 text-[#86868B] hover:bg-white/[0.08] hover:text-white transition-colors"
+              className="rounded-full p-1.5 text-[#86868B] hover:bg-white/[0.08] hover:text-white transition-colors shrink-0"
             >
               <X className="h-4 w-4" />
             </button>
@@ -450,22 +580,69 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 px-4 sm:px-6 py-4 border-t border-white/[0.08] bg-[#1C1C1E] shrink-0">
-            <button
-              type="button"
-              onClick={handlePrint}
-              className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.08] px-3 sm:px-4 py-2.5 text-sm font-medium text-white hover:bg-white/[0.14] transition-colors whitespace-nowrap"
-            >
-              <Printer className="h-4 w-4" />
-              Print Receipt
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 min-h-[42px] inline-flex items-center justify-center rounded-xl bg-[#0A84FF] px-3 sm:px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0077ED] transition-colors whitespace-nowrap"
-            >
-              {primaryButtonLabel}
-            </button>
+          <div className="px-4 sm:px-6 pt-3 pb-4 border-t border-white/[0.08] bg-[#1C1C1E] space-y-2.5 shrink-0">
+            <div className="flex items-center justify-center gap-2 text-xs">
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[#30D158] hover:bg-white/[0.08] whitespace-nowrap"
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                WhatsApp
+              </a>
+              <a
+                href={smsHref}
+                className="flex-1 min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[#0A84FF] hover:bg-white/[0.08] whitespace-nowrap"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                SMS
+              </a>
+              <button
+                type="button"
+                onClick={handleCopyText}
+                className="flex-1 min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[#A1A1A6] hover:text-white hover:bg-white/[0.08] whitespace-nowrap"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#30D158]" />
+                    Copied
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    Copy
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+              {onRequestVoidOrRefund && sale.status !== 'Voided' && (
+                <button
+                  type="button"
+                  onClick={() => onRequestVoidOrRefund(sale)}
+                  className="min-h-[42px] inline-flex items-center justify-center rounded-xl border border-[#FF453A]/35 bg-[#FF453A]/10 px-3 sm:px-3.5 py-2.5 text-xs sm:text-sm font-medium text-[#FF453A] hover:bg-[#FF453A]/20 transition-colors whitespace-nowrap"
+                >
+                  Void / Refund
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handlePrint}
+                className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl bg-white/[0.08] px-3 sm:px-4 py-2.5 text-sm font-medium text-white hover:bg-white/[0.14] transition-colors whitespace-nowrap"
+              >
+                <Printer className="h-4 w-4" />
+                Print Receipt
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex-1 min-h-[42px] inline-flex items-center justify-center rounded-xl bg-[#0A84FF] px-3 sm:px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#0077ED] transition-colors whitespace-nowrap"
+              >
+                {primaryButtonLabel}
+              </button>
+            </div>
           </div>
         </div>
       </div>

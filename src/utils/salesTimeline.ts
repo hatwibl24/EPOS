@@ -1,5 +1,6 @@
 import { SaleRecord } from '../types/pos';
 import { formatDayDate } from './format';
+import { getSaleNetTotal } from './posStoreHelpers';
 
 export interface TimelineSaleEntry {
   sale: SaleRecord;
@@ -86,17 +87,18 @@ function buildDayGroupsFromEntries<T extends TimelineSaleEntry>(
   >();
 
   for (const row of entries) {
+    const netAmount = getSaleNetTotal(row.entry.sale);
     const existing = map.get(row.dayKey);
     if (existing) {
       existing.items.push(row.entry);
-      existing.totalAmount += row.entry.sale.totalAmount;
+      existing.totalAmount += netAmount;
     } else {
       map.set(row.dayKey, {
         dayKey: row.dayKey,
         dayDiff: row.dayDiff,
         date: row.date,
         items: [row.entry],
-        totalAmount: row.entry.sale.totalAmount,
+        totalAmount: netAmount,
       });
     }
   }

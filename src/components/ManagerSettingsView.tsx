@@ -54,11 +54,16 @@ interface ManagerSettingsViewProps {
       vatRate?: number;
     }
   ) => void;
+  onUpdateStoreHardwareSetup?: (
+    storeId: string,
+    patch: {
+      cameraBarcodeScanner?: boolean;
+      thermalPrinter?: boolean;
+    }
+  ) => void;
   onUpdateManagerSecurity?: (patch: {
     email?: string;
     pin?: string;
-    allowCashierDiscounts?: boolean;
-    requireManagerPinToVoid?: boolean;
   }) => void;
   onResetDemoData: () => void;
   onDeleteStore?: (storeId: string) => void;
@@ -179,6 +184,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
   onUpdateStorePaymentMethods,
   onUpdateStoreDetails,
   onUpdateStoreCheckoutRules,
+  onUpdateStoreHardwareSetup,
   onUpdateManagerSecurity,
   onResetDemoData,
   onDeleteStore,
@@ -213,6 +219,9 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
   const [vatRateDraft, setVatRateDraft] = useState(
     String(storeConfig.vatRate ?? 18)
   );
+  const [cameraScannerDraft, setCameraScannerDraft] = useState(
+    storeConfig.hardwareSetup?.cameraBarcodeScanner ?? true
+  );
 
   // Card 3 state (Manager Account & Security)
   const [emailDraft, setEmailDraft] = useState(manager.contact);
@@ -226,12 +235,6 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
-  const [allowDiscountsDraft, setAllowDiscountsDraft] = useState(
-    Boolean(storeConfig.allowCashierDiscounts)
-  );
-  const [requireVoidPinDraft, setRequireVoidPinDraft] = useState(
-    storeConfig.requireManagerPinToVoid ?? true
-  );
 
   // Card 5 state (Danger Zone)
   const [confirmResetDemo, setConfirmResetDemo] = useState(false);
@@ -263,9 +266,8 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
     setLowStockDraft(String(storeConfig.lowStockThresholdDefault ?? 5));
     setVatEnabledDraft(Boolean(storeConfig.vatEnabled));
     setVatRateDraft(String(storeConfig.vatRate ?? 18));
+    setCameraScannerDraft(storeConfig.hardwareSetup?.cameraBarcodeScanner ?? true);
 
-    setAllowDiscountsDraft(Boolean(storeConfig.allowCashierDiscounts));
-    setRequireVoidPinDraft(storeConfig.requireManagerPinToVoid ?? true);
     setDeleteTargetStoreId(activeStoreId);
     setShowDeleteModal(false);
   }, [activeStoreId, storeConfig, primaryBranchPhone]);
@@ -726,6 +728,38 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
             )}
           </div>
 
+          <div className="rounded-xl border border-white/[0.08] bg-black/30 p-4">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <label
+                  htmlFor="toggle-camera-scanner"
+                  className="text-xs sm:text-sm font-medium text-white cursor-pointer block"
+                >
+                  Camera Barcode Scanner
+                </label>
+                <p className="text-[11px] text-[#86868B] mt-0.5">
+                  Show camera Scan buttons on till and stock tools (USB/Bluetooth scanners always work)
+                </p>
+              </div>
+              <ToggleSwitch
+                id="toggle-camera-scanner"
+                ariaLabel="Enable camera barcode scanner"
+                checked={cameraScannerDraft}
+                onChange={(next) => {
+                  setCameraScannerDraft(next);
+                  onUpdateStoreHardwareSetup?.(activeStoreId, {
+                    cameraBarcodeScanner: next,
+                  });
+                  showSaved(
+                    next
+                      ? 'Camera barcode scanner enabled'
+                      : 'Camera barcode scanner hidden'
+                  );
+                }}
+              />
+            </div>
+          </div>
+
           <div className="flex justify-end pt-1">
             <button
               type="submit"
@@ -745,7 +779,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
               Manager Account &amp; Security
             </h2>
             <p className="text-xs text-[#86868B] mt-0.5">
-              Sign-in email, manager override PIN, and cashier register permissions
+              Sign-in email and manager override PIN
             </p>
           </div>
           <ShieldCheck
@@ -809,7 +843,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
             Manager Override PIN
           </label>
           <p className="text-[11px] text-[#86868B]">
-            Required when cashiers request approval for voids, refunds, or discounts
+            Required when cashiers request approval for voids or refunds. Voids and refunds always require a manager or assistant manager PIN.
           </p>
           <div className="flex flex-col sm:flex-row gap-2.5">
             <div className="relative flex-1 sm:max-w-[220px]">
@@ -857,52 +891,6 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
             </p>
           )}
         </form>
-
-        {/* Cashier Permissions */}
-        <div className="pt-4 border-t border-white/[0.08] space-y-3">
-          <h3 className="text-xs font-semibold text-[#A1A1A6]">
-            Cashier Permissions
-          </h3>
-          <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.08] bg-black/30 px-4">
-            <div className="flex items-center justify-between gap-4 py-3">
-              <label
-                htmlFor="toggle-cashier-discounts"
-                className="text-xs sm:text-sm text-white cursor-pointer"
-              >
-                Allow cashiers to apply item discounts
-              </label>
-              <ToggleSwitch
-                id="toggle-cashier-discounts"
-                ariaLabel="Allow cashiers to apply item discounts"
-                checked={allowDiscountsDraft}
-                onChange={(next) => {
-                  setAllowDiscountsDraft(next);
-                  onUpdateManagerSecurity?.({ allowCashierDiscounts: next });
-                  showSaved('Cashier discount permission updated');
-                }}
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-4 py-3">
-              <label
-                htmlFor="toggle-void-pin"
-                className="text-xs sm:text-sm text-white cursor-pointer"
-              >
-                Require manager PIN to void a sale
-              </label>
-              <ToggleSwitch
-                id="toggle-void-pin"
-                ariaLabel="Require manager PIN to void a sale"
-                checked={requireVoidPinDraft}
-                onChange={(next) => {
-                  setRequireVoidPinDraft(next);
-                  onUpdateManagerSecurity?.({ requireManagerPinToVoid: next });
-                  showSaved('Void authorization rule updated');
-                }}
-              />
-            </div>
-          </div>
-        </div>
       </div>
 
       {/* Card 4: Appearance (iPhone / TikTok Style Visual Preview Cards) */}

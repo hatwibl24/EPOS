@@ -8,6 +8,7 @@ import {
   formatTime,
 } from '../utils/format';
 import { buildSalesTimeline, SalesDayGroup } from '../utils/salesTimeline';
+import { getSaleNetTotal } from '../utils/posStoreHelpers';
 
 export interface SalesTimelineItem {
   sale: SaleRecord;
@@ -70,6 +71,14 @@ export const SalesTimelineSection: React.FC<SalesTimelineSectionProps> = ({
       <div className="md:hidden grid grid-cols-2 gap-2.5">
         {dayGroup.items.map(({ sale, storeLabel }) => {
           const totalQty = sale.items.reduce((sum, i) => sum + i.quantity, 0);
+          const net = getSaleNetTotal(sale);
+          const isVoided = sale.status === 'Voided';
+          const isPartial = sale.status === 'Partially Refunded';
+          const payLabel = sale.splitPayments?.length
+            ? 'Split'
+            : sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
+            ? sale.mobileMoneyProvider.replace(' Money', '')
+            : sale.paymentMethod;
           return (
             <button
               key={sale.id}
@@ -90,9 +99,26 @@ export const SalesTimelineSection: React.FC<SalesTimelineSectionProps> = ({
                 {formatDayDate(sale.createdAt)}
               </p>
 
-              <p className="font-mono text-sm font-semibold text-white tabular-nums truncate">
-                {formatCurrency(sale.totalAmount, currency)}
-              </p>
+              <div className="flex items-center justify-between gap-1">
+                <p
+                  className={`font-mono text-sm font-semibold tabular-nums truncate ${
+                    isVoided ? 'text-[#86868B] line-through' : 'text-white'
+                  }`}
+                >
+                  {formatCurrency(net, currency)}
+                </p>
+                {(isVoided || isPartial) && (
+                  <span
+                    className={`rounded px-1 py-0.5 text-[9px] font-semibold shrink-0 ${
+                      isVoided
+                        ? 'bg-[#FF453A]/20 text-[#FF453A]'
+                        : 'bg-[#FF9F0A]/20 text-[#FF9F0A]'
+                    }`}
+                  >
+                    {isVoided ? 'VOID' : 'REFUND'}
+                  </span>
+                )}
+              </div>
 
               <p className="text-[11px] text-[#A1A1A6] truncate">
                 {totalQty} {totalQty === 1 ? 'item' : 'items'} ·{' '}
@@ -104,11 +130,7 @@ export const SalesTimelineSection: React.FC<SalesTimelineSectionProps> = ({
                   {sale.workerName}
                   {showStoreColumn && storeLabel ? ` · ${storeLabel}` : ''}
                 </span>
-                <span className="shrink-0 text-[#F5F5F7]">
-                  {sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
-                    ? sale.mobileMoneyProvider.replace(' Money', '')
-                    : sale.paymentMethod}
-                </span>
+                <span className="shrink-0 text-[#F5F5F7]">{payLabel}</span>
               </div>
             </button>
           );
@@ -139,6 +161,15 @@ export const SalesTimelineSection: React.FC<SalesTimelineSectionProps> = ({
                   (sum, i) => sum + i.quantity,
                   0
                 );
+                const net = getSaleNetTotal(sale);
+                const isVoided = sale.status === 'Voided';
+                const isPartial = sale.status === 'Partially Refunded';
+                const payText = sale.splitPayments?.length
+                  ? `Split (${sale.splitPayments.map((sp) => sp.method).join(' + ')})`
+                  : sale.paymentMethod === 'Mobile Money' &&
+                    sale.mobileMoneyProvider
+                  ? `Mobile Money (${sale.mobileMoneyProvider})`
+                  : sale.paymentMethod;
                 return (
                   <tr
                     key={sale.id}
@@ -146,7 +177,19 @@ export const SalesTimelineSection: React.FC<SalesTimelineSectionProps> = ({
                     className="hover:bg-white/[0.03] cursor-pointer transition-colors"
                   >
                     <td className="py-3.5 px-6 font-mono text-xs font-medium text-white whitespace-nowrap">
-                      {sale.receiptNumber}
+                      <div className="flex items-center gap-1.5">
+                        <span>{sale.receiptNumber}</span>
+                        {isVoided && (
+                          <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold bg-[#FF453A]/20 text-[#FF453A]">
+                            VOIDED
+                          </span>
+                        )}
+                        {isPartial && (
+                          <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold bg-[#FF9F0A]/20 text-[#FF9F0A]">
+                            PARTIAL
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3.5 px-3 text-xs text-[#A1A1A6] tabular-nums whitespace-nowrap">
                       {formatDateTime(sale.createdAt)}
@@ -164,13 +207,14 @@ export const SalesTimelineSection: React.FC<SalesTimelineSectionProps> = ({
                       {sale.items.map((i) => i.name).join(', ')})
                     </td>
                     <td className="py-3.5 px-3 text-xs text-[#A1A1A6] whitespace-nowrap">
-                      {sale.paymentMethod === 'Mobile Money' &&
-                      sale.mobileMoneyProvider
-                        ? `Mobile Money (${sale.mobileMoneyProvider})`
-                        : sale.paymentMethod}
+                      {payText}
                     </td>
-                    <td className="py-3.5 px-4 text-right font-mono font-medium text-white tabular-nums whitespace-nowrap">
-                      {formatCurrency(sale.totalAmount, currency)}
+                    <td
+                      className={`py-3.5 px-4 text-right font-mono font-medium tabular-nums whitespace-nowrap ${
+                        isVoided ? 'text-[#86868B] line-through' : 'text-white'
+                      }`}
+                    >
+                      {formatCurrency(net, currency)}
                     </td>
                     <td className="py-3.5 px-6 text-right">
                       <button

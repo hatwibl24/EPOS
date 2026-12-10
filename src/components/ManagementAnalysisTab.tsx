@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ActivityLogType,
   ExpenseCategory,
   ExpenseRecord,
   ExpenseSource,
@@ -17,10 +18,14 @@ import {
 import {
   formatCurrency,
   formatDateTime,
+  formatShortDayDateTime,
   isSameDay,
 } from '../utils/format';
 import { ReceiptModal } from './ReceiptModal';
 import {
+  getSaleCostTotal,
+  getSaleNetTotal,
+  getSalePaymentAllocations,
   resolveCanonicalStaffId,
   sortSalesNewestFirst,
 } from '../utils/posStoreHelpers';
@@ -108,6 +113,10 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
   const [inspectedReceipt, setInspectedReceipt] = useState<SaleRecord | null>(
     null
   );
+  const [activityTypeFilter, setActivityTypeFilter] = useState<
+    'all' | ActivityLogType
+  >('all');
+  const [activitySearch, setActivitySearch] = useState('');
 
   // Fallback local expenses state when parent callback is not wired
   const [localExpensesByStore, setLocalExpensesByStore] = useState<
@@ -149,27 +158,25 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
       const periodSales = st.sales.filter((s) =>
         isWithinAnalysisDateRange(s.createdAt, dateRange)
       );
-      const periodRevenue = periodSales.reduce(
-        (sum, s) => sum + s.totalAmount,
-        0
-      );
-      const cashInRange = periodSales
-        .filter((s) => s.paymentMethod === 'Cash')
-        .reduce((sum, s) => sum + s.totalAmount, 0);
-      const momoInRange = periodSales
-        .filter((s) => s.paymentMethod === 'Mobile Money')
-        .reduce((sum, s) => sum + s.totalAmount, 0);
+      let periodRevenue = 0;
+      let cashInRange = 0;
+      let momoInRange = 0;
 
       const productById = new Map(st.products.map((p) => [p.id, p]));
-      const productByName = new Map(
-        st.products.map((p) => [p.name.trim().toLowerCase(), p])
-      );
 
       let totalCostOfSales = 0;
-      let totalTrackedRevenue = 0;
       let mismatchCount = 0;
 
       for (const sale of periodSales) {
+        if (sale.status === 'Voided') continue;
+        const net = getSaleNetTotal(sale);
+        const allocs = getSalePaymentAllocations(sale);
+        periodRevenue += net;
+        for (const sp of allocs) {
+          if (sp.method === 'Cash') cashInRange += sp.amount;
+          else if (sp.method === 'Mobile Money') momoInRange += sp.amount;
+        }
+
         const expectedChange = Math.max(
           0,
           sale.amountTendered - sale.totalAmount
@@ -180,21 +187,12 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         ) {
           mismatchCount += 1;
         }
-        for (const item of sale.items) {
-          const prod =
-            (item.productId ? productById.get(item.productId) : undefined) ??
-            productByName.get(item.name.trim().toLowerCase());
-          const estimatedUnitCost = prod
-            ? prod.costPrice
-            : Math.round(item.unitPrice * 0.78);
-          totalCostOfSales += estimatedUnitCost * item.quantity;
-          totalTrackedRevenue += item.subtotal;
-        }
+        totalCostOfSales += getSaleCostTotal(sale, productById);
       }
 
       const estGrossProfit = Math.max(
         0,
-        totalTrackedRevenue - totalCostOfSales
+        periodRevenue - totalCostOfSales
       );
       const storeExpensesList = getStoreExpensesForRange(st);
       const periodExpenses = storeExpensesList.reduce(
@@ -284,26 +282,37 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
     let mtn = 0;
     let airtel = 0;
     let card = 0;
+    let credit = 0;
     for (const st of stores) {
       for (const sale of st.sales) {
         if (!isWithinAnalysisDateRange(sale.createdAt, dateRange)) continue;
-        if (sale.paymentMethod === 'Cash') {
-          cash += sale.totalAmount;
-        } else if (sale.paymentMethod === 'Card') {
-          card += sale.totalAmount;
-        } else if (sale.mobileMoneyProvider === 'MTN MoMo') {
-          mtn += sale.totalAmount;
-        } else if (sale.mobileMoneyProvider === 'Airtel Money') {
-          airtel += sale.totalAmount;
+        const allocs = getSalePaymentAllocations(sale);
+        for (const sp of allocs) {
+          if (sp.method === 'Cash') cash += sp.amount;
+          else if (sp.method === 'Card') card += sp.amount;
+          else if (sp.method === 'Credit') credit += sp.amount;
+          else if (sp.method === 'Mobile Money') {
+            if (
+              sp.mobileMoneyProvider === 'Airtel Money' ||
+              (!sp.mobileMoneyProvider && sale.mobileMoneyProvider === 'Airtel Money')
+            ) {
+              airtel += sp.amount;
+            } else {
+              mtn += sp.amount;
+            }
+          }
         }
       }
     }
-    const grandTotal = cash + mtn + airtel + card;
+    const grandTotal = cash + mtn + airtel + card + credit;
     const rows = [
       { id: 'cash', label: 'Cash', amount: cash, color: '#30D158' },
       { id: 'mtn', label: 'MTN MoMo', amount: mtn, color: '#FFCC00' },
       { id: 'airtel', label: 'Airtel', amount: airtel, color: '#FF453A' },
       { id: 'card', label: 'Bank Card', amount: card, color: '#0A84FF' },
+      ...(credit > 0
+        ? [{ id: 'credit', label: 'Credit', amount: credit, color: '#FF9F0A' }]
+        : []),
     ];
     return rows.map((row) => ({
       ...row,
@@ -324,6 +333,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
       );
       for (const sale of st.sales) {
         if (!isWithinAnalysisDateRange(sale.createdAt, dateRange)) continue;
+        if (sale.status === 'Voided') continue;
         for (const item of sale.items) {
           const cat =
             (item.productId ? catById.get(item.productId) : undefined) ??
@@ -370,12 +380,42 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
           revenue: 0,
         };
         prev.sales += 1;
-        prev.revenue += sale.totalAmount;
+        prev.revenue += getSaleNetTotal(sale);
         map.set(k, prev);
       }
     }
     return Array.from(map.values()).sort((a, b) => b.revenue - a.revenue);
   }, [stores, dateRange]);
+
+  const filteredActivityLogs = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    return stores
+      .flatMap((st) =>
+        (st.activityLog ?? []).map((entry) => ({
+          ...entry,
+          storeName: st.storeConfig.storeName,
+        }))
+      )
+      .filter((entry) => {
+        if (!isWithinAnalysisDateRange(entry.createdAt, dateRange)) return false;
+        if (
+          activityTypeFilter !== 'all' &&
+          entry.type !== activityTypeFilter
+        ) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          entry.summary.toLowerCase().includes(q) ||
+          entry.actorName.toLowerCase().includes(q) ||
+          (entry.branchName ?? '').toLowerCase().includes(q)
+        );
+      })
+      .sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+  }, [stores, dateRange, activityTypeFilter, activitySearch]);
 
   // Slow-Moving / Dead Stock: up to 5 in-stock products with lowest units sold in selected dateRange
   const slowMovingStock = useMemo(() => {
@@ -395,6 +435,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
 
       for (const sale of st.sales) {
         if (!isWithinAnalysisDateRange(sale.createdAt, dateRange)) continue;
+        if (sale.status === 'Voided') continue;
         for (const item of sale.items) {
           if (item.productId) {
             unitsByProductId.set(
@@ -587,19 +628,27 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
       const isBalanced =
         sale.amountTendered >= sale.totalAmount &&
         Math.abs(expectedChange - sale.changeDue) <= 1;
+      const allocs = getSalePaymentAllocations(sale);
+      const netCashCol = allocs
+        .filter((sp) => sp.method === 'Cash')
+        .reduce((s, sp) => s + sp.amount, 0);
+      const momoCol = allocs
+        .filter((sp) => sp.method === 'Mobile Money')
+        .reduce((s, sp) => s + sp.amount, 0);
 
       return {
         sale,
         isBalanced,
         cashTenderedCol:
-          sale.paymentMethod === 'Cash' ? sale.amountTendered : 0,
-        changeGivenCol: sale.paymentMethod === 'Cash' ? sale.changeDue : 0,
-        netCashCol: sale.paymentMethod === 'Cash' ? sale.totalAmount : 0,
-        momoCol: sale.paymentMethod === 'Mobile Money' ? sale.totalAmount : 0,
+          netCashCol > 0 ? sale.amountTendered : 0,
+        changeGivenCol: netCashCol > 0 ? sale.changeDue : 0,
+        netCashCol,
+        momoCol,
       };
     });
 
     for (const sale of periodSales) {
+      if (sale.status === 'Voided') continue;
       const expectedChange = Math.max(0, sale.amountTendered - sale.totalAmount);
       if (
         sale.amountTendered < sale.totalAmount ||
@@ -608,18 +657,24 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         mismatchCount += 1;
       }
 
-      if (sale.paymentMethod === 'Cash') {
-        cashSalesTotal += sale.totalAmount;
+      const allocs = getSalePaymentAllocations(sale);
+      let saleCash = 0;
+      let saleMomo = 0;
+      for (const sp of allocs) {
+        if (sp.method === 'Cash') {
+          cashSalesTotal += sp.amount;
+          saleCash += sp.amount;
+        } else if (sp.method === 'Mobile Money') {
+          saleMomo += sp.amount;
+          const prov = sp.mobileMoneyProvider ?? sale.mobileMoneyProvider;
+          if (prov === 'MTN MoMo') mtnTotal += sp.amount;
+          else if (prov === 'Airtel Money') airtelTotal += sp.amount;
+          else otherMomoTotal += sp.amount;
+        }
+      }
+      if (saleCash > 0) {
         cashTenderedSum += sale.amountTendered;
         changeGivenSum += sale.changeDue;
-      } else if (sale.paymentMethod === 'Mobile Money') {
-        if (sale.mobileMoneyProvider === 'MTN MoMo') {
-          mtnTotal += sale.totalAmount;
-        } else if (sale.mobileMoneyProvider === 'Airtel Money') {
-          airtelTotal += sale.totalAmount;
-        } else {
-          otherMomoTotal += sale.totalAmount;
-        }
       }
 
       const canonicalId = resolveCanonicalStaffId(
@@ -642,13 +697,14 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
       };
 
       workerEntry.receiptCount += 1;
-      workerEntry.totalRevenue += sale.totalAmount;
-      if (sale.paymentMethod === 'Cash') {
+      workerEntry.totalRevenue += getSaleNetTotal(sale);
+      if (saleCash > 0) {
         workerEntry.cashTendered += sale.amountTendered;
         workerEntry.changeGiven += sale.changeDue;
-        workerEntry.netCashInDrawer += sale.totalAmount;
-      } else if (sale.paymentMethod === 'Mobile Money') {
-        workerEntry.momoCollected += sale.totalAmount;
+        workerEntry.netCashInDrawer += saleCash;
+      }
+      if (saleMomo > 0) {
+        workerEntry.momoCollected += saleMomo;
       }
       staffMap.set(canonicalId, workerEntry);
 
@@ -665,17 +721,14 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
             createdAt: sale.createdAt,
           });
         }
-        const prod =
-          (item.productId ? prodById.get(item.productId) : undefined) ??
-          prodByName.get(item.name.trim().toLowerCase());
-        const unitCost = prod
-          ? prod.costPrice
-          : Math.round(item.unitPrice * 0.78);
-        totalCostOfGoods += unitCost * item.quantity;
       });
+      totalCostOfGoods += getSaleCostTotal(sale, prodById);
     }
 
-    const totalRevenue = periodSales.reduce((sum, s) => sum + s.totalAmount, 0);
+    const totalRevenue = periodSales.reduce(
+      (sum, s) => sum + getSaleNetTotal(s),
+      0
+    );
     const grossProfit = Math.max(0, totalRevenue - totalCostOfGoods);
     const momoTotal = mtnTotal + airtelTotal + otherMomoTotal;
 
@@ -685,7 +738,7 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
         changeGiven: acc.changeGiven + r.changeGivenCol,
         netCash: acc.netCash + r.netCashCol,
         momo: acc.momo + r.momoCol,
-        total: acc.total + r.sale.totalAmount,
+        total: acc.total + getSaleNetTotal(r.sale),
       }),
       { cashTendered: 0, changeGiven: 0, netCash: 0, momo: 0, total: 0 }
     );
@@ -1753,6 +1806,84 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
           )}
         </section>
       </div>
+
+      {/* Filterable Activity Log */}
+      <section
+        aria-label="Store Activity Log"
+        className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden"
+      >
+        <div className="px-4 sm:px-6 py-4 border-b border-white/[0.06] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-display font-semibold text-white">
+              Activity &amp; Audit Log
+            </h2>
+            <p className="text-xs text-[#86868B] mt-0.5">
+              Voids, shifts, cash drops, stock counts, and credit collections
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={activitySearch}
+              onChange={(e) => setActivitySearch(e.target.value)}
+              placeholder="Search staff or summary..."
+              aria-label="Search activity log"
+              className="rounded-xl bg-black border border-white/[0.1] px-3 py-1.5 text-xs text-white placeholder:text-[#6E6E73]"
+            />
+            <select
+              aria-label="Filter activity log by event type"
+              value={activityTypeFilter}
+              onChange={(e) =>
+                setActivityTypeFilter(
+                  e.target.value as 'all' | ActivityLogType
+                )
+              }
+              className="rounded-xl bg-black border border-white/[0.1] px-3 py-1.5 text-xs text-white"
+            >
+              <option value="all">All Events</option>
+              <option value="void">Voids</option>
+              <option value="refund">Refunds</option>
+              <option value="shift">Shifts</option>
+              <option value="cash_movement">Cash Movements</option>
+              <option value="stock">Stock</option>
+              <option value="credit">Credit</option>
+              <option value="sale">Sales</option>
+            </select>
+          </div>
+        </div>
+        {filteredActivityLogs.length === 0 ? (
+          <p className="p-6 text-center text-xs text-[#86868B]">
+            No activity matches the selected filters.
+          </p>
+        ) : (
+          <div className="divide-y divide-white/[0.06] max-h-96 overflow-y-auto">
+            {filteredActivityLogs.slice(0, 30).map((entry) => (
+              <div
+                key={entry.id}
+                className="px-4 sm:px-6 py-3 flex items-start justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase bg-white/[0.08] text-[#A1A1A6]">
+                      {entry.type.replace('_', ' ')}
+                    </span>
+                    <span className="font-medium text-white">
+                      {entry.summary}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#86868B] mt-0.5">
+                    {entry.actorName} ({entry.actorRole}) · {entry.branchName}
+                    {entry.details ? ` · ${entry.details}` : ''}
+                  </p>
+                </div>
+                <span className="text-[11px] text-[#86868B] tabular-nums shrink-0">
+                  {formatShortDayDateTime(entry.createdAt)}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Quick Log Expense Modal */}
       {showLogExpenseModal && (
