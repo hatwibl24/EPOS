@@ -812,7 +812,7 @@ BEGIN
       '11111111-1111-4111-8111-111111111111',
       'Post-Archive Branch', 'Accra'
     );
-  EXCEPTION WHEN insufficient_privilege THEN
+  EXCEPTION WHEN check_violation THEN
     v_blocked := true;
   END;
   IF NOT v_blocked THEN
