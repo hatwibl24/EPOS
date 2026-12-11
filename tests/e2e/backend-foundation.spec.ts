@@ -444,6 +444,21 @@ test.describe('Stage 4 – Slice 0C: Supabase Backend Foundation', () => {
     expect(verifySql).toContain('has_function_privilege');
     expect(verifySql).toContain('TRUNCATE TABLE public.audit_logs;');
 
+    // Verification script must inspect PUBLIC via grantee OID 0 ACL catalog lookups,
+    // never by passing 'public' as a role argument.
+    expect(verifySql).not.toMatch(
+      /\b(has_[a-z_]+_privilege|pg_has_role)\s*\(\s*'public'\b/i
+    );
+    expect(verifySql).not.toMatch(/'public'\s*::\s*regrole/i);
+    expect(verifySql).not.toMatch(/\(\s*'public'\s*\)/i);
+    expect(verifySql).not.toMatch(/'public'\s*=\s*ANY\s*\(\s*roles\s*\)/i);
+    expect(verifySql).toContain('pg_catalog.aclexplode(');
+    expect(verifySql).toContain("pg_catalog.acldefault('n'::\"char\", n.nspowner)");
+    expect(verifySql).toContain("pg_catalog.acldefault('r'::\"char\", c.relowner)");
+    expect(verifySql).toContain("pg_catalog.acldefault('f'::\"char\", v_rec.proowner)");
+    expect(verifySql).toContain('a.grantee = 0::oid');
+    expect(verifySql).toContain('0::oid = ANY(pol.polroles)');
+
     expect(schemaSql).not.toMatch(/user_metadata|raw_user_meta_data/i);
     expect(rlsSql).not.toMatch(/user_metadata|raw_user_meta_data/i);
 

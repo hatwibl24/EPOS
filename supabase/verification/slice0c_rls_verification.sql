@@ -63,33 +63,65 @@ BEGIN
     RAISE EXCEPTION 'FAIL: % table(s) missing ENABLE/FORCE ROW LEVEL SECURITY.', v_count;
   END IF;
 
-  -- 0.2 Confirm schema USAGE and CREATE privileges.
-  IF has_schema_privilege('public', 'private', 'USAGE')
-     OR has_schema_privilege('anon', 'private', 'USAGE')
-     OR has_schema_privilege('authenticated', 'private', 'USAGE')
-     OR has_schema_privilege('service_role', 'private', 'USAGE')
-     OR has_schema_privilege('public', 'private', 'CREATE')
-     OR has_schema_privilege('anon', 'private', 'CREATE')
-     OR has_schema_privilege('authenticated', 'private', 'CREATE')
-     OR has_schema_privilege('service_role', 'private', 'CREATE') THEN
+  -- 0.2 Confirm schema existence and USAGE/CREATE privileges.
+  --     PUBLIC is inspected directly via pg_catalog.aclexplode (grantee OID 0)
+  --     instead of passing 'public' to role-based has_schema_privilege().
+  SELECT count(*)
+  INTO v_count
+  FROM pg_catalog.pg_namespace
+  WHERE nspname IN ('public', 'private', 'authz');
+
+  IF v_count <> 3 THEN
+    RAISE EXCEPTION 'FAIL: Expected schemas public, private, and authz to exist (found %).', v_count;
+  END IF;
+
+  FOR v_rec IN
+    SELECT n.nspname AS schema_name, a.privilege_type
+    FROM pg_catalog.pg_namespace n
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(n.nspacl, pg_catalog.acldefault('n'::"char", n.nspowner))
+    ) AS a(grantor, grantee, privilege_type, is_grantable)
+    WHERE n.nspname IN ('private', 'authz')
+      AND a.grantee = 0::oid
+  LOOP
+    RAISE EXCEPTION 'FAIL: PUBLIC (grantee OID 0) unexpectedly holds % on schema %.',
+      v_rec.privilege_type, v_rec.schema_name;
+  END LOOP;
+
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_namespace n
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(n.nspacl, pg_catalog.acldefault('n'::"char", n.nspowner))
+    ) AS a(grantor, grantee, privilege_type, is_grantable)
+    WHERE n.nspname = 'public'
+      AND a.grantee = 0::oid
+      AND a.privilege_type = 'CREATE'
+  ) THEN
+    RAISE EXCEPTION 'FAIL: PUBLIC (grantee OID 0) unexpectedly holds CREATE on schema public.';
+  END IF;
+
+  IF pg_catalog.has_schema_privilege('anon', 'private', 'USAGE')
+     OR pg_catalog.has_schema_privilege('authenticated', 'private', 'USAGE')
+     OR pg_catalog.has_schema_privilege('service_role', 'private', 'USAGE')
+     OR pg_catalog.has_schema_privilege('anon', 'private', 'CREATE')
+     OR pg_catalog.has_schema_privilege('authenticated', 'private', 'CREATE')
+     OR pg_catalog.has_schema_privilege('service_role', 'private', 'CREATE') THEN
     RAISE EXCEPTION 'FAIL: Unexpected privilege detected on schema private.';
   END IF;
 
-  IF has_schema_privilege('public', 'authz', 'USAGE')
-     OR has_schema_privilege('anon', 'authz', 'USAGE')
-     OR has_schema_privilege('service_role', 'authz', 'USAGE')
-     OR NOT has_schema_privilege('authenticated', 'authz', 'USAGE')
-     OR has_schema_privilege('public', 'authz', 'CREATE')
-     OR has_schema_privilege('anon', 'authz', 'CREATE')
-     OR has_schema_privilege('authenticated', 'authz', 'CREATE')
-     OR has_schema_privilege('service_role', 'authz', 'CREATE') THEN
+  IF pg_catalog.has_schema_privilege('anon', 'authz', 'USAGE')
+     OR pg_catalog.has_schema_privilege('service_role', 'authz', 'USAGE')
+     OR NOT pg_catalog.has_schema_privilege('authenticated', 'authz', 'USAGE')
+     OR pg_catalog.has_schema_privilege('anon', 'authz', 'CREATE')
+     OR pg_catalog.has_schema_privilege('authenticated', 'authz', 'CREATE')
+     OR pg_catalog.has_schema_privilege('service_role', 'authz', 'CREATE') THEN
     RAISE EXCEPTION 'FAIL: Unexpected privilege detected on schema authz.';
   END IF;
 
-  IF has_schema_privilege('public', 'public', 'CREATE')
-     OR has_schema_privilege('anon', 'public', 'CREATE')
-     OR has_schema_privilege('authenticated', 'public', 'CREATE') THEN
-    RAISE EXCEPTION 'FAIL: PUBLIC, anon, or authenticated unexpectedly has CREATE on schema public.';
+  IF pg_catalog.has_schema_privilege('anon', 'public', 'CREATE')
+     OR pg_catalog.has_schema_privilege('authenticated', 'public', 'CREATE') THEN
+    RAISE EXCEPTION 'FAIL: anon or authenticated unexpectedly has CREATE on schema public.';
   END IF;
 
   -- 0.3 Confirm authz holds zero tables and zero sequences.
@@ -104,30 +136,105 @@ BEGIN
     RAISE EXCEPTION 'FAIL: Schema authz must remain data-free (found % relation/sequence object(s)).', v_count;
   END IF;
 
-  -- 0.4 Confirm zero anon/public/private/unconditional-true RLS policies.
+  -- 0.4 Confirm zero anon, PUBLIC (grantee OID 0), private/authz, or
+  --     unconditional-true RLS policies via pg_catalog.pg_policy.
   SELECT count(*)
   INTO v_count
-  FROM pg_policies
-  WHERE schemaname = 'private'
+  FROM pg_catalog.pg_policy pol
+  JOIN pg_catalog.pg_class c ON c.oid = pol.polrelid
+  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname IN ('private', 'authz')
      OR (
-       schemaname = 'public'
-       AND tablename IN ('managers', 'businesses', 'business_memberships', 'stores', 'branches', 'audit_logs')
+       n.nspname = 'public'
+       AND c.relname IN ('managers', 'businesses', 'business_memberships', 'stores', 'branches', 'audit_logs')
        AND (
-         'anon' = ANY(roles)
-         OR 'public' = ANY(roles)
-         OR lower(btrim(coalesce(qual, ''))) = 'true'
-         OR lower(btrim(coalesce(with_check, ''))) = 'true'
+         0::oid = ANY(pol.polroles)
+         OR EXISTS (
+           SELECT 1
+           FROM pg_catalog.pg_roles r
+           WHERE r.rolname = 'anon'
+             AND r.oid = ANY(pol.polroles)
+         )
+         OR lower(btrim(coalesce(pg_catalog.pg_get_expr(pol.polqual, pol.polrelid), ''), E' \t\r\n()')) = 'true'
+         OR lower(btrim(coalesce(pg_catalog.pg_get_expr(pol.polwithcheck, pol.polrelid), ''), E' \t\r\n()')) = 'true'
        )
      );
 
   IF v_count > 0 THEN
-    RAISE EXCEPTION 'FAIL: Found % overly broad, anon/public, unconditional, or private-schema RLS policy/policies.', v_count;
+    RAISE EXCEPTION 'FAIL: Found % overly broad, anon/PUBLIC, unconditional, or private/authz-schema RLS policy/policies.', v_count;
   END IF;
 
-  -- 0.5 Confirm exact 4 roles x 10 tables x 7 privileges ACL matrix.
+  -- 0.5a Confirm PUBLIC (grantee OID 0) holds zero effective table-level or
+  --      column-level ACL privileges on all 10 foundation tables via direct
+  --      pg_catalog.aclexplode inspection.
+  FOR v_rec IN
+    SELECT
+      t.schema_name,
+      t.table_name,
+      a.privilege_type
+    FROM (
+      VALUES
+        ('public', 'managers'),
+        ('public', 'businesses'),
+        ('public', 'business_memberships'),
+        ('public', 'stores'),
+        ('public', 'branches'),
+        ('public', 'audit_logs'),
+        ('private', 'idempotency_keys'),
+        ('private', 'branch_counters'),
+        ('private', 'worker_pin_credentials'),
+        ('private', 'worker_sessions')
+    ) AS t(schema_name, table_name)
+    JOIN pg_catalog.pg_namespace n ON n.nspname = t.schema_name
+    JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = t.table_name
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(c.relacl, pg_catalog.acldefault('r'::"char", c.relowner))
+    ) AS a(grantor, grantee, privilege_type, is_grantable)
+    WHERE a.grantee = 0::oid
+  LOOP
+    RAISE EXCEPTION 'FAIL: PUBLIC (grantee OID 0) unexpectedly holds table privilege % on %.%.',
+      v_rec.privilege_type, v_rec.schema_name, v_rec.table_name;
+  END LOOP;
+
+  FOR v_rec IN
+    SELECT
+      t.schema_name,
+      t.table_name,
+      att.attname AS column_name,
+      a.privilege_type
+    FROM (
+      VALUES
+        ('public', 'managers'),
+        ('public', 'businesses'),
+        ('public', 'business_memberships'),
+        ('public', 'stores'),
+        ('public', 'branches'),
+        ('public', 'audit_logs'),
+        ('private', 'idempotency_keys'),
+        ('private', 'branch_counters'),
+        ('private', 'worker_pin_credentials'),
+        ('private', 'worker_sessions')
+    ) AS t(schema_name, table_name)
+    JOIN pg_catalog.pg_namespace n ON n.nspname = t.schema_name
+    JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = t.table_name
+    JOIN pg_catalog.pg_attribute att
+      ON att.attrelid = c.oid
+     AND att.attnum > 0
+     AND NOT att.attisdropped
+     AND att.attacl IS NOT NULL
+    CROSS JOIN LATERAL pg_catalog.aclexplode(att.attacl)
+      AS a(grantor, grantee, privilege_type, is_grantable)
+    WHERE a.grantee = 0::oid
+  LOOP
+    RAISE EXCEPTION 'FAIL: PUBLIC (grantee OID 0) unexpectedly holds column privilege % on %.%.%.',
+      v_rec.privilege_type, v_rec.schema_name, v_rec.table_name, v_rec.column_name;
+  END LOOP;
+
+  -- 0.5b Confirm exact 3 roles (anon, authenticated, service_role) x 10 tables
+  --      x 7 privileges matrix.
   FOR v_rec IN
     SELECT r.grantee, t.fq_table, p.priv
-    FROM (VALUES ('public'), ('anon'), ('authenticated'), ('service_role')) AS r(grantee)
+    FROM (VALUES ('anon'), ('authenticated'), ('service_role')) AS r(grantee)
     CROSS JOIN (
       VALUES
         ('public.managers'),
@@ -162,7 +269,7 @@ BEGIN
           AND v_rec.priv = 'SELECT')
       ));
 
-    v_actual_priv := has_table_privilege(v_rec.grantee, v_rec.fq_table, v_rec.priv);
+    v_actual_priv := pg_catalog.has_table_privilege(v_rec.grantee::name, v_rec.fq_table, v_rec.priv);
     IF v_actual_priv IS DISTINCT FROM v_expected_priv THEN
       RAISE EXCEPTION 'FAIL: Table privilege mismatch for grantee=% table=% priv=% (expected %, got %).',
         v_rec.grantee, v_rec.fq_table, v_rec.priv, v_expected_priv, v_actual_priv;
@@ -200,10 +307,12 @@ BEGIN
       n.nspname AS schema_name,
       p.proname AS func_name,
       p.prosecdef AS is_definer,
-      pg_get_userbyid(p.proowner) AS owner_name,
+      p.proowner,
+      p.proacl,
+      pg_catalog.pg_get_userbyid(p.proowner) AS owner_name,
       p.proconfig
-    FROM pg_proc p
-    JOIN pg_namespace n ON n.oid = p.pronamespace
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname IN ('private', 'authz')
   LOOP
     IF v_rec.owner_name <> 'postgres' THEN
@@ -236,18 +345,29 @@ BEGIN
         v_rec.schema_name, v_rec.func_name;
     END IF;
 
+    -- Direct ACL check for PUBLIC (grantee OID 0), expanding NULL proacl via
+    -- acldefault('f', proowner) because PostgreSQL defaults function EXECUTE to PUBLIC.
+    IF EXISTS (
+      SELECT 1
+      FROM pg_catalog.aclexplode(
+        coalesce(v_rec.proacl, pg_catalog.acldefault('f'::"char", v_rec.proowner))
+      ) AS a(grantor, grantee, privilege_type, is_grantable)
+      WHERE a.grantee = 0::oid
+    ) THEN
+      RAISE EXCEPTION 'FAIL: PUBLIC (grantee OID 0) unexpectedly holds an ACL privilege on function %.%.',
+        v_rec.schema_name, v_rec.func_name;
+    END IF;
+
     IF v_rec.schema_name = 'private' THEN
-      IF has_function_privilege('public', v_rec.oid, 'EXECUTE')
-         OR has_function_privilege('anon', v_rec.oid, 'EXECUTE')
-         OR has_function_privilege('authenticated', v_rec.oid, 'EXECUTE')
-         OR has_function_privilege('service_role', v_rec.oid, 'EXECUTE') THEN
+      IF pg_catalog.has_function_privilege('anon', v_rec.oid, 'EXECUTE')
+         OR pg_catalog.has_function_privilege('authenticated', v_rec.oid, 'EXECUTE')
+         OR pg_catalog.has_function_privilege('service_role', v_rec.oid, 'EXECUTE') THEN
         RAISE EXCEPTION 'FAIL: Unexpected EXECUTE grant on private trigger function private.%.', v_rec.func_name;
       END IF;
     ELSIF v_rec.schema_name = 'authz' THEN
-      IF has_function_privilege('public', v_rec.oid, 'EXECUTE')
-         OR has_function_privilege('anon', v_rec.oid, 'EXECUTE')
-         OR has_function_privilege('service_role', v_rec.oid, 'EXECUTE')
-         OR NOT has_function_privilege('authenticated', v_rec.oid, 'EXECUTE') THEN
+      IF pg_catalog.has_function_privilege('anon', v_rec.oid, 'EXECUTE')
+         OR pg_catalog.has_function_privilege('service_role', v_rec.oid, 'EXECUTE')
+         OR NOT pg_catalog.has_function_privilege('authenticated', v_rec.oid, 'EXECUTE') THEN
         RAISE EXCEPTION 'FAIL: Unexpected EXECUTE grant on authz helper function authz.%.', v_rec.func_name;
       END IF;
     END IF;
