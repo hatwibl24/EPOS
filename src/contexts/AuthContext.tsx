@@ -13,23 +13,28 @@ import type { Session, User } from '@supabase/supabase-js';
 import {
   supabase,
   supabaseConfigured,
-  testSupabaseConnection,
   type SupabaseConnectionStatus,
 } from '../lib/supabase';
 import {
   isManagerEmailVerified,
+  refreshManagerSession,
+  resendManagerVerificationEmail,
   signInManagerWithGoogle,
+  signInManagerWithPassword,
   signOutManager,
+  signUpManagerWithPassword,
   verifyManagerSessionWithApi,
+  type PasswordSignUpInput,
+  type PasswordSignUpResult,
   type VerifiedSessionResponse,
 } from '../lib/supabaseAuthService';
 
 /**
- * Isolated Supabase authentication foundation provider (Stage 4 – Slice 0C).
+ * Manager authentication provider backed by Supabase Auth (Stage 4 – Slice 1).
  *
- * Emits zero outbound network requests while unauthenticated or offline so
- * existing local POS screens and offline workflows continue uninterrupted until
- * manager onboarding/sync are cut over in subsequent slices.
+ * When Supabase public configuration is absent (`isConfigured === false`), this
+ * provider resolves immediately with zero outbound network requests so existing
+ * offline/local preview tests remain unaffected.
  */
 
 export interface AuthContextValue {
@@ -41,8 +46,12 @@ export interface AuthContextValue {
   connectionStatus: SupabaseConnectionStatus;
   verifiedSession: VerifiedSessionResponse | null;
   authError: string | null;
+  signInWithPassword: (email: string, password: string) => Promise<Session>;
+  signUpWithPassword: (input: PasswordSignUpInput) => Promise<PasswordSignUpResult>;
+  resendVerificationEmail: (email: string) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   signOut: () => Promise<void>;
+  refreshSession: () => Promise<Session | null>;
   verifySession: (forceRefreshToken?: boolean) => Promise<VerifiedSessionResponse>;
   clearAuthError: () => void;
 }
@@ -68,36 +77,98 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     let cancelled = false;
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const applySession = (nextSession: Session | null) => {
       if (cancelled) return;
       setSession(nextSession);
       setIsAuthReady(true);
-      setAuthError(null);
-
       if (!nextSession?.user) {
         setVerifiedSession(null);
         setConnectionStatus('idle');
-        return;
-      }
-
-      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      } else if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         setConnectionStatus('offline');
-        return;
+      } else {
+        setConnectionStatus('connected');
       }
+    };
 
-      void testSupabaseConnection().then((status) => {
-        if (!cancelled) {
-          setConnectionStatus(status);
-        }
+    void supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        applySession(data.session ?? null);
+      })
+      .catch(() => {
+        applySession(null);
       });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      if (cancelled) return;
+      if (event === 'SIGNED_OUT') {
+        setVerifiedSession(null);
+      }
+      setAuthError(null);
+      applySession(nextSession);
     });
 
     return () => {
       cancelled = true;
       subscription.unsubscribe();
     };
+  }, []);
+
+  const handleSignInWithPassword = useCallback(
+    async (email: string, password: string): Promise<Session> => {
+      setAuthError(null);
+      try {
+        const nextSession = await signInManagerWithPassword(email, password);
+        setSession(nextSession);
+        setIsAuthReady(true);
+        setConnectionStatus('connected');
+        return nextSession;
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to sign in.';
+        setAuthError(message);
+        throw error;
+      }
+    },
+    []
+  );
+
+  const handleSignUpWithPassword = useCallback(
+    async (input: PasswordSignUpInput): Promise<PasswordSignUpResult> => {
+      setAuthError(null);
+      try {
+        const result = await signUpManagerWithPassword(input);
+        if (result.session) {
+          setSession(result.session);
+          setIsAuthReady(true);
+          setConnectionStatus('connected');
+        }
+        return result;
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to create your account.';
+        setAuthError(message);
+        throw error;
+      }
+    },
+    []
+  );
+
+  const handleResendVerificationEmail = useCallback(async (email: string) => {
+    setAuthError(null);
+    try {
+      await resendManagerVerificationEmail(email);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Unable to resend verification email.';
+      setAuthError(message);
+      throw error;
+    }
   }, []);
 
   const handleSignInWithGoogle = useCallback(async () => {
@@ -116,11 +187,30 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setAuthError(null);
     try {
       await signOutManager();
+      setSession(null);
       setVerifiedSession(null);
       setConnectionStatus(supabaseConfigured ? 'idle' : 'unconfigured');
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Unable to sign out.';
+      setAuthError(message);
+      throw error;
+    }
+  }, []);
+
+  const handleRefreshSession = useCallback(async (): Promise<Session | null> => {
+    setAuthError(null);
+    try {
+      const nextSession = await refreshManagerSession();
+      setSession(nextSession);
+      if (!nextSession) {
+        setVerifiedSession(null);
+        setConnectionStatus(supabaseConfigured ? 'idle' : 'unconfigured');
+      }
+      return nextSession;
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Unable to refresh session.';
       setAuthError(message);
       throw error;
     }
@@ -159,8 +249,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       connectionStatus,
       verifiedSession,
       authError,
+      signInWithPassword: handleSignInWithPassword,
+      signUpWithPassword: handleSignUpWithPassword,
+      resendVerificationEmail: handleResendVerificationEmail,
       signInWithGoogle: handleSignInWithGoogle,
       signOut: handleSignOut,
+      refreshSession: handleRefreshSession,
       verifySession: handleVerifySession,
       clearAuthError,
     }),
@@ -172,8 +266,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       connectionStatus,
       verifiedSession,
       authError,
+      handleSignInWithPassword,
+      handleSignUpWithPassword,
+      handleResendVerificationEmail,
       handleSignInWithGoogle,
       handleSignOut,
+      handleRefreshSession,
       handleVerifySession,
       clearAuthError,
     ]
@@ -231,14 +329,14 @@ export class AppErrorBoundary extends Component<
   public override render(): ReactNode {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen flex items-center justify-center bg-neutral-50 p-6 text-neutral-900">
-          <div className="max-w-md w-full rounded-xl border border-neutral-200 bg-white p-6 shadow-sm">
+        <div className="min-h-screen flex items-center justify-center bg-[#000000] p-6 text-[#F5F5F7]">
+          <div className="max-w-md w-full rounded-2xl border border-white/10 bg-[#141416] p-6 shadow-2xl">
             <h1 className="text-lg font-semibold">Something went wrong</h1>
-            <p className="mt-2 text-sm text-neutral-600">{this.state.message}</p>
+            <p className="mt-2 text-sm text-[#A1A1A6]">{this.state.message}</p>
             <button
               type="button"
               onClick={this.handleReload}
-              className="mt-4 inline-flex items-center justify-center rounded-lg bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:bg-neutral-800"
+              className="mt-4 inline-flex items-center justify-center rounded-xl bg-[#0A84FF] px-4 py-2 text-sm font-medium text-white hover:bg-[#0077ED]"
             >
               Reload application
             </button>

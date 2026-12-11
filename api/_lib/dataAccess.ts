@@ -11,19 +11,28 @@ import {
 } from './validation.ts';
 
 /**
- * Trusted server-side Supabase foundation repository (Stage 4 – Slice 0C).
+ * Trusted server-side Supabase foundation repository (Stage 4 – Slices 0C & 1).
  *
  * Security invariants:
  * - Instantiates the privileged Supabase client lazily via
  *   `createSupabaseAdminClient()`, failing closed with HTTP 503 when
  *   `SUPABASE_URL` or `SUPABASE_SECRET_KEY` is absent.
+ * - Strictly operates within the narrowed Slice 0C table privileges:
+ *     - public.managers:             SELECT, INSERT, UPDATE
+ *     - public.businesses:           SELECT, INSERT
+ *     - public.business_memberships: SELECT
+ *     - public.stores:               SELECT, INSERT
+ *     - public.branches:             SELECT, INSERT
+ *     - public.audit_logs:           SELECT, INSERT (append-only)
+ *     - private.*:                   NO ACCESS in Slice 1
  * - Because privileged server credentials bypass PostgreSQL RLS, every tenant
- *   read and write re-verifies active `public.business_memberships` status and
- *   required role (`owner` for mutations) for the authenticated `managerId`.
- * - Every query uses explicit column projections and bounded row limits.
- * - Scope is strictly restricted to Slice 0C foundation records; operational
- *   POS transactions (checkout, inventory, refunds, worker PIN verification)
- *   are intentionally deferred to Slice 1+.
+ *   read and write re-verifies active `public.business_memberships` status,
+ *   required role (`owner` for mutations), parent-child tenant linkage, and
+ *   active lifecycle status for the authenticated `managerId`.
+ * - Every query uses explicit column projections, parameterized filters, and
+ *   bounded row limits.
+ * - Operational POS tables (sales, inventory, refunds, shifts, workers, worker
+ *   PIN credentials, worker sessions) remain out of scope in Slice 1.
  */
 
 export type FoundationAuthProvider =
@@ -102,6 +111,20 @@ export interface FoundationAuditLogInput {
   metadata?: Record<string, unknown>;
 }
 
+export interface FoundationAuditLogRecord {
+  id: string;
+  businessId: string;
+  storeId: string | null;
+  branchId: string | null;
+  actorType: FoundationAuditActorType;
+  actorId: string | null;
+  action: string;
+  entityType: string;
+  entityId: string;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface FoundationDataRepository {
   getManagerProfile(managerId: string): Promise<ManagerProfileRecord | null>;
   upsertOwnManagerProfile(
@@ -117,6 +140,9 @@ export interface FoundationDataRepository {
     businessId: string,
     managerId: string
   ): Promise<BusinessMembershipRecord | null>;
+  listActiveMembershipsForManager(
+    managerId: string
+  ): Promise<BusinessMembershipRecord[]>;
   listBusinessesForManager(managerId: string): Promise<BusinessRecord[]>;
   createBusiness(
     managerId: string,
@@ -152,6 +178,11 @@ export interface FoundationDataRepository {
     }
   ): Promise<BranchRecord>;
   recordAuditLog(entry: FoundationAuditLogInput): Promise<void>;
+  listAuditLogsByRequestKey(
+    businessIds: string[],
+    actorId: string,
+    requestKeyHash: string
+  ): Promise<FoundationAuditLogRecord[]>;
 }
 
 const MAX_LIST_LIMIT = 100;
@@ -166,11 +197,16 @@ const STORE_COLUMNS =
   'id, business_id, owner_manager_id, store_name, currency, inactivity_lock_minutes, status, created_at, updated_at';
 const BRANCH_COLUMNS =
   'id, business_id, store_id, owner_manager_id, name, location, phone, is_primary, status, created_at, updated_at';
+const AUDIT_LOG_COLUMNS =
+  'id, business_id, store_id, branch_id, actor_type, actor_id, action, entity_type, entity_id, metadata, created_at';
 
-function mapDatabaseError(error: { code?: string | null }): never {
+function mapDatabaseError(
+  error: { code?: string | null },
+  conflictMessage = 'A conflicting record already exists.'
+): never {
   switch (error.code) {
     case '23505':
-      throw new ApiError(409, 'CONFLICT', 'A conflicting record already exists.');
+      throw new ApiError(409, 'CONFLICT', conflictMessage);
     case '23503':
     case '23514':
     case '22P02':
@@ -205,7 +241,7 @@ function mapManagerRow(row: Record<string, unknown>): ManagerProfileRecord {
     id: String(row.id),
     email: String(row.email),
     displayName: String(row.display_name),
-    phone: typeof row.phone === 'string' ? row.phone : null,
+    phone: typeof row.phone === 'string' && row.phone.length > 0 ? row.phone : null,
     authProvider: row.auth_provider as FoundationAuthProvider,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -257,11 +293,32 @@ function mapBranchRow(row: Record<string, unknown>): BranchRecord {
     ownerManagerId: String(row.owner_manager_id),
     name: String(row.name),
     location: String(row.location),
-    phone: typeof row.phone === 'string' ? row.phone : null,
+    phone: typeof row.phone === 'string' && row.phone.length > 0 ? row.phone : null,
     isPrimary: Boolean(row.is_primary),
     status: row.status as FoundationLifecycleStatus,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
+  };
+}
+
+function mapAuditLogRow(row: Record<string, unknown>): FoundationAuditLogRecord {
+  const rawMeta = row.metadata;
+  const metadata =
+    rawMeta && typeof rawMeta === 'object' && !Array.isArray(rawMeta)
+      ? (rawMeta as Record<string, unknown>)
+      : {};
+  return {
+    id: String(row.id),
+    businessId: String(row.business_id),
+    storeId: typeof row.store_id === 'string' ? row.store_id : null,
+    branchId: typeof row.branch_id === 'string' ? row.branch_id : null,
+    actorType: row.actor_type as FoundationAuditActorType,
+    actorId: typeof row.actor_id === 'string' ? row.actor_id : null,
+    action: String(row.action),
+    entityType: String(row.entity_type),
+    entityId: String(row.entity_id),
+    metadata,
+    createdAt: String(row.created_at),
   };
 }
 
@@ -301,6 +358,63 @@ async function requireActiveMembership(
   return membership;
 }
 
+async function requireActiveBusiness(
+  client: SupabaseClient,
+  businessId: string
+): Promise<BusinessRecord> {
+  const { data, error } = await client
+    .from('businesses')
+    .select(BUSINESS_COLUMNS)
+    .eq('id', businessId)
+    .maybeSingle();
+
+  if (error) mapDatabaseError(error);
+  if (!data) {
+    throw new ApiError(403, 'FORBIDDEN', 'Active membership in this business is required.');
+  }
+  const business = mapBusinessRow(data as Record<string, unknown>);
+  if (business.status !== 'active') {
+    throw new ApiError(
+      409,
+      'RESOURCE_ARCHIVED',
+      'This business is archived and can no longer be modified.'
+    );
+  }
+  return business;
+}
+
+async function requireStoreInBusiness(
+  client: SupabaseClient,
+  businessId: string,
+  storeId: string,
+  requireActive: boolean
+): Promise<StoreRecord> {
+  const { data, error } = await client
+    .from('stores')
+    .select(STORE_COLUMNS)
+    .eq('id', storeId)
+    .eq('business_id', businessId)
+    .maybeSingle();
+
+  if (error) mapDatabaseError(error);
+  if (!data) {
+    throw new ApiError(
+      403,
+      'FORBIDDEN',
+      'Store was not found inside your authorized business.'
+    );
+  }
+  const store = mapStoreRow(data as Record<string, unknown>);
+  if (requireActive && store.status !== 'active') {
+    throw new ApiError(
+      409,
+      'RESOURCE_ARCHIVED',
+      'This store is archived and can no longer be modified.'
+    );
+  }
+  return store;
+}
+
 export function createSupabaseFoundationRepository(): FoundationDataRepository {
   return {
     async getManagerProfile(managerId) {
@@ -329,10 +443,11 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
         FOUNDATION_CONSTRAINTS.authProviders,
         'authProvider'
       );
-      const phone =
+      const rawPhone =
         input.phone === undefined || input.phone === null
           ? null
           : validateString(input.phone, 'phone', FOUNDATION_CONSTRAINTS.phone);
+      const phone = rawPhone && rawPhone.length > 0 ? rawPhone : null;
 
       const client = createSupabaseAdminClient();
       const existing = await this.getManagerProfile(safeManagerId);
@@ -350,8 +465,38 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
           .select(MANAGER_COLUMNS)
           .single();
 
-        if (error) mapDatabaseError(error);
-        return mapManagerRow(data as Record<string, unknown>);
+        if (!error && data) {
+          return mapManagerRow(data as Record<string, unknown>);
+        }
+
+        // Reconcile concurrent first-write races cleanly for the same manager ID.
+        if (error?.code === '23505') {
+          const raced = await this.getManagerProfile(safeManagerId);
+          if (raced) {
+            if (raced.displayName === displayName && raced.phone === phone) {
+              return raced;
+            }
+            const { data: updated, error: updateErr } = await client
+              .from('managers')
+              .update({
+                display_name: displayName,
+                phone,
+              })
+              .eq('id', safeManagerId)
+              .select(MANAGER_COLUMNS)
+              .single();
+            if (updateErr) mapDatabaseError(updateErr);
+            return mapManagerRow(updated as Record<string, unknown>);
+          }
+        }
+
+        if (error) {
+          mapDatabaseError(error, 'A manager profile with this email already exists.');
+        }
+      }
+
+      if (existing && existing.displayName === displayName && existing.phone === phone) {
+        return existing;
       }
 
       const { data, error } = await client
@@ -383,18 +528,26 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
       return data ? mapMembershipRow(data as Record<string, unknown>) : null;
     },
 
+    async listActiveMembershipsForManager(managerId) {
+      const safeManagerId = validateUuid(managerId, 'managerId');
+      const client = createSupabaseAdminClient();
+      const { data, error } = await client
+        .from('business_memberships')
+        .select(MEMBERSHIP_COLUMNS)
+        .eq('manager_id', safeManagerId)
+        .eq('status', 'active')
+        .order('created_at', { ascending: true })
+        .limit(MAX_LIST_LIMIT);
+
+      if (error) mapDatabaseError(error);
+      return (data ?? []).map((row) => mapMembershipRow(row as Record<string, unknown>));
+    },
+
     async listBusinessesForManager(managerId) {
       const safeManagerId = validateUuid(managerId, 'managerId');
       const client = createSupabaseAdminClient();
-      const { data: memberships, error: memError } = await client
-        .from('business_memberships')
-        .select('business_id')
-        .eq('manager_id', safeManagerId)
-        .eq('status', 'active')
-        .limit(MAX_LIST_LIMIT);
-
-      if (memError) mapDatabaseError(memError);
-      const businessIds = (memberships ?? []).map((row) => String(row.business_id));
+      const memberships = await this.listActiveMembershipsForManager(safeManagerId);
+      const businessIds = memberships.map((row) => row.businessId);
       if (businessIds.length === 0) return [];
 
       const { data, error } = await client
@@ -465,6 +618,7 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
 
       const client = createSupabaseAdminClient();
       await requireActiveMembership(client, safeBusinessId, safeManagerId, 'owner');
+      await requireActiveBusiness(client, safeBusinessId);
 
       const { data, error } = await client
         .from('stores')
@@ -489,6 +643,7 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
       const safeManagerId = validateUuid(managerId, 'managerId');
       const client = createSupabaseAdminClient();
       await requireActiveMembership(client, safeBusinessId, safeManagerId);
+      await requireStoreInBusiness(client, safeBusinessId, safeStoreId, false);
 
       const { data, error } = await client
         .from('branches')
@@ -512,14 +667,17 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
         'location',
         FOUNDATION_CONSTRAINTS.branchLocation
       );
-      const phone =
+      const rawPhone =
         input.phone === undefined || input.phone === null
           ? null
           : validateString(input.phone, 'phone', FOUNDATION_CONSTRAINTS.phone);
+      const phone = rawPhone && rawPhone.length > 0 ? rawPhone : null;
       const isPrimary = validateBoolean(input.isPrimary, 'isPrimary');
 
       const client = createSupabaseAdminClient();
       await requireActiveMembership(client, safeBusinessId, safeManagerId, 'owner');
+      await requireActiveBusiness(client, safeBusinessId);
+      await requireStoreInBusiness(client, safeBusinessId, safeStoreId, true);
 
       const { data, error } = await client
         .from('branches')
@@ -536,7 +694,14 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
         .select(BRANCH_COLUMNS)
         .single();
 
-      if (error) mapDatabaseError(error);
+      if (error) {
+        mapDatabaseError(
+          error,
+          isPrimary
+            ? 'An active primary branch already exists for this store.'
+            : 'A conflicting branch already exists.'
+        );
+      }
       return mapBranchRow(data as Record<string, unknown>);
     },
 
@@ -596,6 +761,32 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
       });
 
       if (error) mapDatabaseError(error);
+    },
+
+    async listAuditLogsByRequestKey(businessIds, actorId, requestKeyHash) {
+      if (businessIds.length === 0) return [];
+      const safeBusinessIds = businessIds.slice(0, MAX_LIST_LIMIT).map((id) =>
+        validateUuid(id, 'businessId')
+      );
+      const safeActorId = validateUuid(actorId, 'actorId');
+      const safeHash = validateString(requestKeyHash, 'requestKeyHash', {
+        minLength: 32,
+        maxLength: 128,
+        pattern: /^[a-f0-9]+$/i,
+      }).toLowerCase();
+
+      const client = createSupabaseAdminClient();
+      const { data, error } = await client
+        .from('audit_logs')
+        .select(AUDIT_LOG_COLUMNS)
+        .in('business_id', safeBusinessIds)
+        .eq('actor_id', safeActorId)
+        .contains('metadata', { requestKeyHash: safeHash })
+        .order('created_at', { ascending: true })
+        .limit(25);
+
+      if (error) mapDatabaseError(error);
+      return (data ?? []).map((row) => mapAuditLogRow(row as Record<string, unknown>));
     },
   };
 }

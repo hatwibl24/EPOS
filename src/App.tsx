@@ -3,11 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { AssistantManagerDashboard } from './components/AssistantManagerDashboard';
 import { CashierRegister } from './components/CashierRegister';
+import { CloudManagerPortal } from './components/CloudManagerPortal';
 import { LoginScreen } from './components/LoginScreen';
 import { ManagerDashboard } from './components/ManagerDashboard';
+import { useAuth } from './contexts/AuthContext';
 import {
   ManagerSetupScreen,
   ManagerSignupPayload,
@@ -100,6 +102,7 @@ function loadPreferences(): AppPreferences {
 }
 
 interface PersistedState {
+  authoritative?: false;
   stores: StoreWorkspace[];
   lastRegisteredStoreId: string | null;
 }
@@ -174,11 +177,25 @@ function loadInitialState(): PersistedState {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<PersistedState>;
       if (Array.isArray(parsed.stores) && parsed.stores.length > 0) {
-        const normalizedStores = parsed.stores.map(normalizeLoadedStore);
-        return {
-          stores: normalizedStores,
-          lastRegisteredStoreId: parsed.lastRegisteredStoreId ?? normalizedStores[0].id,
-        };
+        const validStores = parsed.stores.filter(
+          (item): item is StoreWorkspace =>
+            Boolean(item) &&
+            typeof item === 'object' &&
+            typeof item.id === 'string' &&
+            Boolean(item.storeConfig) &&
+            typeof item.storeConfig.storeName === 'string' &&
+            Boolean(item.manager) &&
+            typeof item.manager.contact === 'string' &&
+            Array.isArray(item.branches) &&
+            item.branches.length > 0
+        );
+        if (validStores.length > 0) {
+          const normalizedStores = validStores.map(normalizeLoadedStore);
+          return {
+            stores: normalizedStores,
+            lastRegisteredStoreId: parsed.lastRegisteredStoreId ?? normalizedStores[0].id,
+          };
+        }
       }
     }
   } catch {
@@ -193,6 +210,48 @@ function loadInitialState(): PersistedState {
 }
 
 export default function App() {
+  const auth = useAuth();
+  const [localPreviewOptIn, setLocalPreviewOptIn] = useState(false);
+  const previousCloudUserIdRef = useRef<string | null>(null);
+
+  const cloudUserId = auth.user?.id ?? null;
+  useEffect(() => {
+    if (cloudUserId && previousCloudUserIdRef.current !== cloudUserId) {
+      setLocalPreviewOptIn(false);
+    }
+    previousCloudUserIdRef.current = cloudUserId;
+  }, [cloudUserId]);
+
+  const isCloudAuthoritativeView = auth.isConfigured && !localPreviewOptIn;
+
+  useEffect(() => {
+    document.documentElement.dataset.workspaceAuthority = isCloudAuthoritativeView
+      ? 'cloud-authoritative'
+      : 'local-non-authoritative';
+  }, [isCloudAuthoritativeView]);
+
+  if (isCloudAuthoritativeView) {
+    return (
+      <CloudManagerPortal onOpenLocalPreview={() => setLocalPreviewOptIn(true)} />
+    );
+  }
+
+  return (
+    <LocalPosApp
+      showCloudReturnBar={auth.isConfigured && localPreviewOptIn}
+      onReturnToCloud={() => setLocalPreviewOptIn(false)}
+    />
+  );
+}
+
+function LocalPosApp({
+  showCloudReturnBar,
+  onReturnToCloud,
+}: {
+  showCloudReturnBar: boolean;
+  onReturnToCloud: () => void;
+}) {
+  const auth = useAuth();
   const [persisted, setPersisted] = useState<PersistedState>(() => loadInitialState());
   const [preferences, setPreferences] = useState<AppPreferences>(() =>
     loadPreferences()
@@ -214,7 +273,10 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ ...persisted, authoritative: false })
+      );
     } catch {
       // Ignore storage quota errors
     }
@@ -414,6 +476,11 @@ export default function App() {
     setAssistantPage('checkout');
     setLoginRoleTab('worker');
     setScreen('lock');
+    if (auth.session) {
+      void auth.signOut().catch(() => {
+        // Error state is captured inside AuthContext when returning to cloud portal.
+      });
+    }
   };
 
   const handleHoldCart = (items: CartItem[], note: string) => {
@@ -1895,9 +1962,31 @@ export default function App() {
     (s) => s.offlineQueued
   ).length;
 
+  const localPreviewBar = showCloudReturnBar ? (
+    <div
+      role="region"
+      aria-label="Local demo workspace notice"
+      data-testid="local-preview-banner"
+      className="no-print sticky top-0 z-40 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#141416] px-4 py-2 text-xs text-[#E5E5EA]"
+    >
+      <span>
+        Local demo preview &mdash; stored only in this browser and not authoritative.
+      </span>
+      <button
+        type="button"
+        onClick={onReturnToCloud}
+        className="rounded-lg bg-[#0A84FF] px-3 py-1 font-semibold text-white transition hover:bg-[#0077ED]"
+      >
+        Return to Manager Account
+      </button>
+    </div>
+  ) : null;
+
   if (screen === 'signup') {
     return (
-      <ManagerSetupScreen
+      <>
+        {localPreviewBar}
+        <ManagerSetupScreen
         existingManager={registeringUnderManager ? activeStore.manager : null}
         existingManagerStores={registeringUnderManager ? managerOwnedStores : []}
         initialGoogleEmail={registeringUnderManager ? undefined : signupGoogleEmail}
@@ -1912,6 +2001,7 @@ export default function App() {
             : undefined
         }
       />
+      </>
     );
   }
 
@@ -2243,16 +2333,19 @@ export default function App() {
   }
 
   return (
-    <LoginScreen
-      stores={persisted.stores}
-      initialTab={loginRoleTab}
-      onUnlockWorker={handleUnlockWorker}
-      onUnlockManager={handleUnlockManager}
-      onGoToSignup={(prefillGoogleEmail) => {
-        setRegisteringUnderManager(false);
-        setSignupGoogleEmail(prefillGoogleEmail);
-        setScreen('signup');
-      }}
-    />
+    <>
+      {localPreviewBar}
+      <LoginScreen
+        stores={persisted.stores}
+        initialTab={loginRoleTab}
+        onUnlockWorker={handleUnlockWorker}
+        onUnlockManager={handleUnlockManager}
+        onGoToSignup={(prefillGoogleEmail) => {
+          setRegisteringUnderManager(false);
+          setSignupGoogleEmail(prefillGoogleEmail);
+          setScreen('signup');
+        }}
+      />
+    </>
   );
 }

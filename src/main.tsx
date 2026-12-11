@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { AppErrorBoundary, AuthProvider } from './contexts/AuthContext.tsx';
+import { LoadingProvider } from './contexts/LoadingContext.tsx';
 import './index.css';
 
 // Catch-all safety guard: intercept any unexpected third-party errors caused by
@@ -19,9 +20,11 @@ if (typeof window !== 'undefined') {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AppErrorBoundary>
-      <AuthProvider>
-        <App />
-      </AuthProvider>
+      <LoadingProvider>
+        <AuthProvider>
+          <App />
+        </AuthProvider>
+      </LoadingProvider>
     </AppErrorBoundary>
   </StrictMode>
 );

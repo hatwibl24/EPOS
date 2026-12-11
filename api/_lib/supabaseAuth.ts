@@ -30,6 +30,8 @@ export const BACKEND_MODE = 'supabase-foundation' as const;
 export type AuthRequest = ApiRequest & {
   url?: string;
   originalUrl?: string;
+  params?: Record<string, string | undefined>;
+  query?: Record<string, string | string[] | undefined>;
 };
 
 export interface BackendCapabilities {
@@ -38,7 +40,7 @@ export interface BackendCapabilities {
   jwtDenylistRevocation: false;
   directPostgrestRevocationEnforced: false;
   serverDatabaseConfigured: boolean;
-  migrationsStatus: 'pending-external-apply';
+  migrationsStatus: 'applied-verified';
 }
 
 export interface VerifiedManagerIdentity {
@@ -53,6 +55,7 @@ const MAX_BEARER_TOKEN_LENGTH = 16_384;
 const AUTH_REQUEST_TIMEOUT_MS = 8_000;
 const COMPACT_JWT_PATTERN =
   /^[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}$/;
+const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9:_-]{16,128}$/;
 const SUPABASE_HOST_PATTERN = /^[a-z0-9-]{3,63}\.supabase\.(co|in|red)$/;
 const FORBIDDEN_QUERY_TOKEN_KEYS = new Set<string>([
   'token',
@@ -172,7 +175,7 @@ export function getBackendCapabilities(): BackendCapabilities {
     jwtDenylistRevocation: false,
     directPostgrestRevocationEnforced: false,
     serverDatabaseConfigured: isSupabaseAdminConfigured(),
-    migrationsStatus: 'pending-external-apply',
+    migrationsStatus: 'applied-verified',
   };
 }
 
@@ -267,6 +270,44 @@ export function extractBearerToken(req: AuthRequest): string {
   }
 
   return token;
+}
+
+/**
+ * Reads and validates an optional `Idempotency-Key` HTTP header for retry-safe
+ * write endpoints. Never accepted as a database identifier or tenant scope.
+ */
+export function extractIdempotencyKey(req: AuthRequest): string | null {
+  const headers = req.headers;
+  if (!headers) return null;
+
+  let rawHeader: string | string[] | undefined;
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === 'idempotency-key') {
+      rawHeader = value;
+      break;
+    }
+  }
+
+  if (rawHeader === undefined) return null;
+  if (Array.isArray(rawHeader) || typeof rawHeader !== 'string') {
+    throw new ApiError(
+      400,
+      'INVALID_IDEMPOTENCY_KEY',
+      'Idempotency-Key header must be a single string value.'
+    );
+  }
+
+  const trimmed = rawHeader.trim();
+  if (!trimmed) return null;
+  if (!IDEMPOTENCY_KEY_PATTERN.test(trimmed)) {
+    throw new ApiError(
+      400,
+      'INVALID_IDEMPOTENCY_KEY',
+      'Idempotency-Key must be 16 to 128 URL-safe characters (letters, digits, :, _, -).'
+    );
+  }
+
+  return trimmed;
 }
 
 /**

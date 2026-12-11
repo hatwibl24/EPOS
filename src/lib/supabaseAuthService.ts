@@ -1,14 +1,14 @@
-import type { User } from '@supabase/supabase-js';
+import type { Session, User } from '@supabase/supabase-js';
 import { supabase, supabaseConfigured } from './supabase';
 
 /**
  * Manager authentication service backed by Supabase Auth (PKCE flow).
  *
- * - Google sign-in redirects back strictly to the active browser origin.
- * - Access tokens are read on demand from Supabase Auth and sent via the
- *   `Authorization: Bearer` header—never placed in query parameters or passed
- *   to AI prompts/contexts.
- * - Verified-email gating checks the server-managed `email_confirmed_at`
+ * - Supports verified email/password signup and login alongside Google PKCE OAuth.
+ * - Redirect URLs are pinned strictly to the active browser origin.
+ * - Access tokens are read on demand from Supabase Auth and sent exclusively via
+ *   the `Authorization: Bearer` header—never placed in query parameters.
+ * - Verified-email gating reads the server-managed `email_confirmed_at`
  *   timestamp rather than client-editable profile metadata.
  */
 
@@ -29,15 +29,102 @@ export interface VerifiedSessionResponse {
     jwtDenylistRevocation: false;
     directPostgrestRevocationEnforced: false;
     serverDatabaseConfigured: boolean;
-    migrationsStatus: 'pending-external-apply';
+    migrationsStatus: 'applied-verified';
   };
 }
 
+export interface PasswordSignUpInput {
+  email: string;
+  password: string;
+  fullName?: string;
+}
+
+export interface PasswordSignUpResult {
+  user: User | null;
+  session: Session | null;
+  needsEmailConfirmation: boolean;
+  possibleExistingAccount: boolean;
+}
+
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const MIN_MANAGER_PASSWORD_LENGTH = 8;
+
 function requireSupabaseClient() {
   if (!supabaseConfigured || !supabase) {
-    throw new Error('Supabase Authentication is not configured.');
+    throw new Error('Manager cloud authentication is not configured.');
   }
   return supabase;
+}
+
+function normalizeEmail(raw: string): string {
+  const email = raw.trim().toLowerCase();
+  if (!email || !EMAIL_PATTERN.test(email) || email.length > 254) {
+    throw new Error('Enter a valid email address.');
+  }
+  return email;
+}
+
+function mapSupabaseAuthError(error: unknown, fallback: string): Error {
+  const candidate =
+    error && typeof error === 'object'
+      ? (error as { message?: unknown; status?: unknown; code?: unknown })
+      : null;
+  const rawMessage =
+    typeof candidate?.message === 'string' ? candidate.message.toLowerCase() : '';
+  const status = typeof candidate?.status === 'number' ? candidate.status : 0;
+
+  if (
+    rawMessage.includes('provider is not enabled') ||
+    rawMessage.includes('unsupported provider')
+  ) {
+    return new Error(
+      'Google sign-in is not yet enabled on this workspace. Sign in with email and password instead.'
+    );
+  }
+  if (rawMessage.includes('invalid login credentials')) {
+    return new Error('Incorrect email address or password.');
+  }
+  if (rawMessage.includes('email not confirmed')) {
+    return new Error(
+      'Please verify your email address from the confirmation link before signing in.'
+    );
+  }
+  if (
+    rawMessage.includes('user already registered') ||
+    rawMessage.includes('already been registered')
+  ) {
+    return new Error(
+      'An account with this email already exists. Try signing in instead.'
+    );
+  }
+  if (rawMessage.includes('password should be at least') || rawMessage.includes('weak password')) {
+    return new Error(
+      `Password must be at least ${MIN_MANAGER_PASSWORD_LENGTH} characters long.`
+    );
+  }
+  if (rawMessage.includes('invalid email') || rawMessage.includes('unable to validate email')) {
+    return new Error('Enter a valid email address.');
+  }
+  if (
+    status === 429 ||
+    rawMessage.includes('rate limit') ||
+    rawMessage.includes('too many requests') ||
+    rawMessage.includes('for security purposes')
+  ) {
+    return new Error('Too many attempts. Please wait a moment and try again.');
+  }
+  if (
+    status === 0 &&
+    (rawMessage.includes('failed to fetch') ||
+      rawMessage.includes('network') ||
+      rawMessage.includes('load failed'))
+  ) {
+    return new Error(
+      'Unable to reach the authentication service. Check your connection and retry.'
+    );
+  }
+
+  return new Error(fallback);
 }
 
 export function isManagerEmailVerified(user: User | null | undefined): boolean {
@@ -49,32 +136,187 @@ export function isManagerEmailVerified(user: User | null | undefined): boolean {
   );
 }
 
+export async function signInManagerWithPassword(
+  rawEmail: string,
+  password: string
+): Promise<Session> {
+  const client = requireSupabaseClient();
+  const email = normalizeEmail(rawEmail);
+  if (typeof password !== 'string' || password.length === 0) {
+    throw new Error('Enter your password.');
+  }
+
+  let result: Awaited<ReturnType<typeof client.auth.signInWithPassword>>;
+  try {
+    result = await client.auth.signInWithPassword({ email, password });
+  } catch (error) {
+    throw mapSupabaseAuthError(
+      error,
+      'Unable to sign in right now. Please check your connection and retry.'
+    );
+  }
+
+  if (result.error) {
+    throw mapSupabaseAuthError(result.error, 'Unable to sign in. Please try again.');
+  }
+  if (!result.data.session) {
+    throw new Error('Sign-in succeeded without an active session. Please try again.');
+  }
+  return result.data.session;
+}
+
+export async function signUpManagerWithPassword(
+  input: PasswordSignUpInput
+): Promise<PasswordSignUpResult> {
+  const client = requireSupabaseClient();
+  const email = normalizeEmail(input.email);
+  if (
+    typeof input.password !== 'string' ||
+    input.password.length < MIN_MANAGER_PASSWORD_LENGTH
+  ) {
+    throw new Error(
+      `Password must be at least ${MIN_MANAGER_PASSWORD_LENGTH} characters long.`
+    );
+  }
+  if (input.password.length > 128) {
+    throw new Error('Password must be 128 characters or fewer.');
+  }
+
+  const trimmedName = input.fullName?.trim();
+  const emailRedirectTo =
+    typeof window !== 'undefined' ? window.location.origin : undefined;
+
+  let result: Awaited<ReturnType<typeof client.auth.signUp>>;
+  try {
+    result = await client.auth.signUp({
+      email,
+      password: input.password,
+      options: {
+        emailRedirectTo,
+        ...(trimmedName ? { data: { full_name: trimmedName.slice(0, 120) } } : {}),
+      },
+    });
+  } catch (error) {
+    throw mapSupabaseAuthError(
+      error,
+      'Unable to create your account right now. Please check your connection and retry.'
+    );
+  }
+
+  if (result.error) {
+    throw mapSupabaseAuthError(
+      result.error,
+      'Unable to create your account. Please try again.'
+    );
+  }
+
+  const user = result.data.user ?? null;
+  const session = result.data.session ?? null;
+  const possibleExistingAccount =
+    user !== null &&
+    session === null &&
+    Array.isArray(user.identities) &&
+    user.identities.length === 0;
+  const needsEmailConfirmation = !session || !isManagerEmailVerified(user);
+
+  return {
+    user,
+    session,
+    needsEmailConfirmation,
+    possibleExistingAccount,
+  };
+}
+
+export async function resendManagerVerificationEmail(rawEmail: string): Promise<void> {
+  const client = requireSupabaseClient();
+  const email = normalizeEmail(rawEmail);
+  const emailRedirectTo =
+    typeof window !== 'undefined' ? window.location.origin : undefined;
+
+  let result: Awaited<ReturnType<typeof client.auth.resend>>;
+  try {
+    result = await client.auth.resend({
+      type: 'signup',
+      email,
+      options: {
+        emailRedirectTo,
+      },
+    });
+  } catch (error) {
+    throw mapSupabaseAuthError(
+      error,
+      'Unable to resend verification email. Please check your connection and retry.'
+    );
+  }
+
+  if (result.error) {
+    throw mapSupabaseAuthError(
+      result.error,
+      'Unable to resend verification email. Please try again shortly.'
+    );
+  }
+}
+
 export async function signInManagerWithGoogle(): Promise<void> {
   const client = requireSupabaseClient();
   const redirectTo =
     typeof window !== 'undefined' ? window.location.origin : undefined;
 
-  const { error } = await client.auth.signInWithOAuth({
-    provider: 'google',
-    options: {
-      redirectTo,
-      queryParams: {
-        prompt: 'select_account',
+  let result: Awaited<ReturnType<typeof client.auth.signInWithOAuth>>;
+  try {
+    result = await client.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo,
+        queryParams: {
+          prompt: 'select_account',
+        },
       },
-    },
-  });
+    });
+  } catch (error) {
+    throw mapSupabaseAuthError(
+      error,
+      'Unable to start Google sign-in. Please use email and password instead.'
+    );
+  }
 
-  if (error) {
-    throw new Error('Unable to start Google sign-in. Please verify provider setup.');
+  if (result.error) {
+    throw mapSupabaseAuthError(
+      result.error,
+      'Unable to start Google sign-in. Please verify provider setup or use email and password.'
+    );
   }
 }
 
 export async function signOutManager(): Promise<void> {
   const client = requireSupabaseClient();
-  const { error } = await client.auth.signOut();
-  if (error) {
-    throw new Error('Unable to sign out cleanly.');
+  let result: Awaited<ReturnType<typeof client.auth.signOut>>;
+  try {
+    result = await client.auth.signOut({ scope: 'global' });
+  } catch (error) {
+    throw mapSupabaseAuthError(
+      error,
+      'Unable to sign out right now. Check your connection and retry.'
+    );
   }
+  if (result.error) {
+    throw mapSupabaseAuthError(
+      result.error,
+      'Unable to sign out cleanly. Please retry.'
+    );
+  }
+}
+
+export async function refreshManagerSession(): Promise<Session | null> {
+  const client = requireSupabaseClient();
+  const { data, error } = await client.auth.refreshSession();
+  if (error) {
+    throw mapSupabaseAuthError(
+      error,
+      'Unable to refresh your session. Please sign in again.'
+    );
+  }
+  return data.session ?? null;
 }
 
 export async function getCurrentManagerAccessToken(
@@ -82,11 +324,11 @@ export async function getCurrentManagerAccessToken(
 ): Promise<string> {
   const client = requireSupabaseClient();
   if (forceRefresh) {
-    const { data, error } = await client.auth.refreshSession();
-    if (error || !data.session?.access_token) {
+    const refreshed = await refreshManagerSession();
+    if (!refreshed?.access_token) {
       throw new Error('Unable to refresh the active manager session.');
     }
-    return data.session.access_token;
+    return refreshed.access_token;
   }
 
   const { data, error } = await client.auth.getSession();
@@ -96,7 +338,7 @@ export async function getCurrentManagerAccessToken(
   return data.session.access_token;
 }
 
-const apiBaseUrl = (
+export const apiBaseUrl = (
   (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? ''
 )
   .trim()

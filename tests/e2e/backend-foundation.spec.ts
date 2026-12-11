@@ -200,7 +200,7 @@ test.describe('Stage 4 – Slice 0C: Supabase Backend Foundation', () => {
     expect(typeof caps.authServerUserLookup).toBe('boolean');
     expect(caps.jwtDenylistRevocation).toBe(false);
     expect(caps.directPostgrestRevocationEnforced).toBe(false);
-    expect(caps.migrationsStatus).toBe('pending-external-apply');
+    expect(caps.migrationsStatus).toBe('applied-verified');
 
     expect(
       assertValidSupabaseUrl('https://hwakghfquonfknmswsxy.supabase.co/')

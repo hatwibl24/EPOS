@@ -5,6 +5,12 @@ import path from 'path';
 import healthHandler from './api/health.ts';
 import authSessionHandler from './api/auth/session.ts';
 import maChatHandler from './api/ai/ma-chat.ts';
+import managerWorkspaceHandler from './api/manager/workspace.ts';
+import managerProfileHandler from './api/manager/profile.ts';
+import managerOnboardingHandler from './api/manager/onboarding.ts';
+import managerBusinessesHandler from './api/manager/businesses.ts';
+import managerStoresHandler from './api/manager/businesses/[businessId]/stores.ts';
+import managerBranchesHandler from './api/manager/businesses/[businessId]/stores/[storeId]/branches.ts';
 import { applySecurityHeaders } from './api/_lib/httpSecurity.ts';
 
 dotenv.config({ path: '.env.local' });
@@ -61,6 +67,30 @@ async function startServer() {
 
   app.all('/api/auth/session', (req, res) => {
     void authSessionHandler(req, res);
+  });
+
+  app.all('/api/manager/workspace', (req, res) => {
+    void managerWorkspaceHandler(req, res);
+  });
+
+  app.all('/api/manager/profile', (req, res) => {
+    void managerProfileHandler(req, res);
+  });
+
+  app.all('/api/manager/onboarding', (req, res) => {
+    void managerOnboardingHandler(req, res);
+  });
+
+  app.all('/api/manager/businesses/:businessId/stores/:storeId/branches', (req, res) => {
+    void managerBranchesHandler(req, res);
+  });
+
+  app.all('/api/manager/businesses/:businessId/stores', (req, res) => {
+    void managerStoresHandler(req, res);
+  });
+
+  app.all('/api/manager/businesses', (req, res) => {
+    void managerBusinessesHandler(req, res);
   });
 
   app.all('/api/ai/ma-chat', (req, res) => {

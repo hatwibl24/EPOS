@@ -164,6 +164,19 @@
   scrollbar-width: none;
 }
 
+@keyframes global-loading-slide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.animate-global-loading-bar {
+  animation: global-loading-slide 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
