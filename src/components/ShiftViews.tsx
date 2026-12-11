@@ -1,11 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowDownCircle, CheckCircle2, Lock, Printer, Unlock, X } from 'lucide-react';
-import {
-  CashDenominations,
-  CashMovement,
-  Shift,
-} from '../types/pos';
+import { CheckCircle2, Lock, Printer, Unlock, X } from 'lucide-react';
+import { CashDenominations, Shift } from '../types/pos';
 import { formatCurrency, formatDateTime, formatTime } from '../utils/format';
 import { computeDenominationsTotal } from '../utils/posStoreHelpers';
 
@@ -112,148 +108,6 @@ export const OpenShiftModal: React.FC<{
   );
 };
 
-export const CashMovementModal: React.FC<{
-  isOpen: boolean;
-  currency: string;
-  onSubmit: (payload: {
-    type: 'Cash Drop' | 'Petty Cash';
-    amount: number;
-    reason: string;
-  }) => void;
-  onClose: () => void;
-}> = ({ isOpen, currency, onSubmit, onClose }) => {
-  const [type, setType] = useState<'Cash Drop' | 'Petty Cash'>('Cash Drop');
-  const [amountStr, setAmountStr] = useState('');
-  const [reason, setReason] = useState('');
-  const [error, setError] = useState('');
-
-  if (!isOpen) return null;
-
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const amt = Math.round(Number(amountStr) || 0);
-    if (amt <= 0) {
-      setError('Enter an amount greater than zero.');
-      return;
-    }
-    onSubmit({
-      type,
-      amount: amt,
-      reason: reason.trim() || type,
-    });
-    setAmountStr('');
-    setReason('');
-    setError('');
-    onClose();
-  };
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="cash-movement-title"
-    >
-      <div className="w-full max-w-sm rounded-3xl bg-[#1C1C1E] border border-white/[0.1] shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.08]">
-          <h2
-            id="cash-movement-title"
-            className="text-base font-semibold text-white flex items-center gap-2"
-          >
-            <ArrowDownCircle className="h-4 w-4 text-[#0A84FF]" />
-            Cash Out Drawer
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close cash out dialog"
-            className="rounded-full p-1 text-[#86868B] hover:bg-white/[0.08] hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-white/[0.06]">
-            {(['Cash Drop', 'Petty Cash'] as const).map((opt) => (
-              <button
-                key={opt}
-                type="button"
-                onClick={() => setType(opt)}
-                className={`min-h-[38px] rounded-lg px-3 text-xs font-semibold transition-colors ${
-                  type === opt
-                    ? 'bg-[#2C2C2E] text-white'
-                    : 'text-[#86868B] hover:text-white'
-                }`}
-              >
-                {opt}
-              </button>
-            ))}
-          </div>
-
-          <div>
-            <label
-              htmlFor="cash-mv-amount"
-              className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-            >
-              Amount ({currency})
-            </label>
-            <input
-              id="cash-mv-amount"
-              type="number"
-              min={1}
-              inputMode="numeric"
-              value={amountStr}
-              onChange={(e) => setAmountStr(e.target.value)}
-              placeholder="20000"
-              className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2.5 text-base font-mono text-white tabular-nums focus:outline-none focus:border-[#0A84FF]"
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="cash-mv-reason"
-              className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
-            >
-              Reason
-            </label>
-            <input
-              id="cash-mv-reason"
-              type="text"
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder={
-                type === 'Cash Drop'
-                  ? 'e.g. Safe drop'
-                  : 'e.g. Boda delivery / cleaning supplies'
-              }
-              className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
-            />
-          </div>
-
-          {error && <p className="text-xs text-[#FF453A]">{error}</p>}
-
-          <div className="flex justify-end gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-xl px-4 py-2 text-xs font-medium text-[#A1A1A6] hover:text-white"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="min-h-[40px] rounded-xl bg-[#0A84FF] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0077ED]"
-            >
-              Record {type}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-};
-
 const EMPTY_DENOMS: CashDenominations = {
   n50000: 0,
   n20000: 0,
@@ -283,8 +137,6 @@ export const CloseShiftModal: React.FC<{
     cardSales: number;
     creditSales: number;
     cashRefunds: number;
-    cashDrops: number;
-    pettyCash: number;
     cashRepayments: number;
     cashExpenses: number;
     expectedCash: number;
@@ -527,21 +379,16 @@ export const CloseShiftModal: React.FC<{
 
 export const ShiftReportModal: React.FC<{
   shift: Shift | null;
-  movements?: CashMovement[];
   currency: string;
   onClose: () => void;
-}> = ({ shift, movements = [], currency, onClose }) => {
+}> = ({ shift, currency, onClose }) => {
   const frameRef = useRef<HTMLIFrameElement>(null);
-
-  const shiftMoves = useMemo(
-    () => (shift ? movements.filter((m) => m.shiftId === shift.id) : []),
-    [movements, shift]
-  );
 
   if (!shift) return null;
 
   const counted = shift.countedCash ?? shift.expectedCash;
   const variance = shift.variance ?? 0;
+  const drawerExpenses = shift.cashExpenses ?? 0;
 
   const printableHtml = `<!doctype html><html><head><meta charset="utf-8"><title>Shift Report</title>
   <style>
@@ -563,8 +410,7 @@ export const ShiftReportModal: React.FC<{
       <div class="r"><span>Card Sales</span><span>${formatCurrency(shift.cardSales, currency)}</span></div>
       <div class="r"><span>Credit Issued</span><span>${formatCurrency(shift.creditSales, currency)}</span></div>
       <div class="r"><span>Cash Refunds</span><span>-${formatCurrency(shift.cashRefunds, currency)}</span></div>
-      <div class="r"><span>Cash Drops</span><span>-${formatCurrency(shift.cashDrops, currency)}</span></div>
-      <div class="r"><span>Petty Cash</span><span>-${formatCurrency(shift.pettyCash, currency)}</span></div>
+      ${drawerExpenses > 0 ? `<div class="r"><span>Drawer Expenses</span><span>-${formatCurrency(drawerExpenses, currency)}</span></div>` : ''}
     </div>
     <div class="sec">
       <div class="r b"><span>Expected Cash</span><span>${formatCurrency(shift.expectedCash, currency)}</span></div>
@@ -666,30 +512,13 @@ export const ShiftReportModal: React.FC<{
                   <span>Cash Refunds</span>
                   <span>-{formatCurrency(shift.cashRefunds, currency)}</span>
                 </div>
-                <div className="flex justify-between text-red-700">
-                  <span>Cash Drops</span>
-                  <span>-{formatCurrency(shift.cashDrops, currency)}</span>
-                </div>
-                <div className="flex justify-between text-red-700">
-                  <span>Petty Cash</span>
-                  <span>-{formatCurrency(shift.pettyCash, currency)}</span>
-                </div>
+                {drawerExpenses > 0 && (
+                  <div className="flex justify-between text-red-700">
+                    <span>Drawer Expenses</span>
+                    <span>-{formatCurrency(drawerExpenses, currency)}</span>
+                  </div>
+                )}
               </div>
-              {shiftMoves.length > 0 && (
-                <div className="space-y-1 text-[11px] border-b border-dashed border-neutral-300 pb-3">
-                  <p className="font-bold uppercase text-[10px] text-neutral-500">
-                    Cash Movements
-                  </p>
-                  {shiftMoves.map((m) => (
-                    <div key={m.id} className="flex justify-between gap-2">
-                      <span className="truncate">{m.type}: {m.reason}</span>
-                      <span className="tabular-nums shrink-0">
-                        -{formatCurrency(m.amount, currency)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
               <div className="space-y-1 text-xs font-bold tabular-nums">
                 <div className="flex justify-between">
                   <span>Expected Cash</span>

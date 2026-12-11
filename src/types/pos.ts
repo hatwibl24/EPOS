@@ -16,6 +16,7 @@ export interface Branch {
   inventoryStartMode?: InventoryStartMode;
   hardwareSetup?: {
     cameraBarcodeScanner: boolean;
+    barcodeReader?: boolean;
     thermalPrinter: boolean;
   };
 }
@@ -70,6 +71,7 @@ export interface StoreConfig {
   inventoryStartMode?: InventoryStartMode;
   hardwareSetup?: {
     cameraBarcodeScanner: boolean;
+    barcodeReader?: boolean;
     thermalPrinter: boolean;
   };
 }
@@ -232,8 +234,7 @@ export interface Shift {
   cardSales: number;
   creditSales: number;
   cashRefunds: number;
-  cashDrops: number;
-  pettyCash: number;
+  cashExpenses?: number;
   expectedCash: number;
   countedCash?: number;
   denominations?: CashDenominations;
@@ -242,18 +243,6 @@ export interface Shift {
   reviewedBy?: string;
   reviewedAt?: string;
   reviewNote?: string;
-}
-
-export interface CashMovement {
-  id: string;
-  shiftId: string;
-  branchId: string;
-  type: 'Cash Drop' | 'Petty Cash';
-  amount: number;
-  reason: string;
-  workerId: string;
-  workerName: string;
-  createdAt: string;
 }
 
 export interface Customer {
@@ -365,7 +354,6 @@ export type ActivityLogType =
   | 'void'
   | 'refund'
   | 'shift'
-  | 'cash_movement'
   | 'stock'
   | 'credit'
   | 'security';
@@ -418,7 +406,6 @@ export interface StoreWorkspace {
   heldCarts: HeldCart[];
   receiptCounter: number;
   shifts?: Shift[];
-  cashMovements?: CashMovement[];
   approvals?: ApprovalRequest[];
   customers?: Customer[];
   creditEntries?: CreditEntry[];

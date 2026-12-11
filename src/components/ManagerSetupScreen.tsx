@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -13,6 +13,7 @@ import {
   PackagePlus,
   Plus,
   Printer,
+  ScanBarcode,
   ShoppingBag,
   SlidersHorizontal,
   Smartphone,
@@ -20,6 +21,7 @@ import {
   Upload,
   UserCheck,
   Users,
+  X,
 } from 'lucide-react';
 import {
   ImportedProductSeed,
@@ -63,6 +65,7 @@ export interface ExtraBranchPayload {
   importedProducts?: ImportedProductSeed[];
   hardwareSetup?: {
     cameraBarcodeScanner: boolean;
+    barcodeReader?: boolean;
     thermalPrinter: boolean;
   };
 }
@@ -93,6 +96,7 @@ export interface ManagerSignupPayload {
   importedProducts?: ImportedProductSeed[];
   hardwareSetup: {
     cameraBarcodeScanner: boolean;
+    barcodeReader?: boolean;
     thermalPrinter: boolean;
   };
   extraBranches?: ExtraBranchPayload[];
@@ -124,6 +128,7 @@ interface BranchCheckoutConfig {
   inventoryStartMode: InventoryStartMode;
   importedProducts?: ImportedProductSeed[];
   cameraBarcodeScanner: boolean;
+  barcodeReader: boolean;
   thermalPrinter: boolean;
 }
 
@@ -158,6 +163,7 @@ interface AssistantPopupTarget {
 interface ManagerSetupScreenProps {
   existingManager?: ManagerProfile | null;
   existingManagerStores?: StoreWorkspace[];
+  initialGoogleEmail?: string;
   onCompleteSignup: (payload: ManagerSignupPayload) => void;
   onGoToSignIn: () => void;
   onCancelToDashboard?: () => void;
@@ -240,6 +246,7 @@ function createDefaultCheckoutConfig(): BranchCheckoutConfig {
     selectedPaymentOptions: [],
     inventoryStartMode: 'sample',
     cameraBarcodeScanner: true,
+    barcodeReader: true,
     thermalPrinter: false,
   };
 }
@@ -280,6 +287,7 @@ function derivePaymentMethods(selectedOptions: CheckoutPaymentOption[]): {
 export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   existingManager = null,
   existingManagerStores = [],
+  initialGoogleEmail,
   onCompleteSignup,
   onGoToSignIn,
   onCancelToDashboard,
@@ -290,11 +298,35 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     existingManager ? 2 : 1
   );
 
+  // Google sign-up mode (pre-fills email, skips email confirmation -> 4 segments)
+  const [isGoogleSignup, setIsGoogleSignup] = useState(() =>
+    Boolean(!existingManager && initialGoogleEmail?.trim())
+  );
+  const [showGoogleModal, setShowGoogleModal] = useState(false);
+  const [googleEmailDraft, setGoogleEmailDraft] = useState(
+    initialGoogleEmail?.trim() ?? ''
+  );
+  const [googleModalError, setGoogleModalError] = useState('');
+
   // Phase 1: Manager Details
   const [managerName, setManagerName] = useState(existingManager?.fullName ?? '');
-  const [email, setEmail] = useState(existingManager?.contact ?? '');
+  const [email, setEmail] = useState(
+    existingManager?.contact ?? initialGoogleEmail?.trim() ?? ''
+  );
   const [managerPhone, setManagerPhone] = useState(existingManager?.phone ?? '');
   const [pin, setPin] = useState(existingManager?.pin ?? '');
+
+  useEffect(() => {
+    if (!isAddingStoreByManager && initialGoogleEmail?.trim()) {
+      setEmail(initialGoogleEmail.trim());
+      setGoogleEmailDraft(initialGoogleEmail.trim());
+      setIsGoogleSignup(true);
+      setSentCode('');
+      setCodeSent(false);
+      setPhase(1);
+      setError('');
+    }
+  }, [initialGoogleEmail, isAddingStoreByManager]);
 
   // Phase 2: Store Information + Unlimited Branches
   const [primaryStore, setPrimaryStore] = useState<StoreUnitDraft>(() =>
@@ -370,8 +402,11 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     if (isAddingStoreByManager) {
       return hasAnyStaffSlots ? [2, 3, 5] : [2, 3];
     }
+    if (isGoogleSignup) {
+      return hasAnyStaffSlots ? [1, 2, 3, 5] : [1, 2, 3];
+    }
     return hasAnyStaffSlots ? [1, 2, 3, 4, 5] : [1, 2, 3, 4];
-  }, [isAddingStoreByManager, hasAnyStaffSlots]);
+  }, [isAddingStoreByManager, isGoogleSignup, hasAnyStaffSlots]);
   const currentStepNumber = Math.max(1, activePhases.indexOf(phase) + 1);
   const totalSteps = activePhases.length;
 
@@ -693,7 +728,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       }
     }
     setError('');
-    if (isAddingStoreByManager) {
+    if (isAddingStoreByManager || isGoogleSignup) {
       if (!hasAnyStaffSlots) {
         finishSignupSubmission([]);
         return;
@@ -848,6 +883,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
           : {}),
         hardwareSetup: {
           cameraBarcodeScanner: cfg.cameraBarcodeScanner,
+          barcodeReader: cfg.barcodeReader,
           thermalPrinter: cfg.thermalPrinter,
         },
       };
@@ -883,6 +919,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
         : {}),
       hardwareSetup: {
         cameraBarcodeScanner: primaryCheckout.cameraBarcodeScanner,
+        barcodeReader: primaryCheckout.barcodeReader,
         thermalPrinter: primaryCheckout.thermalPrinter,
       },
       extraBranches: extraBranchPayloads,
@@ -1051,7 +1088,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   const handleBack = () => {
     setError('');
     if (phase === 5) {
-      setPhase(isAddingStoreByManager ? 3 : 4);
+      setPhase(isAddingStoreByManager || isGoogleSignup ? 3 : 4);
     } else if (phase === 4) {
       setPhase(3);
     } else if (phase === 3) {
@@ -1358,9 +1395,51 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               <p className="text-xs sm:text-sm text-[#9CA3AF]">
                 {isAddingStoreByManager
                   ? `Adding store #${existingManagerStores.length + 1} under ${existingManager?.fullName}`
+                  : isGoogleSignup
+                  ? 'Email verified via Google. Complete your name, phone, PIN, and store setup.'
                   : 'Enter your manager name, email, phone number, and 4-digit PIN.'}
               </p>
             </div>
+
+            {!isAddingStoreByManager && !isGoogleSignup && (
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGoogleEmailDraft(email.trim());
+                    setGoogleModalError('');
+                    setShowGoogleModal(true);
+                  }}
+                  className="w-full rounded-xl bg-[#1C1C1E] hover:bg-[#252528] border border-white/[0.1] py-2.5 sm:py-3 px-4 text-sm font-semibold text-white transition-colors flex items-center justify-center gap-2.5"
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                    />
+                  </svg>
+                  <span>Sign up with Google</span>
+                </button>
+
+                <div className="flex items-center gap-3">
+                  <div className="flex-1 h-px bg-white/[0.1]" />
+                  <span className="text-xs text-[#8E8E93]">or</span>
+                  <div className="flex-1 h-px bg-white/[0.1]" />
+                </div>
+              </div>
+            )}
 
             <div className="space-y-3.5">
               <div>
@@ -1382,12 +1461,20 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               </div>
 
               <div>
-                <label
-                  htmlFor="mgr-email"
-                  className="block text-xs font-semibold text-white mb-1.5"
-                >
-                  Email Address
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label
+                    htmlFor="mgr-email"
+                    className="block text-xs font-semibold text-white"
+                  >
+                    Email Address
+                  </label>
+                  {isGoogleSignup && !isAddingStoreByManager && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#30D158]">
+                      <Check className="w-3 h-3" aria-hidden="true" />
+                      Verified via Google
+                    </span>
+                  )}
+                </div>
                 <input
                   id="mgr-email"
                   type="email"
@@ -1397,6 +1484,15 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   placeholder="sarah@store.com"
                   className={inputClass}
                 />
+                {isGoogleSignup && !isAddingStoreByManager && (
+                  <button
+                    type="button"
+                    onClick={() => setIsGoogleSignup(false)}
+                    className="mt-1 text-[11px] font-medium text-[#9CA3AF] hover:text-white transition-colors"
+                  >
+                    Use standard email verification instead
+                  </button>
+                )}
               </div>
 
               <div className="grid grid-cols-12 gap-2.5 sm:gap-3">
@@ -2062,6 +2158,42 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                 <div className="rounded-xl bg-[#1E1E1E] border border-white/[0.06] px-3.5 py-3 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="h-8 w-8 rounded-lg bg-[#222222] text-[#9CA3AF] flex items-center justify-center shrink-0">
+                      <ScanBarcode className="w-4 h-4" aria-hidden="true" />
+                    </div>
+                    <span className="text-xs sm:text-sm font-medium text-white">
+                      Use USB / Bluetooth barcode reader
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={activeCheckoutConfig.barcodeReader}
+                    aria-label="Use USB or Bluetooth barcode reader"
+                    onClick={() =>
+                      updateActiveBranchCheckout({
+                        barcodeReader: !activeCheckoutConfig.barcodeReader,
+                      })
+                    }
+                    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
+                      activeCheckoutConfig.barcodeReader
+                        ? 'bg-[#2563EB]'
+                        : 'bg-[#374151]'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition duration-200 ${
+                        activeCheckoutConfig.barcodeReader
+                          ? 'translate-x-5'
+                          : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="rounded-xl bg-[#1E1E1E] border border-white/[0.06] px-3.5 py-3 flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="h-8 w-8 rounded-lg bg-[#222222] text-[#9CA3AF] flex items-center justify-center shrink-0">
                       <Printer className="w-4 h-4" aria-hidden="true" />
                     </div>
                     <span className="text-xs sm:text-sm font-medium text-white">
@@ -2104,7 +2236,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.99] py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
             >
               <span>
-                {isAddingStoreByManager && !hasAnyStaffSlots
+                {(isAddingStoreByManager || isGoogleSignup) && !hasAnyStaffSlots
                   ? 'Complete Setup'
                   : 'Continue'}
               </span>
@@ -2466,6 +2598,89 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   : 'Finish Setup'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {showGoogleModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="google-signup-title"
+        >
+          <div className="w-full max-w-[380px] max-h-[90dvh] rounded-2xl bg-[#141416] border border-white/[0.1] p-5 space-y-4 shadow-2xl overflow-y-auto">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2
+                  id="google-signup-title"
+                  className="text-base font-display font-semibold text-white"
+                >
+                  Continue with Google
+                </h2>
+                <p className="text-xs text-[#9CA3AF] mt-0.5">
+                  Confirm your Google email to skip email code verification.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowGoogleModal(false)}
+                aria-label="Close Google sign-up"
+                className="rounded-full p-1.5 text-[#86868B] hover:bg-white/[0.08] hover:text-white transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = googleEmailDraft.trim().toLowerCase();
+                if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+                  setGoogleModalError('Enter a valid Google email address.');
+                  return;
+                }
+                setEmail(clean);
+                setIsGoogleSignup(true);
+                setSentCode('');
+                setCodeSent(false);
+                setGoogleModalError('');
+                setError('');
+                setShowGoogleModal(false);
+              }}
+              className="space-y-3.5"
+            >
+              <div>
+                <label
+                  htmlFor="google-signup-email"
+                  className="block text-xs font-semibold text-white mb-1.5"
+                >
+                  Google Email Address
+                </label>
+                <input
+                  id="google-signup-email"
+                  type="email"
+                  autoFocus
+                  value={googleEmailDraft}
+                  onChange={(e) => {
+                    setGoogleEmailDraft(e.target.value);
+                    setGoogleModalError('');
+                  }}
+                  placeholder="you@gmail.com"
+                  className="w-full rounded-xl bg-[#1E1E1E] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#2563EB]"
+                />
+              </div>
+
+              {googleModalError && (
+                <p className="text-xs font-medium text-[#FF453A]">{googleModalError}</p>
+              )}
+
+              <button
+                type="submit"
+                className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] py-2.5 px-4 text-sm font-semibold text-white transition-colors"
+              >
+                Use Google Account
+              </button>
+            </form>
           </div>
         </div>
       )}

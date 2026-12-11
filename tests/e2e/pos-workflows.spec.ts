@@ -1872,6 +1872,11 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await cameraScannerSwitch.click();
     await expect(cameraScannerSwitch).toHaveAttribute('aria-checked', 'true');
 
+    const readerSwitch = settingsPage.getByRole('switch', {
+      name: 'Enable USB and Bluetooth barcode reader',
+    });
+    await expect(readerSwitch).toHaveAttribute('aria-checked', 'true');
+
     // Card 4: Appearance visual theme cards + font family pills
     await settingsPage.getByRole('button', { name: 'Midnight', exact: true }).click();
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('midnight');
@@ -1916,7 +1921,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     expect(errors).toEqual([]);
   });
 
-  test('N. Shift gate, opening float, Cash Drop, Close Shift with denominations & Assistant Manager shift review', async ({
+  test('N. Shift gate, opening float, Close Shift with denominations & Assistant Manager shift review', async ({
     page,
   }) => {
     const errors: string[] = [];
@@ -1967,25 +1972,18 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(page.getByRole('dialog')).toContainText('POS-1001');
     await page.getByRole('dialog').getByRole('button', { name: 'New Sale' }).click();
 
-    // Navigate to Shift tab -> Record Cash Drop (UGX 20,000) -> Close Shift with denominations
+    // Navigate to Shift tab -> verify Cash Drop system is removed & Close Shift with denominations
     await page.getByRole('navigation', { name: 'Register sections' }).getByRole('button', { name: 'Shift' }).click();
     await expect(page.getByRole('heading', { name: /Register Shift & Cash Drawer/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Cash Drop / Petty Cash' })).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'Cash Drop / Petty Cash' }).click();
-    const cashMoveDialog = page.getByRole('dialog');
-    await cashMoveDialog.locator('#cash-mv-amount').fill('20000');
-    await cashMoveDialog.locator('#cash-mv-reason').fill('Mid-day safe drop');
-    await cashMoveDialog.getByRole('button', { name: 'Record Cash Drop' }).click();
-    await expect(cashMoveDialog).toHaveCount(0);
+    // Expected cash = 50,000 (float) + 4,500 (sale) = 54,500
+    await expect(page.locator('main')).toContainText('UGX 54,500');
 
-    // Expected cash = 50,000 (float) + 4,500 (sale) - 20,000 (drop) = 34,500
-    await expect(page.locator('main')).toContainText('UGX 34,500');
-
-    // Close Shift with 1x 20k, 1x 10k, 4,500 coins = 34,500 -> Balanced
+    // Close Shift with 1x 50k + 4,500 coins = 54,500 -> Balanced
     await page.getByRole('button', { name: 'Close Shift' }).click();
     const closeDialog = page.getByRole('dialog');
-    await closeDialog.locator('#denom-n20000').fill('1');
-    await closeDialog.locator('#denom-n10000').fill('1');
+    await closeDialog.locator('#denom-n50000').fill('1');
     await closeDialog.locator('#denom-coins').fill('4500');
     await expect(closeDialog).toContainText('Balanced (0)');
     await closeDialog.locator('#close-shift-note').fill('Drawer balanced cleanly');
@@ -2245,6 +2243,9 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await addDialog.locator('#prod-name').fill('Custom Juice');
     await addDialog.locator('#prod-category').fill('Beverages');
     await addDialog.locator('#prod-barcode').fill('6001001001001');
+    // Scanner Enter suffix records barcode cleanly without submitting incomplete form
+    await addDialog.locator('#prod-barcode').press('Enter');
+    await expect(addDialog).toContainText('Barcode recorded');
     await addDialog.locator('#prod-cost').fill('2000');
     await addDialog.locator('#prod-sell').fill('3000');
     await addDialog.locator('#prod-initial-stock').fill('10');
@@ -2264,18 +2265,30 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(dupDialog).toContainText(/already assigned/i);
     await dupDialog.getByRole('button', { name: 'Cancel' }).click();
 
-    // Cashier scans/enters unknown barcode '6009998887771' -> Links to Existing Product -> auto-adds to cart!
+    // Cashier uses USB/Bluetooth HID keyboard-wedge scan without focusing search input -> adds Custom Juice directly to cart!
     await page.getByRole('button', { name: 'Sign Out' }).click();
     await loginAsWorker(page, 'Barcode Mart', 'Bugolobi', '3344');
     await openShiftIfNeeded(page, '10000');
 
-    const searchInput = page.getByLabel('Search products manually');
-    await searchInput.fill('6009998887771');
-    await searchInput.press('Enter');
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.type('6001001001001');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('table')).toContainText('Custom Juice');
+    await expect(page.locator('aside')).toContainText('UGX 3,000');
+
+    // Also verify Barcode Reader mode inside scanner modal + linking unknown barcode '6009998887771'
+    await page.getByRole('button', { name: 'Scan barcode with camera' }).click();
+    const scanModal = page.getByRole('dialog');
+    await expect(scanModal).toBeVisible();
+    await scanModal.getByRole('tab', { name: 'Barcode Reader' }).click();
+    await expect(scanModal).toContainText('USB / Bluetooth Barcode Reader Ready');
+    await scanModal.locator('#manual-barcode-input').fill('6009998887771');
+    await scanModal.getByRole('button', { name: 'Use Code' }).click();
+
     const unknownDialog = page.getByRole('dialog');
     await expect(unknownDialog).toContainText('Unknown Barcode');
     await unknownDialog.getByRole('button', { name: 'Link Barcode & Add to Cart' }).click();
-    await expect(page.locator('aside')).not.toContainText('UGX 0');
+    await expect(page.locator('aside')).not.toContainText('Grand TotalUGX 3,000');
 
     // Cashier logs a missing customer item request
     await page
@@ -2319,6 +2332,18 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await page.getByRole('button', { name: 'Accept Count', exact: true }).click();
     await expect(page.locator('main')).not.toContainText('Pending Restock Requests');
     await expect(page.locator('main')).not.toContainText('Submitted Stock Counts');
+
+    // Accept & Stock Customer Item Request 'Almond Milk 1L' -> automatically clears notification from Manager side
+    await page.getByRole('button', { name: 'Accept & Stock' }).click();
+    const stockReqDialog = page.getByRole('dialog', { name: 'Add Product' });
+    await expect(stockReqDialog.locator('#prod-name')).toHaveValue('Almond Milk 1L');
+    await stockReqDialog.locator('#prod-cost').fill('6500');
+    await stockReqDialog.locator('#prod-sell').fill('9000');
+    await stockReqDialog.locator('#prod-initial-stock').fill('12');
+    await stockReqDialog.getByRole('button', { name: 'Save Product' }).click();
+
+    await expect(page.locator('main')).not.toContainText('Customer Item Requests');
+    await expect(page.getByRole('table')).toContainText('Almond Milk 1L');
 
     expect(errors).toEqual([]);
   });
@@ -2383,7 +2408,84 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     expect(errors).toEqual([]);
   });
+
+  test('S. Google Manager Sign-Up pre-fills email, skips email confirmation & renders 4 segments', async ({
+    page,
+  }) => {
+    const errors: string[] = [];
+    await attachErrorListeners(page, errors);
+    await startFreshApp(page);
+
+    // 1. From Phase 1, click Sign up with Google -> confirm Google email
+    await page.getByRole('button', { name: 'Sign up with Google' }).click();
+    const googleModal = page.getByRole('dialog', { name: 'Continue with Google' });
+    await expect(googleModal).toBeVisible();
+    await googleModal.locator('#google-signup-email').fill('google.mgr@gmail.com');
+    await googleModal.getByRole('button', { name: 'Use Google Account' }).click();
+    await expect(googleModal).toHaveCount(0);
+
+    // Must remain on full form with email pre-filled, Verified via Google badge, and 4 segments!
+    await expect(page.getByText('Step 1 of 4 · Manager Details')).toBeVisible();
+    await expect(page.getByRole('progressbar')).toHaveAttribute('aria-valuemax', '4');
+    await expect(page.locator('#mgr-email')).toHaveValue('google.mgr@gmail.com');
+    await expect(page.getByText('Verified via Google', { exact: true })).toBeVisible();
+
+    await page.locator('#mgr-name').fill('Sarah Google');
+    await page.locator('#mgr-phone').fill('0709445566');
+    await page.locator('#mgr-pin').fill('4321');
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    // Step 2 of 4: Store Information
+    await expect(page.getByText('Step 2 of 4 · Store Information')).toBeVisible();
+    await page.locator('#unit-primary-name').fill('Google Fresh Mart');
+    await page.locator('#unit-primary-location').fill('Bugolobi');
+    await page.locator('#unit-primary-emp').fill('1');
+    await page.locator('#unit-primary-goods').fill('30');
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    // Step 3 of 4: Checkout & Launch (verify USB/Bluetooth barcode reader toggle defaults ON)
+    await expect(page.getByText('Step 3 of 4 · Checkout & Launch')).toBeVisible();
+    await expect(
+      page.getByRole('switch', { name: 'Use USB or Bluetooth barcode reader' })
+    ).toHaveAttribute('aria-checked', 'true');
+    await page.getByRole('button', { name: 'Cash', exact: true }).click();
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    // Must skip Verify Email completely and jump straight to Step 4 of 4 · Staff Setup!
+    await expect(page.getByRole('heading', { name: 'Verify email' })).toHaveCount(0);
+    await expect(page.getByText('Step 4 of 4 · Staff Setup')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Lastly, your staff' })).toBeVisible();
+
+    // Back from Step 4 returns directly to Step 3 of 4
+    await page.getByRole('button', { name: 'Back', exact: true }).click();
+    await expect(page.getByText('Step 3 of 4 · Checkout & Launch')).toBeVisible();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByText('Step 4 of 4 · Staff Setup')).toBeVisible();
+
+    await page.getByLabel('Google Fresh Mart cashier 1 full name').fill('Paul Kato');
+    await page.getByLabel('Google Fresh Mart cashier 1 4-digit PIN').fill('7788');
+    await page.getByRole('button', { name: 'Complete Setup' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Google Fresh Mart', level: 1 })).toBeVisible();
+
+    // 2. Also verify unregistered email in LoginScreen Google modal offers direct 4-segment Google Sign-Up
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await page.getByRole('button', { name: 'Manager', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign in with Google' }).click();
+    const loginGoogleModal = page.getByRole('dialog', { name: 'Continue with Google' });
+    await loginGoogleModal.locator('#google-email-input').fill('brandnew.owner@gmail.com');
+    await loginGoogleModal.getByRole('button', { name: 'Continue to PIN' }).click();
+    await loginGoogleModal
+      .getByRole('button', { name: /Sign up with this Google email \(brandnew\.owner@gmail\.com\)/ })
+      .click();
+
+    await expect(page.getByText('Step 1 of 4 · Manager Details')).toBeVisible();
+    await expect(page.locator('#mgr-email')).toHaveValue('brandnew.owner@gmail.com');
+
+    expect(errors).toEqual([]);
+  });
 });
+
 
 
 

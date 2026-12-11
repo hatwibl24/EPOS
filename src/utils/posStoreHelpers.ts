@@ -29,7 +29,6 @@ import {
   SEED_WORKERS,
   createSeedActivityLog,
   createSeedApprovals,
-  createSeedCashMovements,
   createSeedCreditEntries,
   createSeedCreditRepayments,
   createSeedCustomers,
@@ -315,7 +314,7 @@ export function computeShiftLiveSummary(
   shift: Shift,
   store: Pick<
     StoreWorkspace,
-    'sales' | 'cashMovements' | 'creditRepayments' | 'expenses'
+    'sales' | 'creditRepayments' | 'expenses'
   >
 ): {
   cashSales: number;
@@ -323,8 +322,6 @@ export function computeShiftLiveSummary(
   cardSales: number;
   creditSales: number;
   cashRefunds: number;
-  cashDrops: number;
-  pettyCash: number;
   cashRepayments: number;
   cashExpenses: number;
   expectedCash: number;
@@ -336,10 +333,8 @@ export function computeShiftLiveSummary(
       cardSales: shift.cardSales,
       creditSales: shift.creditSales,
       cashRefunds: shift.cashRefunds,
-      cashDrops: shift.cashDrops,
-      pettyCash: shift.pettyCash,
       cashRepayments: 0,
-      cashExpenses: 0,
+      cashExpenses: shift.cashExpenses ?? 0,
       expectedCash: shift.expectedCash,
     };
   }
@@ -385,14 +380,6 @@ export function computeShiftLiveSummary(
     }
   }
 
-  let cashDrops = 0;
-  let pettyCash = 0;
-  for (const mv of store.cashMovements ?? []) {
-    if (mv.shiftId !== shift.id) continue;
-    if (mv.type === 'Cash Drop') cashDrops += mv.amount;
-    else pettyCash += mv.amount;
-  }
-
   let cashRepayments = 0;
   for (const rep of store.creditRepayments ?? []) {
     if (rep.branchId !== shift.branchId) continue;
@@ -417,8 +404,6 @@ export function computeShiftLiveSummary(
       cashSales +
       cashRepayments -
       cashRefunds -
-      cashDrops -
-      pettyCash -
       cashExpenses
   );
 
@@ -428,8 +413,6 @@ export function computeShiftLiveSummary(
     cardSales,
     creditSales,
     cashRefunds,
-    cashDrops,
-    pettyCash,
     cashRepayments,
     cashExpenses,
     expectedCash,
@@ -826,7 +809,6 @@ export function createDemoStore(): StoreWorkspace {
     heldCarts: createSeedHeldCarts().filter((h) => h.branchId === primaryBranch.id),
     receiptCounter: nextCounter,
     shifts: createSeedShifts(),
-    cashMovements: createSeedCashMovements(),
     approvals: createSeedApprovals(),
     customers: createSeedCustomers(),
     creditEntries: createSeedCreditEntries(),
@@ -859,6 +841,7 @@ export interface NewStoreRegistrationInput {
   importedProducts?: ImportedProductSeed[];
   hardwareSetup: {
     cameraBarcodeScanner: boolean;
+    barcodeReader?: boolean;
     thermalPrinter: boolean;
   };
   includeSampleData: boolean;
@@ -876,6 +859,7 @@ export interface NewStoreRegistrationInput {
     importedProducts?: ImportedProductSeed[];
     hardwareSetup?: {
       cameraBarcodeScanner: boolean;
+      barcodeReader?: boolean;
       thermalPrinter: boolean;
     };
   }>;
@@ -1103,7 +1087,6 @@ export function buildNewStoreWorkspace(
     heldCarts,
     receiptCounter: 1001,
     shifts: [],
-    cashMovements: [],
     approvals: [],
     customers: [],
     creditEntries: [],

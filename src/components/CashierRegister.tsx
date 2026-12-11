@@ -16,7 +16,6 @@ import {
   SplitSquareHorizontal,
   Trash2,
   UserCheck,
-  Wallet,
   Wifi,
   WifiOff,
   X,
@@ -28,7 +27,6 @@ import {
   Branch,
   CartItem,
   CashDenominations,
-  CashMovement,
   CreditEntry,
   CreditRepayment,
   Customer,
@@ -65,10 +63,9 @@ import {
 } from '../utils/posStoreHelpers';
 import { ReceiptModal } from './ReceiptModal';
 import { BrandMark } from './BrandMark';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { BarcodeScannerModal, playBarcodeBeep } from './BarcodeScannerModal';
 import { VoidRefundModal } from './VoidRefundModal';
 import {
-  CashMovementModal,
   CloseShiftModal,
   OpenShiftModal,
   ShiftReportModal,
@@ -87,7 +84,6 @@ interface CashierRegisterProps {
   heldCarts: HeldCart[];
   sales: SaleRecord[];
   shifts?: Shift[];
-  cashMovements?: CashMovement[];
   approvals?: ApprovalRequest[];
   customers?: Customer[];
   creditEntries?: CreditEntry[];
@@ -103,6 +99,7 @@ interface CashierRegisterProps {
   vatEnabled?: boolean;
   vatRate?: number;
   cameraScannerEnabled?: boolean;
+  barcodeReaderEnabled?: boolean;
   offlineQueuedCount?: number;
   roleSubtitle?: string;
   headerCenter?: React.ReactNode;
@@ -134,14 +131,6 @@ interface CashierRegisterProps {
     worker: { id: string; fullName: string; role?: WorkerRole },
     openingFloat: number
   ) => Shift;
-  onAddCashMovement?: (payload: {
-    shiftId: string;
-    branchId: string;
-    type: 'Cash Drop' | 'Petty Cash';
-    amount: number;
-    reason: string;
-    worker: { id: string; fullName: string; role?: WorkerRole };
-  }) => void;
   onCloseShift?: (payload: {
     shiftId: string;
     denominations: CashDenominations;
@@ -273,7 +262,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   heldCarts,
   sales,
   shifts = [],
-  cashMovements = [],
   approvals = [],
   customers = [],
   creditEntries = [],
@@ -289,6 +277,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   vatEnabled = false,
   vatRate = 18,
   cameraScannerEnabled = true,
+  barcodeReaderEnabled = true,
   offlineQueuedCount = 0,
   roleSubtitle,
   headerCenter,
@@ -301,7 +290,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   onCompleteSale,
   onVerifyAuthorizerPin,
   onOpenShift,
-  onAddCashMovement,
   onCloseShift,
   onProcessVoidOrRefund,
   onSubmitApprovalRequest,
@@ -387,7 +375,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
 
   // Shift modals & state
   const [showOpenShiftModal, setShowOpenShiftModal] = useState(false);
-  const [showCashMovementModal, setShowCashMovementModal] = useState(false);
   const [showCloseShiftModal, setShowCloseShiftModal] = useState(false);
   const [closedShiftReport, setClosedShiftReport] = useState<Shift | null>(
     null
@@ -438,7 +425,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
       !showScannerModal &&
       !unknownBarcode &&
       !showOpenShiftModal &&
-      !showCashMovementModal &&
       !showCloseShiftModal &&
       !voidTargetSale &&
       !showCustomerModal
@@ -457,7 +443,122 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
     showScannerModal,
     unknownBarcode,
     showOpenShiftModal,
-    showCashMovementModal,
+    showCloseShiftModal,
+    voidTargetSale,
+    showCustomerModal,
+  ]);
+
+  const wedgeBufferRef = useRef<{
+    chars: string;
+    lastTime: number;
+    timer: number | null;
+  }>({ chars: '', lastTime: 0, timer: null });
+  const handleBarcodeMatchRef = useRef<(rawCode: string) => void>(() => {});
+
+  useEffect(() => {
+    const canGlobalWedgeScan =
+      barcodeReaderEnabled &&
+      activeView === 'register' &&
+      !showUnlistedModal &&
+      !showHoldModal &&
+      !showMobileCheckoutSheet &&
+      !completedReceipt &&
+      !inspectedShiftReceipt &&
+      !showScannerModal &&
+      !unknownBarcode &&
+      !showOpenShiftModal &&
+      !showCloseShiftModal &&
+      !voidTargetSale &&
+      !showCustomerModal;
+
+    if (!canGlobalWedgeScan) return;
+
+    const clearBuffer = () => {
+      if (wedgeBufferRef.current.timer !== null) {
+        window.clearTimeout(wedgeBufferRef.current.timer);
+        wedgeBufferRef.current.timer = null;
+      }
+      wedgeBufferRef.current.chars = '';
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const activeEl = document.activeElement;
+      const isTextField =
+        activeEl instanceof HTMLInputElement ||
+        activeEl instanceof HTMLTextAreaElement ||
+        activeEl instanceof HTMLSelectElement ||
+        (activeEl instanceof HTMLElement && activeEl.isContentEditable);
+
+      if (isTextField) {
+        return;
+      }
+
+      const now = Date.now();
+      const buf = wedgeBufferRef.current;
+
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        if (buf.chars.length >= 4 && now - buf.lastTime <= 140) {
+          e.preventDefault();
+          e.stopPropagation();
+          const scanned = buf.chars.replace(/[\x00-\x1F\x7F]+/g, '').trim();
+          clearBuffer();
+          if (scanned) {
+            playBarcodeBeep();
+            handleBarcodeMatchRef.current(scanned);
+          }
+        } else {
+          clearBuffer();
+        }
+        return;
+      }
+
+      if (e.key.length === 1) {
+        if (now - buf.lastTime > 90) {
+          buf.chars = e.key;
+        } else {
+          buf.chars += e.key;
+        }
+        buf.lastTime = now;
+        if (buf.timer !== null) {
+          window.clearTimeout(buf.timer);
+        }
+        buf.timer = window.setTimeout(() => {
+          const scanned = buf.chars.replace(/[\x00-\x1F\x7F]+/g, '').trim();
+          buf.chars = '';
+          buf.timer = null;
+          if (
+            scanned.length >= 6 &&
+            products.some(
+              (p) =>
+                p.barcode &&
+                p.barcode.trim().toLowerCase() === scanned.toLowerCase()
+            )
+          ) {
+            playBarcodeBeep();
+            handleBarcodeMatchRef.current(scanned);
+          }
+        }, 120);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      clearBuffer();
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [
+    barcodeReaderEnabled,
+    activeView,
+    products,
+    showUnlistedModal,
+    showHoldModal,
+    showMobileCheckoutSheet,
+    completedReceipt,
+    inspectedShiftReceipt,
+    showScannerModal,
+    unknownBarcode,
+    showOpenShiftModal,
     showCloseShiftModal,
     voidTargetSale,
     showCustomerModal,
@@ -541,8 +642,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
         cardSales: 0,
         creditSales: 0,
         cashRefunds: 0,
-        cashDrops: 0,
-        pettyCash: 0,
         cashRepayments: 0,
         cashExpenses: 0,
         expectedCash: 0,
@@ -550,11 +649,10 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
     }
     return computeShiftLiveSummary(activeOpenShift, {
       sales,
-      cashMovements,
       creditRepayments,
       expenses: [],
     });
-  }, [activeOpenShift, sales, cashMovements, creditRepayments]);
+  }, [activeOpenShift, sales, creditRepayments]);
 
   const branchShifts = useMemo(
     () =>
@@ -565,16 +663,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
             new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime()
         ),
     [shifts, branch.id]
-  );
-
-  const branchCashMovements = useMemo(
-    () =>
-      cashMovements.filter(
-        (cm) =>
-          cm.branchId === branch.id &&
-          (!activeOpenShift || cm.shiftId === activeOpenShift.id)
-      ),
-    [cashMovements, branch.id, activeOpenShift]
   );
 
   const branchCustomers = useMemo(
@@ -793,7 +881,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
   };
 
   const handleBarcodeMatchOrUnknown = (rawCode: string) => {
-    const code = rawCode.trim();
+    const code = rawCode.replace(/[\x00-\x1F\x7F]+/g, '').trim();
     if (!code) return;
     const matched = products.find(
       (p) => p.barcode && p.barcode.trim().toLowerCase() === code.toLowerCase()
@@ -812,6 +900,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
     setLinkTargetProductId(products[0]?.id ?? '');
     setUnknownBarcodeError('');
   };
+  handleBarcodeMatchRef.current = handleBarcodeMatchOrUnknown;
 
   const updateCartQty = (cartItemId: string, delta: number) => {
     const target = cart.find((item) => item.id === cartItemId);
@@ -930,10 +1019,10 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
       return;
     }
 
-    if (e.key === 'Enter') {
+    if (e.key === 'Enter' || e.key === 'Tab') {
       const trimmed = searchQuery.trim();
       if (!trimmed) return;
-      // 1. Exact barcode match takes precedence
+      // 1. Exact barcode match takes precedence (supports Enter or Tab from USB/Bluetooth readers)
       const exactBarcode = products.find(
         (p) =>
           p.barcode &&
@@ -941,7 +1030,19 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
       );
       if (exactBarcode) {
         e.preventDefault();
+        playBarcodeBeep();
         addProductToCart(exactBarcode);
+        setStockNotice(`Scanned: ${exactBarcode.name}`);
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        if (/^\d{6,14}$/.test(trimmed) || (/^[A-Za-z0-9-]{6,}$/.test(trimmed) && /\d{4,}/.test(trimmed))) {
+          e.preventDefault();
+          setIsSearchOpen(false);
+          playBarcodeBeep();
+          handleBarcodeMatchOrUnknown(trimmed);
+        }
         return;
       }
 
@@ -960,6 +1061,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
       if (/^\d{6,14}$/.test(trimmed) || (/^[A-Za-z0-9-]{6,}$/.test(trimmed) && /\d{4,}/.test(trimmed))) {
         e.preventDefault();
         setIsSearchOpen(false);
+        playBarcodeBeep();
         handleBarcodeMatchOrUnknown(trimmed);
       }
       return;
@@ -1830,11 +1932,15 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                   )}
                 </div>
 
-                {cameraScannerEnabled && (
+                {(cameraScannerEnabled || barcodeReaderEnabled) && (
                   <button
                     type="button"
                     onClick={() => setShowScannerModal(true)}
-                    aria-label="Scan barcode with camera"
+                    aria-label={
+                      cameraScannerEnabled
+                        ? 'Scan barcode with camera'
+                        : 'Scan barcode with reader'
+                    }
                     className="min-h-[44px] rounded-xl border border-white/[0.09] bg-[#111113] px-3 inline-flex items-center gap-1.5 text-xs font-medium text-white hover:bg-[#1C1C1E] hover:border-white/[0.16] transition-colors whitespace-nowrap shrink-0"
                   >
                     <Camera className="h-4 w-4 text-[#0A84FF]" />
@@ -2515,27 +2621,15 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
               </p>
             </div>
 
-            {activeOpenShift && (
+            {activeOpenShift && onCloseShift && (
               <div className="flex flex-wrap items-center gap-2">
-                {onAddCashMovement && (
-                  <button
-                    type="button"
-                    onClick={() => setShowCashMovementModal(true)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.12] bg-[#141416] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#1C1C1E]"
-                  >
-                    <Wallet className="h-3.5 w-3.5 text-[#FF9F0A]" />
-                    Cash Drop / Petty Cash
-                  </button>
-                )}
-                {onCloseShift && (
-                  <button
-                    type="button"
-                    onClick={() => setShowCloseShiftModal(true)}
-                    className="rounded-xl bg-[#FF453A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#FF453A]/90"
-                  >
-                    Close Shift
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setShowCloseShiftModal(true)}
+                  className="rounded-xl bg-[#FF453A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#FF453A]/90"
+                >
+                  Close Shift
+                </button>
               </div>
             )}
           </div>
@@ -2564,12 +2658,9 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                 </p>
               </div>
               <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4">
-                <p className="text-xs text-[#86868B]">Drops &amp; Petty Cash</p>
+                <p className="text-xs text-[#86868B]">Cash Refunds</p>
                 <p className="font-mono text-lg font-semibold text-[#FF9F0A] tabular-nums mt-1">
-                  {formatCurrency(
-                    liveShiftSummary.cashDrops + liveShiftSummary.pettyCash,
-                    currency
-                  )}
+                  {formatCurrency(liveShiftSummary.cashRefunds, currency)}
                 </p>
               </div>
             </div>
@@ -2593,37 +2684,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                 </button>
               )}
             </div>
-          )}
-
-          {/* Cash Movements List */}
-          {branchCashMovements.length > 0 && (
-            <section className="rounded-2xl border border-white/[0.08] bg-[#141416] overflow-hidden">
-              <div className="px-4 py-3 border-b border-white/[0.06]">
-                <h2 className="text-sm font-semibold text-white">
-                  Drawer Cash Movements
-                </h2>
-              </div>
-              <div className="divide-y divide-white/[0.06]">
-                {branchCashMovements.map((mv) => (
-                  <div
-                    key={mv.id}
-                    className="px-4 py-3 flex items-center justify-between gap-3 text-xs"
-                  >
-                    <div>
-                      <p className="font-medium text-white">
-                        {mv.type} · {mv.reason}
-                      </p>
-                      <p className="text-[#86868B] mt-0.5">
-                        {mv.workerName} · {formatDateTime(mv.createdAt)}
-                      </p>
-                    </div>
-                    <span className="font-mono font-semibold text-[#FF9F0A] tabular-nums">
-                      -{formatCurrency(mv.amount, currency)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </section>
           )}
 
           {/* Handover Notes */}
@@ -3549,10 +3609,12 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
       )}
 
       {/* Barcode Scanner Modal */}
-      {cameraScannerEnabled && (
+      {(cameraScannerEnabled || barcodeReaderEnabled) && (
         <BarcodeScannerModal
           isOpen={showScannerModal}
           continuous={continuousScan}
+          cameraEnabled={cameraScannerEnabled}
+          readerEnabled={barcodeReaderEnabled}
           onDetected={(code) => handleBarcodeMatchOrUnknown(code)}
           onClose={() => {
             setShowScannerModal(false);
@@ -3606,29 +3668,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
         />
       )}
 
-      {onAddCashMovement && activeOpenShift && (
-        <CashMovementModal
-          isOpen={showCashMovementModal}
-          currency={currency}
-          onSubmit={(payload) => {
-            onAddCashMovement({
-              shiftId: activeOpenShift.id,
-              branchId: branch.id,
-              type: payload.type,
-              amount: payload.amount,
-              reason: payload.reason,
-              worker: {
-                id: worker.id,
-                fullName: worker.fullName,
-                role: worker.role,
-              },
-            });
-            setShowCashMovementModal(false);
-          }}
-          onClose={() => setShowCashMovementModal(false)}
-        />
-      )}
-
       {onCloseShift && activeOpenShift && (
         <CloseShiftModal
           isOpen={showCloseShiftModal}
@@ -3648,9 +3687,7 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
               },
             });
             setShowCloseShiftModal(false);
-            if (closed) {
-              setClosedShiftReport(closed);
-            }
+            if (closed) setClosedShiftReport(closed);
           }}
           onClose={() => setShowCloseShiftModal(false)}
         />
@@ -3658,11 +3695,6 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
 
       <ShiftReportModal
         shift={closedShiftReport}
-        movements={
-          closedShiftReport
-            ? cashMovements.filter((cm) => cm.shiftId === closedShiftReport.id)
-            : []
-        }
         currency={currency}
         onClose={() => setClosedShiftReport(null)}
       />

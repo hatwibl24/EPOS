@@ -22,7 +22,6 @@ import {
   ApprovalRequest,
   AssistantManager,
   Branch,
-  CashMovement,
   ExpenseCategory,
   ExpenseRecord,
   ExpenseSource,
@@ -64,7 +63,7 @@ import { FloatingManagerAiChat } from './FloatingManagerAiChat';
 import { BrandMark } from './BrandMark';
 import { SalesTimelineSection } from './SalesTimelineSection';
 import { ManagerSettingsView } from './ManagerSettingsView';
-import { BarcodeScannerModal } from './BarcodeScannerModal';
+import { BarcodeScannerModal, playBarcodeBeep } from './BarcodeScannerModal';
 import { VoidRefundModal } from './VoidRefundModal';
 import { ShiftReportModal } from './ShiftViews';
 
@@ -162,6 +161,7 @@ interface ManagerDashboardProps {
     storeId: string,
     patch: {
       cameraBarcodeScanner?: boolean;
+      barcodeReader?: boolean;
       thermalPrinter?: boolean;
     }
   ) => void;
@@ -178,8 +178,8 @@ interface ManagerDashboardProps {
   ) => void;
   onUpdateStoreTarget: (storeId: string, dailyTarget: number) => void;
   cameraScannerEnabled?: boolean;
+  barcodeReaderEnabled?: boolean;
   shifts?: Shift[];
-  cashMovements?: CashMovement[];
   approvals?: ApprovalRequest[];
   restockRequests?: RestockRequest[];
   itemRequests?: ItemRequest[];
@@ -270,8 +270,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   onAssignAssistantManagers,
   onUpdateStoreTarget,
   cameraScannerEnabled = true,
+  barcodeReaderEnabled = true,
   shifts = [],
-  cashMovements = [],
   approvals = [],
   restockRequests = [],
   itemRequests = [],
@@ -402,6 +402,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   );
   const [newProdInitialStock, setNewProdInitialStock] = useState('20');
   const [productFormError, setProductFormError] = useState('');
+  const [linkingItemRequestId, setLinkingItemRequestId] = useState<string | null>(null);
+  const [barcodeCapturedMsg, setBarcodeCapturedMsg] = useState('');
 
   // Edit price/barcode modal state
   const [editPriceTarget, setEditPriceTarget] = useState<Product | null>(null);
@@ -410,6 +412,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const [editBarcode, setEditBarcode] = useState('');
   const [editPriceError, setEditPriceError] = useState('');
   const [showEditBarcodeScanner, setShowEditBarcodeScanner] = useState(false);
+
+  const flashBarcodeRecorded = () => {
+    setBarcodeCapturedMsg('Barcode recorded');
+    window.setTimeout(() => setBarcodeCapturedMsg(''), 2200);
+  };
 
   // Worker report, shift inspection, and receipt void/refund modal states
   const [workerReportTarget, setWorkerReportTarget] = useState<{
@@ -1210,7 +1217,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
   }, [scopedWorkers, scopedSales]);
 
-  const handleOpenAddProductModal = () => {
+  const handleOpenAddProductModal = (prefill?: {
+    itemRequestId?: string;
+    itemName?: string;
+  }) => {
     const defaultScopeKey =
       inventoryScopeFilter !== 'all' &&
       comparisonScopes.some((sc) => sc.key === inventoryScopeFilter)
@@ -1221,9 +1231,12 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
           comparisonScopes[0]?.key ??
           `${activeStoreId}:${managerBranch.id}`;
     setNewProdScopeKey(defaultScopeKey);
+    setNewProdName(prefill?.itemName ?? '');
+    setLinkingItemRequestId(prefill?.itemRequestId ?? null);
     setNewProdBarcode('');
     setNewProdInitialStock('20');
     setProductFormError('');
+    setBarcodeCapturedMsg('');
     setShowAddProductModal(true);
   };
 
@@ -1298,6 +1311,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
       initialStockByScope
     );
 
+    if (linkingItemRequestId && initialStock > 0) {
+      onUpdateItemRequestStatus?.(linkingItemRequestId, 'Stocked');
+    }
+
     setNewProdName('');
     setNewProdBarcode('');
     setNewProdCost('');
@@ -1305,7 +1322,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
     setNewProdThreshold('10');
     setNewProdQuickPick(false);
     setNewProdInitialStock('20');
+    setLinkingItemRequestId(null);
     setProductFormError('');
+    setBarcodeCapturedMsg('');
     setShowAddProductModal(false);
   };
 
@@ -1546,6 +1565,10 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   const submittedCounts = useMemo(
     () => stockCounts.filter((c) => c.status === 'Submitted'),
     [stockCounts]
+  );
+  const activeItemRequests = useMemo(
+    () => itemRequests.filter((ir) => ir.status !== 'Stocked'),
+    [itemRequests]
   );
 
   const openRestockModal = (target?: { product: Product; scopeKey: string }) => {
@@ -1863,7 +1886,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
               {/* Pending Approvals & Action Queue Strip */}
               {(pendingApprovals.length > 0 ||
                 pendingRestocks.length > 0 ||
-                submittedCounts.length > 0) && (
+                submittedCounts.length > 0 ||
+                activeItemRequests.length > 0) && (
                 <div className="mb-4 rounded-2xl border border-[#FF9F0A]/30 bg-[#FF9F0A]/10 p-3.5 sm:p-4 space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold text-white">
@@ -1880,12 +1904,17 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                           submittedCounts.length > 0
                             ? `${submittedCounts.length} stock count`
                             : '',
+                          activeItemRequests.length > 0
+                            ? `${activeItemRequests.length} item request`
+                            : '',
                         ]
                           .filter(Boolean)
                           .join(' · ')}
                       </span>
                     </div>
-                    {(pendingRestocks.length > 0 || submittedCounts.length > 0) && (
+                    {(pendingRestocks.length > 0 ||
+                      submittedCounts.length > 0 ||
+                      activeItemRequests.length > 0) && (
                       <button
                         type="button"
                         onClick={() => setActiveTab('inventory')}
@@ -2869,7 +2898,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
                 <button
                   type="button"
-                  onClick={handleOpenAddProductModal}
+                  onClick={() => handleOpenAddProductModal()}
                   className="rounded-xl bg-[#0A84FF] px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white hover:bg-[#0077ED] transition-colors whitespace-nowrap shrink-0"
                 >
                   + Add Product
@@ -2880,7 +2909,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             {/* Restock Requests, Submitted Stock Counts & Customer Item Requests */}
             {(pendingRestocks.length > 0 ||
               submittedCounts.length > 0 ||
-              itemRequests.length > 0) && (
+              activeItemRequests.length > 0) && (
               <div className="space-y-3">
                 {pendingRestocks.length > 0 && (
                   <div className="rounded-2xl border border-[#FF9F0A]/30 bg-[#141416] p-4 space-y-2.5">
@@ -3016,16 +3045,16 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                   </div>
                 )}
 
-                {itemRequests.length > 0 && (
+                {activeItemRequests.length > 0 && (
                   <div className="rounded-2xl border border-white/[0.08] bg-[#141416] p-4 space-y-2.5">
                     <h2 className="text-sm font-display font-semibold text-white">
-                      Customer Item Requests ({itemRequests.length})
+                      Customer Item Requests ({activeItemRequests.length})
                     </h2>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {itemRequests.slice(0, 8).map((ir) => (
+                      {activeItemRequests.slice(0, 8).map((ir) => (
                         <div
                           key={ir.id}
-                          className="rounded-xl border border-white/[0.08] bg-black/40 px-3 py-2.5 flex items-center justify-between gap-2 text-xs"
+                          className="rounded-xl border border-white/[0.08] bg-black/40 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
                         >
                           <div className="min-w-0">
                             <p className="font-medium text-white truncate">
@@ -3036,27 +3065,41 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                               {ir.customerPhone ? ` · ${ir.customerPhone}` : ''}
                             </p>
                           </div>
-                          {onUpdateItemRequestStatus ? (
-                            <select
-                              aria-label={`Status for ${ir.itemName}`}
-                              value={ir.status}
-                              onChange={(e) =>
-                                onUpdateItemRequestStatus(
-                                  ir.id,
-                                  e.target.value as 'Open' | 'Ordered' | 'Stocked'
-                                )
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleOpenAddProductModal({
+                                  itemRequestId: ir.id,
+                                  itemName: ir.itemName,
+                                })
                               }
-                              className="rounded-lg bg-black border border-white/[0.12] px-2 py-1 text-[11px] text-white shrink-0"
+                              className="rounded-lg bg-[#30D158] px-2.5 py-1 text-[11px] font-semibold text-black hover:opacity-90 whitespace-nowrap"
                             >
-                              <option value="Open">Open</option>
-                              <option value="Ordered">Ordered</option>
-                              <option value="Stocked">Stocked</option>
-                            </select>
-                          ) : (
-                            <span className="text-[11px] font-medium text-[#A1A1A6]">
-                              {ir.status}
-                            </span>
-                          )}
+                              Accept &amp; Stock
+                            </button>
+                            {onUpdateItemRequestStatus ? (
+                              <select
+                                aria-label={`Status for ${ir.itemName}`}
+                                value={ir.status}
+                                onChange={(e) =>
+                                  onUpdateItemRequestStatus(
+                                    ir.id,
+                                    e.target.value as 'Open' | 'Ordered' | 'Stocked'
+                                  )
+                                }
+                                className="rounded-lg bg-black border border-white/[0.12] px-2 py-1 text-[11px] text-white shrink-0"
+                              >
+                                <option value="Open">Open</option>
+                                <option value="Ordered">Ordered</option>
+                                <option value="Stocked">Stocked</option>
+                              </select>
+                            ) : (
+                              <span className="text-[11px] font-medium text-[#A1A1A6]">
+                                {ir.status}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -4127,11 +4170,25 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     id="prod-barcode"
                     type="text"
                     value={newProdBarcode}
-                    onChange={(e) => setNewProdBarcode(e.target.value)}
-                    placeholder="e.g. 6001087342018"
+                    onChange={(e) => {
+                      setNewProdBarcode(e.target.value.replace(/[\x00-\x1F\x7F]+/g, ''));
+                      setProductFormError('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === 'Tab') {
+                        const clean = newProdBarcode.replace(/[\x00-\x1F\x7F]+/g, '').trim();
+                        if (clean) {
+                          if (e.key === 'Enter') e.preventDefault();
+                          setNewProdBarcode(clean);
+                          playBarcodeBeep();
+                          flashBarcodeRecorded();
+                        }
+                      }
+                    }}
+                    placeholder="Scan with reader / camera or type SKU"
                     className="flex-1 rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
-                  {cameraScannerEnabled && (
+                  {(cameraScannerEnabled || barcodeReaderEnabled) && (
                     <button
                       type="button"
                       onClick={() => setShowAddProdScanner(true)}
@@ -4142,6 +4199,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </button>
                   )}
                 </div>
+                {barcodeCapturedMsg && (
+                  <p className="mt-1.5 text-[11px] font-medium text-[#30D158]">
+                    {barcodeCapturedMsg}
+                  </p>
+                )}
               </div>
 
               <div>
@@ -4183,7 +4245,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                 type="button"
                 onClick={() => {
                   setShowAddProductModal(false);
+                  setLinkingItemRequestId(null);
                   setProductFormError('');
+                  setBarcodeCapturedMsg('');
                 }}
                 className="rounded-xl px-4 py-2 text-sm font-medium text-[#A1A1A6] hover:text-white"
               >
@@ -4391,13 +4455,24 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     type="text"
                     value={editBarcode}
                     onChange={(e) => {
-                      setEditBarcode(e.target.value);
+                      setEditBarcode(e.target.value.replace(/[\x00-\x1F\x7F]+/g, ''));
                       setEditPriceError('');
                     }}
-                    placeholder="e.g. 6001087342018"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === 'Tab') {
+                        const clean = editBarcode.replace(/[\x00-\x1F\x7F]+/g, '').trim();
+                        if (clean) {
+                          if (e.key === 'Enter') e.preventDefault();
+                          setEditBarcode(clean);
+                          playBarcodeBeep();
+                          flashBarcodeRecorded();
+                        }
+                      }
+                    }}
+                    placeholder="Scan with reader / camera or type SKU"
                     className="flex-1 rounded-xl bg-black/50 border border-white/[0.1] px-3.5 py-2.5 text-sm font-mono text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
                   />
-                  {cameraScannerEnabled && (
+                  {(cameraScannerEnabled || barcodeReaderEnabled) && (
                     <button
                       type="button"
                       onClick={() => setShowEditBarcodeScanner(true)}
@@ -4408,6 +4483,11 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                     </button>
                   )}
                 </div>
+                {barcodeCapturedMsg && (
+                  <p className="mt-1.5 text-[11px] font-medium text-[#30D158]">
+                    {barcodeCapturedMsg}
+                  </p>
+                )}
               </div>
               {editPriceError && (
                 <p className="text-xs font-medium text-[#FF453A]">
@@ -5279,11 +5359,6 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
 
       <ShiftReportModal
         shift={inspectedShiftReport}
-        movements={
-          inspectedShiftReport
-            ? cashMovements.filter((m) => m.shiftId === inspectedShiftReport.id)
-            : []
-        }
         currency={storeConfig.currency}
         onClose={() => setInspectedShiftReport(null)}
       />
@@ -5307,10 +5382,14 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
         />
       )}
 
-      {cameraScannerEnabled && (
+      {(cameraScannerEnabled || barcodeReaderEnabled) && (
         <BarcodeScannerModal
           isOpen={showAddProdScanner || showEditBarcodeScanner}
+          cameraEnabled={cameraScannerEnabled}
+          readerEnabled={barcodeReaderEnabled}
           onDetected={(code) => {
+            playBarcodeBeep();
+            flashBarcodeRecorded();
             if (showAddProdScanner) {
               setNewProdBarcode(code);
               setShowAddProdScanner(false);

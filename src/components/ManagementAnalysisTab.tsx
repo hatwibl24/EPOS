@@ -1739,7 +1739,6 @@ export const ManagementAnalysisTab: React.FC<ManagementAnalysisTabProps> = ({
               <option value="void">Voids</option>
               <option value="refund">Refunds</option>
               <option value="shift">Shifts</option>
-              <option value="cash_movement">Cash Movements</option>
               <option value="stock">Stock</option>
               <option value="credit">Credit</option>
               <option value="sale">Sales</option>

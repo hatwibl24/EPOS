@@ -30,7 +30,6 @@ import {
 import {
   createSeedActivityLog,
   createSeedApprovals,
-  createSeedCashMovements,
   createSeedCreditEntries,
   createSeedCreditRepayments,
   createSeedCustomers,
@@ -48,7 +47,6 @@ import {
   AssistantManager,
   CartItem,
   CashDenominations,
-  CashMovement,
   CreditRepayment,
   Customer,
   ExpenseRecord,
@@ -106,6 +104,27 @@ interface PersistedState {
   lastRegisteredStoreId: string | null;
 }
 
+function markMatchingItemRequestsStocked(
+  requests: ItemRequest[],
+  itemNames: string[],
+  branchId?: string
+): ItemRequest[] {
+  const normalizedTargets = itemNames
+    .map((n) => n.trim().toLowerCase())
+    .filter(Boolean);
+  if (normalizedTargets.length === 0 || requests.length === 0) return requests;
+  const nowIso = new Date().toISOString();
+  return requests.map((ir) => {
+    if (ir.status === 'Stocked') return ir;
+    if (branchId && ir.branchId && ir.branchId !== branchId) return ir;
+    const reqName = ir.itemName.trim().toLowerCase();
+    const matched = normalizedTargets.some(
+      (t) => reqName === t || reqName.includes(t) || t.includes(reqName)
+    );
+    return matched ? { ...ir, status: 'Stocked', updatedAt: nowIso } : ir;
+  });
+}
+
 function normalizeLoadedStore(store: StoreWorkspace): StoreWorkspace {
   if (
     store.id === 'store-demo' &&
@@ -136,7 +155,6 @@ function normalizeLoadedStore(store: StoreWorkspace): StoreWorkspace {
     heldCarts: store.heldCarts ?? [],
     receiptCounter: normalizedCounter,
     shifts: store.shifts ?? (isLegacyDemo ? createSeedShifts() : []),
-    cashMovements: store.cashMovements ?? (isLegacyDemo ? createSeedCashMovements() : []),
     approvals: store.approvals ?? (isLegacyDemo ? createSeedApprovals() : []),
     customers: store.customers ?? (isLegacyDemo ? createSeedCustomers() : []),
     creditEntries: store.creditEntries ?? (isLegacyDemo ? createSeedCreditEntries() : []),
@@ -190,6 +208,9 @@ export default function App() {
   const [assistantPage, setAssistantPage] = useState<'checkout' | 'dashboard'>('checkout');
   const [managerOnTill, setManagerOnTill] = useState(false);
   const [registeringUnderManager, setRegisteringUnderManager] = useState(false);
+  const [signupGoogleEmail, setSignupGoogleEmail] = useState<string | undefined>(
+    undefined
+  );
 
   useEffect(() => {
     try {
@@ -319,6 +340,7 @@ export default function App() {
     if (registeringUnderManager) {
       setRegisteringUnderManager(false);
     }
+    setSignupGoogleEmail(undefined);
     setActiveStoreId(storeId);
     setActiveBranchId(branch1Id);
     setActiveWorkerId(null);
@@ -328,6 +350,7 @@ export default function App() {
 
   const handleGoToSignIn = () => {
     setRegisteringUnderManager(false);
+    setSignupGoogleEmail(undefined);
     setLoginRoleTab('worker');
     setScreen('lock');
   };
@@ -573,9 +596,19 @@ export default function App() {
             ...productData,
             id: createUniqueId('prod'),
           };
+          const stockedBranchIds = Object.entries(productData.stockByBranch ?? {})
+            .filter(([, qty]) => qty > 0)
+            .map(([bId]) => bId);
           return {
             ...s,
             products: [newProduct, ...s.products],
+            itemRequests:
+              stockedBranchIds.length > 0
+                ? markMatchingItemRequestsStocked(
+                    s.itemRequests ?? [],
+                    [productData.name]
+                  )
+                : s.itemRequests,
           };
         }
 
@@ -585,10 +618,14 @@ export default function App() {
 
         const stockByBranch: Record<string, number> = {};
         let hasScopeForStore = false;
+        let positiveStockBranchId: string | undefined;
         for (const branch of s.branches) {
           const scopeKey = `${s.id}:${branch.id}`;
           if (scopeKey in initialStockByScope) {
             stockByBranch[branch.id] = initialStockByScope[scopeKey];
+            if (initialStockByScope[scopeKey] > 0) {
+              positiveStockBranchId = branch.id;
+            }
             hasScopeForStore = true;
           }
         }
@@ -609,6 +646,13 @@ export default function App() {
         return {
           ...s,
           products: [newProduct, ...s.products],
+          itemRequests: positiveStockBranchId
+            ? markMatchingItemRequestsStocked(
+                s.itemRequests ?? [],
+                [productData.name],
+                positiveStockBranchId
+              )
+            : s.itemRequests,
         };
       }),
     }));
@@ -702,6 +746,14 @@ export default function App() {
                   },
                 };
               }),
+              itemRequests:
+                quantityToAdd > 0
+                  ? markMatchingItemRequestsStocked(
+                      store.itemRequests ?? [],
+                      [productName],
+                      branchId
+                    )
+                  : store.itemRequests,
               activityLog: [act, ...(store.activityLog ?? [])].slice(0, 250),
             };
           }
@@ -731,6 +783,14 @@ export default function App() {
           return {
             ...store,
             products: [clonedProduct, ...store.products],
+            itemRequests:
+              quantityToAdd > 0
+                ? markMatchingItemRequestsStocked(
+                    store.itemRequests ?? [],
+                    [productName],
+                    branchId
+                  )
+                : store.itemRequests,
             activityLog: [act, ...(store.activityLog ?? [])].slice(0, 250),
           };
         }),
@@ -753,7 +813,6 @@ export default function App() {
           heldCarts: [],
           receiptCounter: 1001,
           shifts: [],
-          cashMovements: [],
           approvals: [],
           customers: [],
           creditEntries: [],
@@ -792,6 +851,7 @@ export default function App() {
   const handleRegisterNewStoreFromDashboard = () => {
     setManagerOnTill(false);
     setRegisteringUnderManager(true);
+    setSignupGoogleEmail(undefined);
     setScreen('signup');
   };
 
@@ -1003,6 +1063,7 @@ export default function App() {
     storeId: string,
     patch: {
       cameraBarcodeScanner?: boolean;
+      barcodeReader?: boolean;
       thermalPrinter?: boolean;
     }
   ) => {
@@ -1012,6 +1073,7 @@ export default function App() {
         if (st.id !== storeId) return st;
         const current = st.storeConfig.hardwareSetup ?? {
           cameraBarcodeScanner: true,
+          barcodeReader: true,
           thermalPrinter: true,
         };
         const nextHw = { ...current, ...patch };
@@ -1156,8 +1218,7 @@ export default function App() {
       cardSales: 0,
       creditSales: 0,
       cashRefunds: 0,
-      cashDrops: 0,
-      pettyCash: 0,
+      cashExpenses: 0,
       expectedCash: cleanFloat,
     };
     updateActiveStore((store) => ({
@@ -1177,48 +1238,6 @@ export default function App() {
       ].slice(0, 250),
     }));
     return newShift;
-  };
-
-  const handleAddCashMovement = (payload: {
-    shiftId: string;
-    branchId: string;
-    type: 'Cash Drop' | 'Petty Cash';
-    amount: number;
-    reason: string;
-    worker: { id: string; fullName: string; role?: WorkerRole };
-  }) => {
-    const cleanAmt = Math.max(0, Math.round(payload.amount));
-    if (cleanAmt <= 0) return;
-    const mv: CashMovement = {
-      id: createUniqueId('cm'),
-      shiftId: payload.shiftId,
-      branchId: payload.branchId,
-      type: payload.type,
-      amount: cleanAmt,
-      reason: payload.reason.trim() || payload.type,
-      workerId: payload.worker.id,
-      workerName: payload.worker.fullName,
-      createdAt: new Date().toISOString(),
-    };
-    const brName =
-      activeStore.branches.find((b) => b.id === payload.branchId)?.name ??
-      activeBranch.name;
-    updateActiveStore((store) => ({
-      ...store,
-      cashMovements: [mv, ...(store.cashMovements ?? [])],
-      activityLog: [
-        createActivityEntry({
-          branchId: payload.branchId,
-          branchName: brName,
-          type: 'cash_movement',
-          actorId: payload.worker.id,
-          actorName: payload.worker.fullName,
-          actorRole: payload.worker.role ?? 'Cashier',
-          summary: `${payload.type}: ${cleanAmt.toLocaleString()} (${mv.reason})`,
-        }),
-        ...(store.activityLog ?? []),
-      ].slice(0, 250),
-    }));
   };
 
   const handleCloseShift = (payload: {
@@ -1247,8 +1266,7 @@ export default function App() {
         cardSales: live.cardSales,
         creditSales: live.creditSales,
         cashRefunds: live.cashRefunds,
-        cashDrops: live.cashDrops,
-        pettyCash: live.pettyCash,
+        cashExpenses: live.cashExpenses,
         expectedCash: live.expectedCash,
         countedCash: counted,
         denominations: payload.denominations,
@@ -1640,6 +1658,14 @@ export default function App() {
               }
             : r
         ),
+        itemRequests:
+          status === 'Approved'
+            ? markMatchingItemRequestsStocked(
+                store.itemRequests ?? [],
+                [target.productName],
+                target.branchId
+              )
+            : store.itemRequests,
         activityLog: [
           createActivityEntry({
             branchId: target.branchId,
@@ -1861,6 +1887,10 @@ export default function App() {
     activeBranch.hardwareSetup?.cameraBarcodeScanner ??
     activeStore.storeConfig.hardwareSetup?.cameraBarcodeScanner ??
     true;
+  const barcodeReaderEnabled =
+    activeBranch.hardwareSetup?.barcodeReader ??
+    activeStore.storeConfig.hardwareSetup?.barcodeReader ??
+    true;
   const offlineQueuedCount = (activeStore.sales ?? []).filter(
     (s) => s.offlineQueued
   ).length;
@@ -1870,6 +1900,7 @@ export default function App() {
       <ManagerSetupScreen
         existingManager={registeringUnderManager ? activeStore.manager : null}
         existingManagerStores={registeringUnderManager ? managerOwnedStores : []}
+        initialGoogleEmail={registeringUnderManager ? undefined : signupGoogleEmail}
         onCompleteSignup={handleCompleteSignup}
         onGoToSignIn={handleGoToSignIn}
         onCancelToDashboard={
@@ -1894,7 +1925,6 @@ export default function App() {
         heldCarts={activeStore.heldCarts}
         sales={activeStore.sales}
         shifts={activeStore.shifts ?? []}
-        cashMovements={activeStore.cashMovements ?? []}
         approvals={activeStore.approvals ?? []}
         customers={activeStore.customers ?? []}
         creditEntries={activeStore.creditEntries ?? []}
@@ -1916,6 +1946,7 @@ export default function App() {
         vatEnabled={activeStore.storeConfig.vatEnabled}
         vatRate={activeStore.storeConfig.vatRate}
         cameraScannerEnabled={cameraScannerEnabled}
+        barcodeReaderEnabled={barcodeReaderEnabled}
         offlineQueuedCount={offlineQueuedCount}
         theme={preferences.theme}
         onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
@@ -1925,7 +1956,6 @@ export default function App() {
         onCompleteSale={handleCompleteSale}
         onVerifyAuthorizerPin={verifyAuthorizerPin}
         onOpenShift={handleOpenShift}
-        onAddCashMovement={handleAddCashMovement}
         onCloseShift={handleCloseShift}
         onProcessVoidOrRefund={handleProcessVoidOrRefund}
         onSubmitApprovalRequest={handleSubmitApprovalRequest}
@@ -2001,7 +2031,6 @@ export default function App() {
           heldCarts={activeStore.heldCarts}
           sales={activeStore.sales}
           shifts={activeStore.shifts ?? []}
-          cashMovements={activeStore.cashMovements ?? []}
           approvals={activeStore.approvals ?? []}
           customers={activeStore.customers ?? []}
           creditEntries={activeStore.creditEntries ?? []}
@@ -2023,6 +2052,7 @@ export default function App() {
           vatEnabled={activeStore.storeConfig.vatEnabled}
           vatRate={activeStore.storeConfig.vatRate}
           cameraScannerEnabled={cameraScannerEnabled}
+          barcodeReaderEnabled={barcodeReaderEnabled}
           offlineQueuedCount={offlineQueuedCount}
           roleSubtitle="Assistant Mgr"
           headerCenter={assistantHeaderSwitcher}
@@ -2034,7 +2064,6 @@ export default function App() {
           onCompleteSale={handleCompleteSale}
           onVerifyAuthorizerPin={verifyAuthorizerPin}
           onOpenShift={handleOpenShift}
-          onAddCashMovement={handleAddCashMovement}
           onCloseShift={handleCloseShift}
           onProcessVoidOrRefund={handleProcessVoidOrRefund}
           onSubmitApprovalRequest={handleSubmitApprovalRequest}
@@ -2058,7 +2087,6 @@ export default function App() {
         workers={activeStore.workers}
         assistantManagers={activeStore.assistantManagers}
         shifts={activeStore.shifts ?? []}
-        cashMovements={activeStore.cashMovements ?? []}
         approvals={activeStore.approvals ?? []}
         customers={activeStore.customers ?? []}
         creditEntries={activeStore.creditEntries ?? []}
@@ -2110,7 +2138,6 @@ export default function App() {
           heldCarts={activeStore.heldCarts}
           sales={activeStore.sales}
           shifts={activeStore.shifts ?? []}
-          cashMovements={activeStore.cashMovements ?? []}
           approvals={activeStore.approvals ?? []}
           customers={activeStore.customers ?? []}
           creditEntries={activeStore.creditEntries ?? []}
@@ -2132,6 +2159,7 @@ export default function App() {
           vatEnabled={activeStore.storeConfig.vatEnabled}
           vatRate={activeStore.storeConfig.vatRate}
           cameraScannerEnabled={cameraScannerEnabled}
+          barcodeReaderEnabled={barcodeReaderEnabled}
           offlineQueuedCount={offlineQueuedCount}
           roleSubtitle="Manager"
           exitLabel="Back to Dashboard"
@@ -2143,7 +2171,6 @@ export default function App() {
           onCompleteSale={handleCompleteSale}
           onVerifyAuthorizerPin={verifyAuthorizerPin}
           onOpenShift={handleOpenShift}
-          onAddCashMovement={handleAddCashMovement}
           onCloseShift={handleCloseShift}
           onProcessVoidOrRefund={handleProcessVoidOrRefund}
           onSubmitApprovalRequest={handleSubmitApprovalRequest}
@@ -2172,12 +2199,12 @@ export default function App() {
         sales={activeStore.sales}
         expenses={activeStore.expenses ?? []}
         shifts={activeStore.shifts ?? []}
-        cashMovements={activeStore.cashMovements ?? []}
         approvals={activeStore.approvals ?? []}
         restockRequests={activeStore.restockRequests ?? []}
         itemRequests={activeStore.itemRequests ?? []}
         stockCounts={activeStore.stockCounts ?? []}
         cameraScannerEnabled={cameraScannerEnabled}
+        barcodeReaderEnabled={barcodeReaderEnabled}
         theme={preferences.theme}
         font={preferences.font}
         onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
@@ -2221,8 +2248,9 @@ export default function App() {
       initialTab={loginRoleTab}
       onUnlockWorker={handleUnlockWorker}
       onUnlockManager={handleUnlockManager}
-      onGoToSignup={() => {
+      onGoToSignup={(prefillGoogleEmail) => {
         setRegisteringUnderManager(false);
+        setSignupGoogleEmail(prefillGoogleEmail);
         setScreen('signup');
       }}
     />

@@ -15,7 +15,7 @@ interface LoginScreenProps {
     branchId: string,
     assistantManager?: AssistantManager | null
   ) => void;
-  onGoToSignup: () => void;
+  onGoToSignup: (prefillGoogleEmail?: string) => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
@@ -52,6 +52,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [showGoogleModal, setShowGoogleModal] = useState(false);
   const [googleEmail, setGoogleEmail] = useState('');
   const [googleError, setGoogleError] = useState('');
+  const [googleUnregisteredEmail, setGoogleUnregisteredEmail] = useState('');
   const [googleStoreChoices, setGoogleStoreChoices] = useState<
     {
       storeId: string;
@@ -92,6 +93,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const openGoogleSignIn = () => {
     setGoogleEmail('');
     setGoogleError('');
+    setGoogleUnregisteredEmail('');
     setGoogleStoreChoices([]);
     setShowGoogleModal(true);
   };
@@ -99,6 +101,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const resolveGoogleEmail = (emailValue: string) => {
     const normalized = emailValue.trim().toLowerCase();
     if (!normalized) {
+      setGoogleUnregisteredEmail('');
       setGoogleError('Enter your Google email address.');
       return;
     }
@@ -148,10 +151,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     if (matches.length === 0) {
       setGoogleStoreChoices([]);
-      setGoogleError('No manager account found for that email. Check the address or register your store.');
+      setGoogleUnregisteredEmail(normalized);
+      setGoogleError('No manager account found for that email.');
       return;
     }
 
+    setGoogleUnregisteredEmail('');
     setGoogleError('');
     if (matches.length === 1) {
       const m = matches[0];
@@ -468,7 +473,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               New here?{' '}
               <button
                 type="button"
-                onClick={onGoToSignup}
+                onClick={() => onGoToSignup()}
                 className="font-semibold text-[#0A84FF] hover:text-[#409CFF] transition-colors"
               >
                 Register your store
@@ -606,6 +611,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     onChange={(e) => {
                       setGoogleEmail(e.target.value);
                       setGoogleError('');
+                      setGoogleUnregisteredEmail('');
                     }}
                     placeholder="you@gmail.com"
                     className="w-full rounded-xl bg-[#1E1E1E] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
@@ -613,7 +619,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 </div>
 
                 {googleError && (
-                  <p className="text-xs font-medium text-[#FF453A]">{googleError}</p>
+                  <div className="space-y-2">
+                    <p className="text-xs font-medium text-[#FF453A]">{googleError}</p>
+                    {googleUnregisteredEmail && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetEmail = googleUnregisteredEmail;
+                          setShowGoogleModal(false);
+                          onGoToSignup(targetEmail);
+                        }}
+                        className="w-full rounded-xl bg-[#1E1E1E] hover:bg-[#252528] border border-[#0A84FF]/40 py-2 px-3 text-xs font-semibold text-[#5EB1FF] transition-colors text-center"
+                      >
+                        Sign up with this Google email ({googleUnregisteredEmail}) →
+                      </button>
+                    )}
+                  </div>
                 )}
 
                 <button

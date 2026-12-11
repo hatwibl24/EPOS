@@ -2,7 +2,6 @@ import {
   ActivityLogEntry,
   ApprovalRequest,
   Branch,
-  CashMovement,
   CreditEntry,
   CreditRepayment,
   Customer,
@@ -27,6 +26,7 @@ export const SEED_BRANCHES: Branch[] = [
     phone: '+256 772 410 890',
     hardwareSetup: {
       cameraBarcodeScanner: true,
+      barcodeReader: true,
       thermalPrinter: true,
     },
   },
@@ -37,6 +37,7 @@ export const SEED_BRANCHES: Branch[] = [
     phone: '+256 701 884 210',
     hardwareSetup: {
       cameraBarcodeScanner: true,
+      barcodeReader: true,
       thermalPrinter: true,
     },
   },
@@ -61,6 +62,7 @@ export const SEED_STORE_CONFIG: StoreConfig = {
   acceptedMobileMoneyProviders: ['MTN MoMo', 'Airtel Money'],
   hardwareSetup: {
     cameraBarcodeScanner: true,
+    barcodeReader: true,
     thermalPrinter: true,
   },
 };
@@ -420,16 +422,15 @@ export function createSeedShifts(): Shift[] {
       cardSales: 0,
       creditSales: 18000,
       cashRefunds: 0,
-      cashDrops: 50000,
-      pettyCash: 8000,
-      expectedCash: 137000,
-      countedCash: 135000,
+      cashExpenses: 0,
+      expectedCash: 195000,
+      countedCash: 193000,
       denominations: {
-        n50000: 1,
+        n50000: 3,
         n20000: 2,
-        n10000: 3,
-        n5000: 2,
-        n2000: 2,
+        n10000: 0,
+        n5000: 0,
+        n2000: 1,
         n1000: 1,
         coins: 0,
       },
@@ -451,15 +452,14 @@ export function createSeedShifts(): Shift[] {
       cardSales: 25000,
       creditSales: 0,
       cashRefunds: 0,
-      cashDrops: 80000,
-      pettyCash: 5000,
-      expectedCash: 149000,
-      countedCash: 149000,
+      cashExpenses: 0,
+      expectedCash: 234000,
+      countedCash: 234000,
       denominations: {
-        n50000: 2,
+        n50000: 4,
         n20000: 1,
-        n10000: 2,
-        n5000: 1,
+        n10000: 1,
+        n5000: 0,
         n2000: 2,
         n1000: 0,
         coins: 0,
@@ -468,33 +468,6 @@ export function createSeedShifts(): Shift[] {
       reviewedBy: 'Sarah Nakato',
       reviewedAt: hoursAgoIso(44),
       reviewNote: 'Drawer balanced cleanly.',
-    },
-  ];
-}
-
-export function createSeedCashMovements(): CashMovement[] {
-  return [
-    {
-      id: 'cm-seed-1',
-      shiftId: 'shift-seed-closed',
-      branchId: 'branch-downtown',
-      type: 'Cash Drop',
-      amount: 50000,
-      reason: 'Midday safe drop',
-      workerId: 'wrk-2',
-      workerName: 'Grace Namukasa',
-      createdAt: hoursAgoIso(25),
-    },
-    {
-      id: 'cm-seed-2',
-      shiftId: 'shift-seed-closed',
-      branchId: 'branch-downtown',
-      type: 'Petty Cash',
-      amount: 8000,
-      reason: 'Boda courier delivery for sugar bags',
-      workerId: 'wrk-2',
-      workerName: 'Grace Namukasa',
-      createdAt: hoursAgoIso(23),
     },
   ];
 }

@@ -58,6 +58,7 @@ interface ManagerSettingsViewProps {
     storeId: string,
     patch: {
       cameraBarcodeScanner?: boolean;
+      barcodeReader?: boolean;
       thermalPrinter?: boolean;
     }
   ) => void;
@@ -222,6 +223,9 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
   const [cameraScannerDraft, setCameraScannerDraft] = useState(
     storeConfig.hardwareSetup?.cameraBarcodeScanner ?? true
   );
+  const [barcodeReaderDraft, setBarcodeReaderDraft] = useState(
+    storeConfig.hardwareSetup?.barcodeReader ?? true
+  );
 
   // Card 3 state (Manager Account & Security)
   const [emailDraft, setEmailDraft] = useState(manager.contact);
@@ -267,6 +271,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
     setVatEnabledDraft(Boolean(storeConfig.vatEnabled));
     setVatRateDraft(String(storeConfig.vatRate ?? 18));
     setCameraScannerDraft(storeConfig.hardwareSetup?.cameraBarcodeScanner ?? true);
+    setBarcodeReaderDraft(storeConfig.hardwareSetup?.barcodeReader ?? true);
 
     setDeleteTargetStoreId(activeStoreId);
     setShowDeleteModal(false);
@@ -728,7 +733,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
             )}
           </div>
 
-          <div className="rounded-xl border border-white/[0.08] bg-black/30 p-4">
+          <div className="rounded-xl border border-white/[0.08] bg-black/30 p-4 space-y-4">
             <div className="flex items-center justify-between gap-4">
               <div>
                 <label
@@ -738,7 +743,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
                   Camera Barcode Scanner
                 </label>
                 <p className="text-[11px] text-[#86868B] mt-0.5">
-                  Show camera Scan buttons on till and stock tools (USB/Bluetooth scanners always work)
+                  Show camera Scan buttons on till and stock tools
                 </p>
               </div>
               <ToggleSwitch
@@ -754,6 +759,36 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
                     next
                       ? 'Camera barcode scanner enabled'
                       : 'Camera barcode scanner hidden'
+                  );
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 pt-3 border-t border-white/[0.06]">
+              <div>
+                <label
+                  htmlFor="toggle-barcode-reader"
+                  className="text-xs sm:text-sm font-medium text-white cursor-pointer block"
+                >
+                  USB / Bluetooth Barcode Reader
+                </label>
+                <p className="text-[11px] text-[#86868B] mt-0.5">
+                  Accept external handheld HID scanners directly on the till and product barcode fields
+                </p>
+              </div>
+              <ToggleSwitch
+                id="toggle-barcode-reader"
+                ariaLabel="Enable USB and Bluetooth barcode reader"
+                checked={barcodeReaderDraft}
+                onChange={(next) => {
+                  setBarcodeReaderDraft(next);
+                  onUpdateStoreHardwareSetup?.(activeStoreId, {
+                    barcodeReader: next,
+                  });
+                  showSaved(
+                    next
+                      ? 'Barcode reader enabled'
+                      : 'Barcode reader disabled'
                   );
                 }}
               />

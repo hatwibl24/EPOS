@@ -19,7 +19,6 @@ import {
   ApprovalRequest,
   AssistantManager,
   Branch,
-  CashMovement,
   CreditEntry,
   CreditRepayment,
   Customer,
@@ -83,7 +82,6 @@ interface AssistantManagerDashboardProps {
   workers: Worker[];
   assistantManagers?: AssistantManager[];
   shifts?: Shift[];
-  cashMovements?: CashMovement[];
   approvals?: ApprovalRequest[];
   customers?: Customer[];
   creditEntries?: CreditEntry[];
@@ -199,7 +197,6 @@ export const AssistantManagerDashboard: React.FC<
   workers,
   assistantManagers = [],
   shifts = [],
-  cashMovements = [],
   approvals = [],
   customers = [],
   creditEntries = [],
@@ -1747,7 +1744,6 @@ export const AssistantManagerDashboard: React.FC<
                       sh.status === 'Open'
                         ? computeShiftLiveSummary(sh, {
                             sales,
-                            cashMovements,
                             creditRepayments,
                             expenses,
                           })
@@ -2279,11 +2275,6 @@ export const AssistantManagerDashboard: React.FC<
 
       <ShiftReportModal
         shift={inspectedShift}
-        movements={
-          inspectedShift
-            ? cashMovements.filter((cm) => cm.shiftId === inspectedShift.id)
-            : []
-        }
         currency={currency}
         onClose={() => setInspectedShift(null)}
       />
