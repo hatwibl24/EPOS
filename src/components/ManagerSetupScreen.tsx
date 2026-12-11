@@ -298,28 +298,59 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     existingManager ? 2 : 1
   );
 
-  // Google sign-up mode (pre-fills email, skips email confirmation -> 4 segments)
+  // Simulated Google sign-up mode (pre-fills and locks email, skips local email
+  // confirmation step -> 4 segments). Real identity verification will be enforced
+  // server-side via Supabase Google Authentication in a subsequent Stage 4 slice.
+  const normalizedInitialGoogleEmail =
+    !existingManager && initialGoogleEmail?.trim()
+      ? initialGoogleEmail.trim().toLowerCase()
+      : '';
   const [isGoogleSignup, setIsGoogleSignup] = useState(() =>
-    Boolean(!existingManager && initialGoogleEmail?.trim())
+    Boolean(normalizedInitialGoogleEmail)
+  );
+  const [googleVerifiedEmail, setGoogleVerifiedEmail] = useState(
+    () => normalizedInitialGoogleEmail
   );
   const [showGoogleModal, setShowGoogleModal] = useState(false);
   const [googleEmailDraft, setGoogleEmailDraft] = useState(
-    initialGoogleEmail?.trim() ?? ''
+    normalizedInitialGoogleEmail
   );
   const [googleModalError, setGoogleModalError] = useState('');
+  const emailInputRef = useRef<HTMLInputElement>(null);
 
   // Phase 1: Manager Details
   const [managerName, setManagerName] = useState(existingManager?.fullName ?? '');
   const [email, setEmail] = useState(
-    existingManager?.contact ?? initialGoogleEmail?.trim() ?? ''
+    existingManager?.contact ?? normalizedInitialGoogleEmail
   );
   const [managerPhone, setManagerPhone] = useState(existingManager?.phone ?? '');
   const [pin, setPin] = useState(existingManager?.pin ?? '');
 
+  // Ensure the shortened 4-step flow only applies while the email matches the
+  // exact address bound during Google selection.
+  const hasLockedGoogleEmail =
+    !isAddingStoreByManager &&
+    isGoogleSignup &&
+    Boolean(googleVerifiedEmail) &&
+    email.trim().toLowerCase() === googleVerifiedEmail;
+
+  const clearGoogleSignupLock = (focusEmailField = false) => {
+    setIsGoogleSignup(false);
+    setGoogleVerifiedEmail('');
+    setSentCode('');
+    setCodeSent(false);
+    setOtpDigits(['', '', '', '', '', '']);
+    if (focusEmailField) {
+      setTimeout(() => emailInputRef.current?.focus(), 0);
+    }
+  };
+
   useEffect(() => {
-    if (!isAddingStoreByManager && initialGoogleEmail?.trim()) {
-      setEmail(initialGoogleEmail.trim());
-      setGoogleEmailDraft(initialGoogleEmail.trim());
+    const clean = initialGoogleEmail?.trim().toLowerCase() ?? '';
+    if (!isAddingStoreByManager && clean) {
+      setEmail(clean);
+      setGoogleVerifiedEmail(clean);
+      setGoogleEmailDraft(clean);
       setIsGoogleSignup(true);
       setSentCode('');
       setCodeSent(false);
@@ -402,11 +433,11 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     if (isAddingStoreByManager) {
       return hasAnyStaffSlots ? [2, 3, 5] : [2, 3];
     }
-    if (isGoogleSignup) {
+    if (hasLockedGoogleEmail) {
       return hasAnyStaffSlots ? [1, 2, 3, 5] : [1, 2, 3];
     }
     return hasAnyStaffSlots ? [1, 2, 3, 4, 5] : [1, 2, 3, 4];
-  }, [isAddingStoreByManager, isGoogleSignup, hasAnyStaffSlots]);
+  }, [isAddingStoreByManager, hasLockedGoogleEmail, hasAnyStaffSlots]);
   const currentStepNumber = Math.max(1, activePhases.indexOf(phase) + 1);
   const totalSteps = activePhases.length;
 
@@ -728,7 +759,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       }
     }
     setError('');
-    if (isAddingStoreByManager || isGoogleSignup) {
+    if (isAddingStoreByManager || hasLockedGoogleEmail) {
       if (!hasAnyStaffSlots) {
         finishSignupSubmission([]);
         return;
@@ -1088,7 +1119,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   const handleBack = () => {
     setError('');
     if (phase === 5) {
-      setPhase(isAddingStoreByManager || isGoogleSignup ? 3 : 4);
+      setPhase(isAddingStoreByManager || hasLockedGoogleEmail ? 3 : 4);
     } else if (phase === 4) {
       setPhase(3);
     } else if (phase === 3) {
@@ -1395,13 +1426,13 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               <p className="text-xs sm:text-sm text-[#9CA3AF]">
                 {isAddingStoreByManager
                   ? `Adding store #${existingManagerStores.length + 1} under ${existingManager?.fullName}`
-                  : isGoogleSignup
+                  : hasLockedGoogleEmail
                   ? 'Email verified via Google. Complete your name, phone, PIN, and store setup.'
                   : 'Enter your manager name, email, phone number, and 4-digit PIN.'}
               </p>
             </div>
 
-            {!isAddingStoreByManager && !isGoogleSignup && (
+            {!isAddingStoreByManager && !hasLockedGoogleEmail && (
               <div className="space-y-3">
                 <button
                   type="button"
@@ -1468,7 +1499,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   >
                     Email Address
                   </label>
-                  {isGoogleSignup && !isAddingStoreByManager && (
+                  {hasLockedGoogleEmail && (
                     <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#30D158]">
                       <Check className="w-3 h-3" aria-hidden="true" />
                       Verified via Google
@@ -1476,22 +1507,41 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   )}
                 </div>
                 <input
+                  ref={emailInputRef}
                   id="mgr-email"
                   type="email"
                   value={email}
                   disabled={isAddingStoreByManager}
-                  onChange={(e) => setEmail(e.target.value)}
+                  readOnly={hasLockedGoogleEmail}
+                  aria-readonly={hasLockedGoogleEmail || undefined}
+                  onChange={(e) => {
+                    const nextValue = e.target.value;
+                    setEmail(nextValue);
+                    if (
+                      isGoogleSignup &&
+                      nextValue.trim().toLowerCase() !== googleVerifiedEmail
+                    ) {
+                      clearGoogleSignupLock(false);
+                    }
+                  }}
                   placeholder="sarah@store.com"
-                  className={inputClass}
+                  className={`${inputClass}${
+                    hasLockedGoogleEmail ? ' opacity-80 cursor-not-allowed' : ''
+                  }`}
                 />
-                {isGoogleSignup && !isAddingStoreByManager && (
-                  <button
-                    type="button"
-                    onClick={() => setIsGoogleSignup(false)}
-                    className="mt-1 text-[11px] font-medium text-[#9CA3AF] hover:text-white transition-colors"
-                  >
-                    Use standard email verification instead
-                  </button>
+                {hasLockedGoogleEmail && (
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-[#8E8E93]">
+                      Locked to your selected Google email.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => clearGoogleSignupLock(true)}
+                      className="text-[11px] font-medium text-[#9CA3AF] hover:text-white transition-colors"
+                    >
+                      Use standard email verification instead
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -2236,7 +2286,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.99] py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
             >
               <span>
-                {(isAddingStoreByManager || isGoogleSignup) && !hasAnyStaffSlots
+                {(isAddingStoreByManager || hasLockedGoogleEmail) && !hasAnyStaffSlots
                   ? 'Complete Setup'
                   : 'Continue'}
               </span>
@@ -2640,9 +2690,11 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   return;
                 }
                 setEmail(clean);
+                setGoogleVerifiedEmail(clean);
                 setIsGoogleSignup(true);
                 setSentCode('');
                 setCodeSent(false);
+                setOtpDigits(['', '', '', '', '', '']);
                 setGoogleModalError('');
                 setError('');
                 setShowGoogleModal(false);

@@ -3,22 +3,64 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import healthHandler from './api/health.ts';
+import authSessionHandler from './api/auth/session.ts';
 import maChatHandler from './api/ai/ma-chat.ts';
-import maOverviewHandler from './api/ai/ma-overview.ts';
+import { applySecurityHeaders } from './api/_lib/httpSecurity.ts';
 
 dotenv.config({ path: '.env.local' });
 dotenv.config();
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (!req.path.startsWith('/api/')) {
+        next(err);
+        return;
+      }
+      applySecurityHeaders(res);
+      const errType =
+        typeof err === 'object' && err !== null && 'type' in err
+          ? String((err as { type?: unknown }).type)
+          : '';
+      if (errType === 'entity.too.large') {
+        res.status(413).json({
+          ok: false,
+          code: 'PAYLOAD_TOO_LARGE',
+          error: 'Request body exceeds the maximum allowed size.',
+        });
+        return;
+      }
+      if (err instanceof SyntaxError || errType === 'entity.parse.failed') {
+        res.status(400).json({
+          ok: false,
+          code: 'INVALID_JSON',
+          error: 'Request body must be valid JSON.',
+        });
+        return;
+      }
+      console.error('[server] Unhandled API middleware error');
+      res.status(500).json({
+        ok: false,
+        code: 'INTERNAL_ERROR',
+        error: 'An unexpected server error occurred.',
+      });
+    }
+  );
 
   app.all('/api/health', (req, res) => {
     void healthHandler(req, res);
   });
 
-  app.all('/api/ai/ma-overview', (req, res) => {
-    void maOverviewHandler(req, res);
+  app.all('/api/auth/session', (req, res) => {
+    void authSessionHandler(req, res);
   });
 
   app.all('/api/ai/ma-chat', (req, res) => {
@@ -26,6 +68,7 @@ async function startServer() {
   });
 
   app.all('/api/*', (_req, res) => {
+    applySecurityHeaders(res);
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 

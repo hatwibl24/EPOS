@@ -1,11 +1,18 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowUp, Check, Loader2, Minus, RotateCcw, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowUp,
+  Check,
+  Loader2,
+  Minus,
+  RotateCcw,
+  X,
+} from 'lucide-react';
 import {
   Product,
   StoreWorkspace,
   Worker,
-  WorkerRole,
   WorkerStatus,
 } from '../types/pos';
 import { formatCurrency, isSameDay } from '../utils/format';
@@ -178,17 +185,24 @@ const FormattedAiText: React.FC<{
   );
 };
 
+// Stage 4 – Slice 0A security containment: AI backend intentionally fails closed
+// with HTTP 503 until authenticated manager sessions and server-backed store
+// context are implemented.
+const AI_ASSISTANT_AVAILABLE = false;
+const AI_ASSISTANT_UNAVAILABLE_MESSAGE =
+  'AI Management Assistant is temporarily unavailable while authenticated manager sign-in and server-backed store data are being implemented.';
+
 export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
   managerName,
   stores,
   activeStoreId,
-  onAddWorker,
+  onAddWorker: _onAddWorker,
   onUpdateWorker,
   onAddProduct,
   onUpdateProduct,
   onRestockProduct,
   onUpdateStoreTarget,
-  onAssignAssistantManagers,
+  onAssignAssistantManagers: _onAssignAssistantManagers,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
@@ -381,7 +395,6 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
           dailyRevenueTarget: dailyTarget,
           assistantManagers: (st.assistantManagers ?? []).map((am) => ({
             fullName: am.fullName,
-            contact: am.contact,
           })),
           summaryToday: {
             revenue: todayRevenue,
@@ -546,67 +559,12 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
 
     switch (call.name) {
       case 'add_worker': {
-        const store = resolveTargetStore(args.storeName);
-        const branchId = store.branches[0]?.id ?? '';
-        const fullName = String(args.fullName ?? '').trim();
-        const role: WorkerRole = 'Cashier';
-        let pin = String(args.pin ?? '').replace(/\D/g, '').slice(0, 4);
-
-        if (!fullName) {
-          return { result: { ok: false, error: 'Worker full name is required.' } };
-        }
-        if (
-          store.workers.some(
-            (w) =>
-              w.branchId === branchId &&
-              w.fullName.trim().toLowerCase() === fullName.toLowerCase()
-          )
-        ) {
-          return {
-            result: {
-              ok: false,
-              error: `A worker named "${fullName}" already exists in ${store.storeConfig.storeName}.`,
-            },
-          };
-        }
-        if (!/^\d{4}$/.test(pin)) {
-          // Generate a clean unused 4-digit PIN
-          const used = new Set(store.workers.map((w) => w.pin));
-          let candidate = 1001;
-          while (used.has(String(candidate)) && candidate < 9999) {
-            candidate += 1;
-          }
-          pin = String(candidate);
-        } else if (
-          store.workers.some((w) => w.branchId === branchId && w.pin === pin)
-        ) {
-          return {
-            result: {
-              ok: false,
-              error: `That PIN is already used by another worker in ${store.storeConfig.storeName}. Ask the manager for a different 4-digit PIN.`,
-            },
-          };
-        }
-
-        onAddWorker(
-          {
-            fullName,
-            branchId,
-            role,
-            pin,
-            status: 'Active',
-          },
-          store.id
-        );
-
         return {
           result: {
-            ok: true,
-            storeName: store.storeConfig.storeName,
-            fullName,
-            role,
+            ok: false,
+            error:
+              'Adding staff members and setting worker PINs are disabled in the AI assistant. Manage staff directly in Manager Team settings.',
           },
-          actionLabel: `Added ${fullName} (${role})`,
         };
       }
 
@@ -789,48 +747,12 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
       }
 
       case 'assign_assistant_manager': {
-        const store = resolveTargetStore(args.storeName);
-        const branchId = store.branches[0]?.id ?? '';
-        const query = String(args.personName ?? '').trim();
-        if (!query) {
-          return { result: { ok: false, error: 'Person name is required.' } };
-        }
-
-        const matchedWorker = store.workers.find((w) =>
-          w.fullName.toLowerCase().includes(query.toLowerCase())
-        );
-
-        const fullName = matchedWorker ? matchedWorker.fullName : query;
-        const contact =
-          typeof args.contact === 'string' && args.contact.trim()
-            ? args.contact.trim()
-            : '';
-        const pinCandidate = String(args.pin ?? '')
-          .replace(/\D/g, '')
-          .slice(0, 4);
-        const pin = /^\d{4}$/.test(pinCandidate)
-          ? pinCandidate
-          : matchedWorker?.pin ?? '1001';
-
-        onAssignAssistantManagers([
-          {
-            storeId: store.id,
-            branchId: matchedWorker?.branchId || branchId,
-            ...(matchedWorker ? { workerId: matchedWorker.id } : {}),
-            fullName,
-            contact,
-            pin,
-          },
-        ]);
-
         return {
           result: {
-            ok: true,
-            storeName: store.storeConfig.storeName,
-            assistantManager: fullName,
-            contact: contact || 'PIN sign-in',
+            ok: false,
+            error:
+              'Assigning Assistant Managers and managing PINs are disabled in the AI assistant. Update roles and PINs directly in Manager Team settings.',
           },
-          actionLabel: `Assigned ${fullName} as Assistant Mgr`,
         };
       }
 
@@ -1006,18 +928,25 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
     }
 
     const data = await res.json();
+    if (res.status === 503 || data?.code === 'AI_ASSISTANT_DISABLED') {
+      throw new Error(data?.error || AI_ASSISTANT_UNAVAILABLE_MESSAGE);
+    }
     if (!res.ok) {
       throw new Error(data?.error || 'Unable to get AI response.');
     }
     return data as {
       type: 'tool_calls' | 'message';
       functionCalls?: GeminiFunctionCall[];
-      modelContent?: unknown;
       reply?: string;
     };
   };
 
   const sendMessage = async (overrideText?: string) => {
+    if (!AI_ASSISTANT_AVAILABLE) {
+      setError(AI_ASSISTANT_UNAVAILABLE_MESSAGE);
+      return;
+    }
+
     const text = (overrideText ?? input).trim();
     if (!text || isLoading) return;
 
@@ -1038,66 +967,31 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
     setIsLoading(true);
 
     try {
-      let currentResponse = await callAiChatEndpoint({
+      const currentResponse = await callAiChatEndpoint({
         managerName,
         message: text,
         history: priorHistory,
         storeContext: fullStoreContext,
       });
 
-      let finalReply = '';
       const executedActions: string[] = [];
-
-      const conversationContents: unknown[] = [
-        ...priorHistory.map((m) => ({
-          role: m.role,
-          parts: [{ text: m.text }],
-        })),
-        { role: 'user', parts: [{ text }] },
-      ];
-
-      let rounds = 0;
-      while (
+      if (
         currentResponse.type === 'tool_calls' &&
-        Array.isArray(currentResponse.functionCalls) &&
-        rounds < 3
+        Array.isArray(currentResponse.functionCalls)
       ) {
-        rounds += 1;
-        const functionResponseParts = currentResponse.functionCalls.map(
-          (fc) => {
-            const outcome = executeSingleTool(fc);
-            if (outcome.actionLabel) {
-              executedActions.push(outcome.actionLabel);
-            }
-            return {
-              functionResponse: {
-                ...(fc.id ? { id: fc.id } : {}),
-                name: fc.name,
-                response: outcome.result,
-              },
-            };
+        for (const fc of currentResponse.functionCalls) {
+          const outcome = executeSingleTool(fc);
+          if (outcome.actionLabel) {
+            executedActions.push(outcome.actionLabel);
           }
-        );
-
-        if (currentResponse.modelContent) {
-          conversationContents.push(currentResponse.modelContent);
         }
-        conversationContents.push({
-          role: 'user',
-          parts: functionResponseParts,
-        });
-
-        currentResponse = await callAiChatEndpoint({
-          managerName,
-          contents: conversationContents,
-          storeContext: fullStoreContext,
-        });
       }
 
-      finalReply = (currentResponse.reply ?? '').trim();
-      if (!finalReply && executedActions.length > 0) {
-        finalReply = `Done: ${executedActions.join(', ')}.`;
-      }
+      const finalReply =
+        (currentResponse.reply ?? '').trim() ||
+        (executedActions.length > 0
+          ? `Done: ${executedActions.join(', ')}.`
+          : AI_ASSISTANT_UNAVAILABLE_MESSAGE);
 
       const replyId = `model-${Date.now()}`;
       setMessages((prev) => [
@@ -1113,7 +1007,7 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
       setAnimatingMsgId(replyId);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Unable to reach AI advisor.'
+        err instanceof Error ? err.message : AI_ASSISTANT_UNAVAILABLE_MESSAGE
       );
     } finally {
       setIsLoading(false);
@@ -1148,7 +1042,9 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
               onClick={() => {
                 setIsOpen(true);
                 setIsMinimized(false);
-                sendMessage(topNudge.prompt);
+                if (AI_ASSISTANT_AVAILABLE) {
+                  sendMessage(topNudge.prompt);
+                }
               }}
               className="text-[11px] font-medium text-[#E5E5EA] hover:text-white truncate text-left"
               title={topNudge.title}
@@ -1281,40 +1177,73 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
 
       {/* ChatGPT-style Interior */}
       {messages.length === 0 ? (
-        <div className="flex-1 flex flex-col items-center justify-center px-6 py-6 text-center">
-          <div className="h-10 w-10 rounded-full border border-white/[0.1] bg-[#1C1C1E] flex items-center justify-center mb-3">
-            <AiManagementIcon className="h-5 w-5 text-white" />
+        <div className="flex-1 overflow-y-auto flex flex-col items-center justify-start sm:justify-center px-5 py-5 text-center">
+          <div className="h-9 w-9 rounded-full border border-white/[0.1] bg-[#1C1C1E] flex items-center justify-center mb-2.5 shrink-0">
+            <AiManagementIcon className="h-4.5 w-4.5 text-white" />
           </div>
 
-          <h2 className="text-lg font-display font-semibold tracking-tight text-white">
+          <h2 className="text-base sm:text-lg font-display font-semibold tracking-tight text-white">
             Welcome, {firstName}
           </h2>
-          <p className="text-xs text-[#86868B] mt-1 mb-5">
+          <p className="text-xs text-[#86868B] mt-0.5 mb-3">
             {stores.length === 1
-              ? `${stores[0]?.storeConfig.storeName} · Ask questions or tell me to add staff, stock & audit books`
-              : `${stores.length} stores · Ask questions or tell me to add staff, stock & audit books`}
+              ? `${stores[0]?.storeConfig.storeName} · AI chat is temporarily paused`
+              : `${stores.length} stores · AI chat is temporarily paused`}
           </p>
 
-          {/* Centered ChatGPT-like Input Bar */}
+          {!AI_ASSISTANT_AVAILABLE && (
+            <div
+              role="status"
+              className="w-full mb-3.5 rounded-xl border border-[#FF9F0A]/35 bg-[#FF9F0A]/10 px-3 py-2.5 text-left"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle
+                  className="h-4 w-4 text-[#FF9F0A] shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <div className="space-y-0.5 min-w-0">
+                  <p className="text-xs font-semibold text-[#FFD60A]">
+                    AI Assistant Temporarily Unavailable
+                  </p>
+                  <p className="text-[11px] leading-snug text-[#E5E5EA]/90">
+                    Chat and automated AI actions are disabled while authenticated
+                    manager sign-in and verified backend store data are being set
+                    up. Manage staff and inventory directly from the dashboard.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Centered Input Bar */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
               sendMessage();
             }}
-            className="w-full flex items-center gap-2 rounded-2xl border border-white/[0.12] bg-[#1C1C1E] pl-4 pr-2 py-2 focus-within:border-[#0A84FF] transition-colors"
+            className={`w-full flex items-center gap-2 rounded-2xl border border-white/[0.12] bg-[#1C1C1E] pl-4 pr-2 py-2 transition-colors ${
+              AI_ASSISTANT_AVAILABLE
+                ? 'focus-within:border-[#0A84FF]'
+                : 'opacity-60 cursor-not-allowed'
+            }`}
           >
             <input
               ref={inputRef}
               type="text"
               value={input}
+              disabled={!AI_ASSISTANT_AVAILABLE}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask anything or give a task..."
+              placeholder={
+                AI_ASSISTANT_AVAILABLE
+                  ? 'Ask anything or give a task...'
+                  : 'AI assistant is currently disabled...'
+              }
               aria-label="Ask AI management assistant"
-              className="flex-1 bg-transparent text-sm text-white placeholder:text-[#6E6E73] focus:outline-none min-w-0"
+              className="flex-1 bg-transparent text-sm text-white placeholder:text-[#6E6E73] focus:outline-none min-w-0 disabled:cursor-not-allowed"
             />
             <button
               type="submit"
-              disabled={!input.trim() || isLoading}
+              disabled={!AI_ASSISTANT_AVAILABLE || !input.trim() || isLoading}
               aria-label="Send message"
               className="h-8 w-8 rounded-xl bg-white text-black flex items-center justify-center hover:bg-neutral-200 disabled:bg-white/[0.08] disabled:text-[#6E6E73] transition-colors shrink-0"
             >
@@ -1322,10 +1251,10 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
             </button>
           </form>
 
-          {error && <p className="mt-3 text-xs text-[#FF453A]">{error}</p>}
+          {error && <p className="mt-2.5 text-xs text-[#FF453A]">{error}</p>}
 
           {smartNudges.length > 0 && (
-            <div className="w-full mt-4 space-y-1.5 text-left">
+            <div className="w-full mt-3.5 space-y-1.5 text-left">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-[#86868B] px-1">
                 Smart Nudges
               </p>
@@ -1333,8 +1262,9 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
                 <button
                   key={nudge.id}
                   type="button"
+                  disabled={!AI_ASSISTANT_AVAILABLE}
                   onClick={() => sendMessage(nudge.prompt)}
-                  className="w-full flex items-center justify-between gap-2 rounded-xl border border-white/[0.09] bg-[#1C1C1E] px-3 py-2 text-xs text-white hover:border-[#0A84FF]/60 hover:bg-[#252528] transition-colors text-left"
+                  className="w-full flex items-center justify-between gap-2 rounded-xl border border-white/[0.09] bg-[#1C1C1E] px-3 py-2 text-xs text-white transition-colors text-left enabled:hover:border-[#0A84FF]/60 enabled:hover:bg-[#252528] disabled:opacity-65 disabled:cursor-not-allowed"
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     <span
@@ -1354,13 +1284,14 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
             </div>
           )}
 
-          <div className="mt-4 flex flex-wrap justify-center gap-1.5">
+          <div className="mt-3 flex flex-wrap justify-center gap-1.5">
             {quickPrompts.map((q) => (
               <button
                 key={q}
                 type="button"
+                disabled={!AI_ASSISTANT_AVAILABLE}
                 onClick={() => sendMessage(q)}
-                className="rounded-lg border border-white/[0.07] bg-black/40 px-2.5 py-1.5 text-[11px] text-[#A1A1A6] hover:text-white hover:border-white/[0.16] transition-colors"
+                className="rounded-lg border border-white/[0.07] bg-black/40 px-2.5 py-1.5 text-[11px] text-[#A1A1A6] transition-colors enabled:hover:text-white enabled:hover:border-white/[0.16] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {q}
               </button>
@@ -1440,14 +1371,19 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
                 ref={inputRef}
                 type="text"
                 value={input}
+                disabled={!AI_ASSISTANT_AVAILABLE}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Ask or tell me what to do..."
+                placeholder={
+                  AI_ASSISTANT_AVAILABLE
+                    ? 'Ask or tell me what to do...'
+                    : 'AI assistant is currently disabled...'
+                }
                 aria-label="Message AI management assistant"
-                className="flex-1 bg-transparent text-sm text-white placeholder:text-[#6E6E73] focus:outline-none min-w-0"
+                className="flex-1 bg-transparent text-sm text-white placeholder:text-[#6E6E73] focus:outline-none min-w-0 disabled:cursor-not-allowed"
               />
               <button
                 type="submit"
-                disabled={!input.trim() || isLoading}
+                disabled={!AI_ASSISTANT_AVAILABLE || !input.trim() || isLoading}
                 aria-label="Send message"
                 className="h-8 w-8 rounded-xl bg-white text-black flex items-center justify-center hover:bg-neutral-200 disabled:bg-white/[0.08] disabled:text-[#6E6E73] transition-colors shrink-0"
               >

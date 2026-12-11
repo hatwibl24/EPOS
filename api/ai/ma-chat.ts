@@ -1,174 +1,152 @@
-import { GoogleGenAI, Type } from '@google/genai';
-import type {
-  FunctionDeclaration,
-  GenerateContentParameters,
-  GenerateContentResponse,
-} from '@google/genai';
+import { Type } from '@google/genai';
+import type { FunctionDeclaration } from '@google/genai';
+import {
+  enforceApiSecurity,
+  type ApiRequest,
+  type ApiResponse,
+} from '../_lib/httpSecurity.ts';
 
-interface ApiRequest {
-  method?: string;
-  body?: unknown;
-}
+/**
+ * Sensitive key fragments that must never be forwarded to AI providers.
+ * Keys are normalized by lowercasing and removing separators before matching.
+ */
+const SENSITIVE_KEY_PATTERNS = [
+  'pin',
+  'pinhash',
+  'pinsalt',
+  'password',
+  'passwd',
+  'passcode',
+  'secret',
+  'token',
+  'apikey',
+  'authorization',
+  'authheader',
+  'cookie',
+  'setcookie',
+  'credential',
+  'privatekey',
+  'clientsecret',
+  'sessionid',
+  'sessionkey',
+  'otp',
+  'verificationcode',
+  'recoverycode',
+  'blindindex',
+] as const;
 
-interface ApiResponse {
-  status: (code: number) => ApiResponse;
-  json: (body: unknown) => void;
-  setHeader: (name: string, value: string) => void;
-  end: () => void;
-}
+const EXACT_SENSITIVE_KEYS = new Set<string>([
+  'pin',
+  'pins',
+  'auth',
+  'jwt',
+  'key',
+  'salt',
+  'hash',
+  'cvv',
+  'cvc',
+  'ssn',
+]);
 
-const PRIMARY_GEMINI_MODEL =
-  process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
-const FALLBACK_GEMINI_MODELS = Array.from(
-  new Set([
-    PRIMARY_GEMINI_MODEL,
-    'gemini-4-hydrogen',
-    'gemini-3.1-flash-lite',
-    'gemini-2.5-flash',
-  ])
-);
+const MAX_SANITIZE_DEPTH = 12;
 
-function getConfiguredApiKey(): string | null {
-  const candidates = [
-    process.env.GEMINI_API_KEY?.trim(),
-    process.env.GOOGLE_API_KEY?.trim(),
-  ];
-  for (const key of candidates) {
-    if (key && key !== 'MY_GEMINI_API_KEY') {
-      return key;
-    }
-  }
-  return null;
-}
-
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = getConfiguredApiKey();
-  if (!apiKey) {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-function isModelUnavailableError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('404') ||
-    lower.includes('not_found') ||
-    lower.includes('not found') ||
-    lower.includes('is not supported for') ||
-    lower.includes('invalid model') ||
-    lower.includes('unknown model')
-  );
-}
-
-function isTransientError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  const lower = msg.toLowerCase();
-  return (
-    lower.includes('503') ||
-    lower.includes('unavailable') ||
-    lower.includes('econnreset') ||
-    lower.includes('etimedout')
-  );
-}
-
-async function generateWithModelFallback(
-  ai: GoogleGenAI,
-  params: Omit<GenerateContentParameters, 'model'>
-): Promise<GenerateContentResponse> {
-  let lastError: unknown = null;
-
-  for (const model of FALLBACK_GEMINI_MODELS) {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        return await ai.models.generateContent({
-          ...params,
-          model,
-        });
-      } catch (err) {
-        lastError = err;
-        if (isModelUnavailableError(err)) {
-          break;
-        }
-        if (isTransientError(err)) {
-          if (attempt === 0) {
-            await new Promise((resolve) => setTimeout(resolve, 400));
-            continue;
-          }
-          break;
-        }
-        throw err;
-      }
-    }
-  }
-
-  throw lastError ?? new Error('Failed to generate response from Gemini.');
-}
-
-function formatGeminiError(
-  err: unknown,
-  fallbackMessage: string
-): { status: number; error: string } {
-  const message = err instanceof Error ? err.message : fallbackMessage;
-  const lower = message.toLowerCase();
-
+export function isSensitiveFieldName(key: string): boolean {
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!normalized) return false;
+  if (EXACT_SENSITIVE_KEYS.has(normalized)) return true;
   if (
-    lower.includes('403') ||
-    lower.includes('permission_denied') ||
-    lower.includes('api_key_invalid') ||
-    lower.includes('api key not valid')
+    normalized.startsWith('pin') &&
+    (normalized === 'pin' ||
+      normalized === 'pincode' ||
+      normalized === 'pinhash' ||
+      normalized === 'pinsalt' ||
+      normalized === 'pinnumber' ||
+      normalized === 'pinattempt' ||
+      normalized === 'pinattempts' ||
+      normalized === 'pinlockeduntil')
   ) {
-    return {
-      status: 403,
-      error:
-        'Gemini API key was rejected. Check GEMINI_API_KEY in your Vercel environment variables or .env file.',
-    };
+    return true;
   }
-  if (lower.includes('429') || lower.includes('resource_exhausted')) {
-    return {
-      status: 429,
-      error: 'Gemini API rate limit reached. Please try again shortly.',
-    };
+  if (normalized.endsWith('pin') && normalized !== 'spin') {
+    return true;
   }
-  return { status: 500, error: message };
+  return SENSITIVE_KEY_PATTERNS.some(
+    (pattern) => pattern !== 'pin' && normalized.includes(pattern)
+  );
 }
 
-function parseRequestBody(req: ApiRequest): Record<string, unknown> {
-  const raw = req.body;
-  if (raw === undefined || raw === null) return {};
-  if (typeof raw === 'string') {
-    try {
-      return JSON.parse(raw) as Record<string, unknown>;
-    } catch {
-      return {};
-    }
-  }
-  if (Buffer.isBuffer(raw)) {
-    try {
-      return JSON.parse(raw.toString('utf8')) as Record<string, unknown>;
-    } catch {
-      return {};
-    }
-  }
-  if (typeof raw === 'object') {
-    return raw as Record<string, unknown>;
-  }
-  return {};
+/**
+ * Redacts common credential, token, and explicit PIN patterns embedded in free text.
+ */
+export function redactSensitiveText(input: string): string {
+  return input
+    .replace(/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/\bAIza[0-9A-Za-z\-_]{20,}\b/g, '[REDACTED_API_KEY]')
+    .replace(
+      /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+      '[REDACTED_TOKEN]'
+    )
+    .replace(
+      /\b(pin(?:\s*code|\s*number)?|passcode|password|passwd|otp|verification\s*code)(?:\s*[:=#]\s*|\s+-\s+)["']?[^\s"',;}{]{3,32}["']?/gi,
+      '$1: [REDACTED]'
+    )
+    .replace(
+      /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|token|secret|authorization|cookie)\s*[:=]\s*["']?[^\s"',;}{]{4,}["']?/gi,
+      '$1: [REDACTED]'
+    );
 }
 
-const managerTools: FunctionDeclaration[] = [
+/**
+ * Recursively strips sensitive keys and redacts credential-like strings before
+ * structured context is ever serialized for an AI request.
+ */
+export function sanitizeAiPayload(
+  value: unknown,
+  depth = 0,
+  seen: WeakSet<object> = new WeakSet()
+): unknown {
+  if (value === null || value === undefined) return value;
+  if (depth > MAX_SANITIZE_DEPTH) return '[TRUNCATED]';
+
+  if (typeof value === 'string') {
+    return redactSensitiveText(value);
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return '[CIRCULAR]';
+    seen.add(value);
+    return value.map((item) => sanitizeAiPayload(item, depth + 1, seen));
+  }
+  if (typeof value === 'object') {
+    if (seen.has(value)) return '[CIRCULAR]';
+    seen.add(value);
+    const cleaned: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(
+      value as Record<string, unknown>
+    )) {
+      if (isSensitiveFieldName(key)) {
+        continue;
+      }
+      cleaned[key] = sanitizeAiPayload(entry, depth + 1, seen);
+    }
+    return cleaned;
+  }
+
+  return undefined;
+}
+
+/**
+ * Sanitized tool declarations preserved for future authenticated backend use.
+ * Staff PINs and authentication credentials are intentionally excluded from all
+ * AI tool schemas; raw `contents` passthrough has also been removed.
+ */
+export const managerTools: FunctionDeclaration[] = [
   {
     name: 'add_worker',
     description:
-      'Add a new cashier worker to a store. Use when the manager asks to add, hire, or register a new staff member.',
+      'Request creating a new cashier worker profile without setting a PIN. Worker PINs and credentials must be configured directly by an authorized manager outside the AI assistant.',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -180,18 +158,13 @@ const managerTools: FunctionDeclaration[] = [
           type: Type.STRING,
           description: 'Always "Cashier".',
         },
-        pin: {
-          type: Type.STRING,
-          description:
-            'Exactly 4 digits for signing in (e.g. "4567"). If the manager did not give a PIN, pick a clean unused 4-digit PIN.',
-        },
         storeName: {
           type: Type.STRING,
           description:
             'Optional store name if the manager owns multiple stores.',
         },
       },
-      required: ['fullName', 'pin'],
+      required: ['fullName'],
     },
   },
   {
@@ -322,23 +295,18 @@ const managerTools: FunctionDeclaration[] = [
   {
     name: 'assign_assistant_manager',
     description:
-      'Promote an existing worker or assign a person as the Assistant Manager for a store.',
+      'Request promoting an existing worker as Assistant Manager without touching credentials or PINs. PIN setup and resets must be handled directly by an authorized manager outside the AI assistant.',
     parameters: {
       type: Type.OBJECT,
       properties: {
         personName: {
           type: Type.STRING,
           description:
-            'Name of the worker or person to make Assistant Manager.',
+            'Name of the existing worker to assign as Assistant Manager.',
         },
         contact: {
           type: Type.STRING,
-          description: 'Optional email or phone number for sign in.',
-        },
-        pin: {
-          type: Type.STRING,
-          description:
-            'Optional 4-digit PIN (defaults to worker PIN if existing worker).',
+          description: 'Optional business email or phone number.',
         },
         storeName: {
           type: Type.STRING,
@@ -364,158 +332,27 @@ const managerTools: FunctionDeclaration[] = [
   },
 ];
 
+const AI_DISABLED_MESSAGE =
+  'AI Management Assistant is temporarily unavailable while authenticated manager sessions and server-backed store data are being implemented.';
+
+/**
+ * Security containment (Stage 4 – Slice 0A):
+ * This endpoint fails closed with HTTP 503 unconditionally—even for approved
+ * origins, because CORS is not authentication—until verified server-side
+ * manager authentication and Supabase PostgreSQL-backed store context are introduced.
+ */
 export default async function handler(req: ApiRequest, res: ApiResponse) {
-  const allowedOrigin = process.env.CORS_ORIGIN?.trim() || '*';
-  res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
-  res.setHeader('Access-Control-Allow-Methods', 'POST,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
-
-  if (req.method === 'OPTIONS') {
-    res.status(204).end();
+  const security = enforceApiSecurity(req, res, {
+    allowedMethods: ['POST', 'OPTIONS'],
+  });
+  if (security.handled) {
     return;
   }
 
-  if (req.method !== 'POST') {
-    res.status(405).json({ error: 'Method not allowed.' });
-    return;
-  }
-
-  const body = parseRequestBody(req) as {
-    managerName?: string;
-    message?: string;
-    history?: Array<{ role: 'user' | 'model'; text: string }>;
-    contents?: unknown[];
-    storeContext?: unknown;
-  };
-
-  const ai = getGeminiClient();
-  if (!ai) {
-    res.status(400).json({
-      error:
-        'Gemini API key is not configured. Add GEMINI_API_KEY in Vercel Environment Variables or your .env file.',
-    });
-    return;
-  }
-
-  let requestContents: unknown[] = [];
-
-  if (Array.isArray(body.contents) && body.contents.length > 0) {
-    requestContents = body.contents;
-  } else {
-    const userMessage =
-      typeof body.message === 'string' ? body.message.trim() : '';
-    if (!userMessage) {
-      res.status(400).json({ error: 'Please enter a message.' });
-      return;
-    }
-
-    const historyItems = Array.isArray(body.history)
-      ? body.history
-          .filter(
-            (m) =>
-              (m.role === 'user' || m.role === 'model') &&
-              typeof m.text === 'string' &&
-              m.text.trim().length > 0
-          )
-          .slice(-16)
-          .map((m) => ({
-            role: m.role,
-            parts: [{ text: m.text }],
-          }))
-      : [];
-
-    requestContents = [
-      ...historyItems,
-      { role: 'user', parts: [{ text: userMessage }] },
-    ];
-  }
-
-  const stripSensitiveFields = (value: unknown): unknown => {
-    if (Array.isArray(value)) {
-      return value.map((item) => stripSensitiveFields(item));
-    }
-    if (value && typeof value === 'object') {
-      const cleaned: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        const lower = k.toLowerCase();
-        if (
-          lower === 'pin' ||
-          lower === 'pinhash' ||
-          lower === 'pin_hash' ||
-          lower === 'password' ||
-          lower === 'passwordhash' ||
-          lower === 'secret' ||
-          lower === 'token'
-        ) {
-          continue;
-        }
-        cleaned[k] = stripSensitiveFields(v);
-      }
-      return cleaned;
-    }
-    return value;
-  };
-
-  const sanitizedStoreContext = stripSensitiveFields(body.storeContext ?? {});
-
-  const systemInstruction = [
-    `You are a friendly, smart shop assistant helping ${
-      body.managerName || 'the manager'
-    } run their business.`,
-    '',
-    'LANGUAGE & STYLE RULES (VERY IMPORTANT):',
-    '- Write in very simple, everyday plain English that any shop owner immediately understands.',
-    '- Do NOT dump long walls of text or complicated business words like "SKU velocity", "margin compression", or "attainment ratio". Say simple things like "profit made", "items running low", "money in cash drawer", or "daily goal".',
-    '- Keep every reply short, clear, and easy to read in 5-10 seconds. Break info into short lines with clean "-" dashes if listing items.',
-    '- NEVER put raw asterisks or stars like ** or * in your text. Write plain clean sentences and headings.',
-    '- Adapt naturally to 1 store vs multiple stores—never mention other stores if the manager only owns 1 store.',
-    '',
-    'DOING REAL TASKS:',
-    '- You CAN actually make changes in the shop when asked! Use your tools immediately whenever the manager asks you to:',
-    '  * add a new worker / cashier (add_worker)',
-    '  * suspend or activate a worker (update_worker_status)',
-    '  * add or fill in a new product (add_product)',
-    '  * restock an existing item (restock_product)',
-    '  * change product prices (update_product_price)',
-    '  * set a daily sales target (set_store_target)',
-    '  * pick an assistant manager (assign_assistant_manager)',
-    '  * balance books, check cash drawer, or audit the shop (run_books_audit)',
-    '- After calling a tool, confirm clearly in 1-2 simple sentences what you did with the exact details.',
-    '',
-    'LIVE BUSINESS DATA (JSON):',
-    JSON.stringify(sanitizedStoreContext),
-  ].join('\n');
-
-  try {
-    const response = await generateWithModelFallback(ai, {
-      contents: requestContents as GenerateContentParameters['contents'],
-      config: {
-        systemInstruction,
-        tools: [{ functionDeclarations: managerTools }],
-      },
-    });
-
-    const functionCalls = response.functionCalls;
-    if (functionCalls && functionCalls.length > 0) {
-      res.status(200).json({
-        type: 'tool_calls',
-        functionCalls,
-        modelContent: response.candidates?.[0]?.content ?? null,
-      });
-      return;
-    }
-
-    const reply = (response.text ?? '').trim();
-    if (!reply) {
-      res.status(502).json({
-        error: 'Received an empty response from Gemini. Please try again.',
-      });
-      return;
-    }
-
-    res.status(200).json({ type: 'message', reply });
-  } catch (err) {
-    const formatted = formatGeminiError(err, 'Failed to reach AI advisor.');
-    res.status(formatted.status).json({ error: formatted.error });
-  }
+  res.setHeader('Retry-After', '3600');
+  res.status(503).json({
+    ok: false,
+    code: 'AI_ASSISTANT_DISABLED',
+    error: AI_DISABLED_MESSAGE,
+  });
 }

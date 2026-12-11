@@ -3,7 +3,22 @@ import { createPortal } from 'react-dom';
 import { Check, Copy, MessageSquare, Printer, Share2, X } from 'lucide-react';
 import { Branch, SaleRecord } from '../types/pos';
 import { formatCurrency, formatDateTime, formatDayDate, formatTime } from '../utils/format';
-import { getSaleNetTotal, getSaleRefundedTotal } from '../utils/posStoreHelpers';
+import {
+  buildReceiptHtml,
+  buildReceiptPlainText,
+  calculateIncludedVat,
+  formatPaymentSummary,
+  getAmountPaidLabel,
+  getSafeReceiptTotals,
+  getSafeSplitPayments,
+  normalizeCurrency,
+  normalizeReceiptStatus,
+  normalizeVatRate,
+  safeFiniteNumber,
+  safeText,
+} from '../utils/receiptPrint';
+
+export { buildReceiptHtml, normalizeVatRate };
 
 interface ReceiptModalProps {
   sale: SaleRecord | null;
@@ -16,234 +31,6 @@ interface ReceiptModalProps {
   primaryButtonLabel?: string;
   onRequestVoidOrRefund?: (sale: SaleRecord) => void;
   onClose: () => void;
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-function getAmountPaidLabel(paymentMethod: SaleRecord['paymentMethod']): string {
-  switch (paymentMethod) {
-    case 'Mobile Money':
-      return 'Amount Sent';
-    case 'Card':
-      return 'Card Charged';
-    case 'Credit':
-      return 'Credit Amount';
-    case 'Cash':
-    default:
-      return 'Cash Tendered';
-  }
-}
-
-function buildReceiptHtml(
-  sale: SaleRecord,
-  branch: Branch | undefined,
-  currency: string,
-  options?: {
-    receiptFooterMessage?: string;
-    showStoreContactOnReceipt?: boolean;
-    vatEnabled?: boolean;
-    vatRate?: number;
-  }
-): string {
-  const paymentDisplay =
-    sale.splitPayments && sale.splitPayments.length > 1
-      ? sale.splitPayments
-          .map((sp) =>
-            sp.method === 'Mobile Money' && sp.mobileMoneyProvider
-              ? `${sp.mobileMoneyProvider}: ${formatCurrency(sp.amount, currency)}`
-              : `${sp.method}: ${formatCurrency(sp.amount, currency)}`
-          )
-          .join(' | ')
-      : sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
-      ? `Mobile Money (${sale.mobileMoneyProvider})`
-      : sale.paymentMethod;
-  const amountLabel = getAmountPaidLabel(sale.paymentMethod);
-  const showContact = options?.showStoreContactOnReceipt ?? true;
-  const footerMsg =
-    options?.receiptFooterMessage?.trim() || 'Thank you for shopping with us';
-  const netTotal = getSaleNetTotal(sale);
-  const refundedTotal = getSaleRefundedTotal(sale);
-  const vatPct = options?.vatEnabled ? Math.max(0, options.vatRate ?? 18) : 0;
-  const vatIncluded =
-    vatPct > 0 ? Math.round((netTotal * vatPct) / (100 + vatPct)) : 0;
-
-  const itemsHtml = sale.items
-    .map((item) => {
-      const name = escapeHtml(
-        `${item.name}${item.isUnlisted ? ' (Unlisted)' : ''}`
-      );
-      const subtotal = escapeHtml(formatCurrency(item.subtotal, currency));
-      const unitLine = escapeHtml(
-        `${item.quantity} x ${formatCurrency(item.unitPrice, currency)}`
-      );
-      return `
-        <div class="item">
-          <div class="row item-top">
-            <span class="item-name">${name}</span>
-            <span class="num bold">${subtotal}</span>
-          </div>
-          <div class="item-sub num">${unitLine}</div>
-        </div>
-      `;
-    })
-    .join('');
-
-  return `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <title>Receipt ${escapeHtml(sale.receiptNumber)}</title>
-    <style>
-      @page { margin: 6mm; }
-      * { box-sizing: border-box; }
-      body {
-        margin: 0;
-        padding: 10px;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        font-size: 12px;
-        line-height: 1.45;
-        color: #000;
-        background: #fff;
-      }
-      .receipt {
-        width: 100%;
-        max-width: 78mm;
-        margin: 0 auto;
-      }
-      .center { text-align: center; }
-      .section {
-        border-bottom: 1px dashed #999;
-        padding-bottom: 10px;
-        margin-bottom: 10px;
-      }
-      .shop-name {
-        font-size: 14px;
-        font-weight: 700;
-        text-transform: uppercase;
-      }
-      .muted { color: #444; font-size: 11px; }
-      .row {
-        display: flex;
-        justify-content: space-between;
-        gap: 8px;
-      }
-      .meta-row { font-size: 11px; margin-bottom: 3px; }
-      .cols-head {
-        display: flex;
-        justify-content: space-between;
-        font-size: 10px;
-        font-weight: 700;
-        text-transform: uppercase;
-        color: #555;
-        margin-bottom: 6px;
-      }
-      .item { margin-bottom: 7px; }
-      .item-top { font-weight: 600; }
-      .item-name { flex: 1; }
-      .item-sub { font-size: 11px; color: #444; }
-      .total-row { font-size: 14px; font-weight: 700; margin-bottom: 4px; }
-      .bold { font-weight: 700; }
-      .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
-    </style>
-  </head>
-  <body>
-    <div class="receipt">
-      <div class="section center">
-        <div class="shop-name">${escapeHtml(sale.branchName)}</div>
-        ${
-          branch && showContact
-            ? `<div class="muted">${escapeHtml(branch.address)}</div>
-               ${
-                 branch.phone
-                   ? `<div class="muted">Tel: ${escapeHtml(branch.phone)}</div>`
-                   : ''
-               }`
-            : ''
-        }
-      </div>
-
-      <div class="section">
-        <div class="row meta-row">
-          <span class="muted">Receipt #</span>
-          <span class="bold num">${escapeHtml(sale.receiptNumber)}</span>
-        </div>
-        <div class="row meta-row">
-          <span class="muted">Day &amp; Date</span>
-          <span class="num">${escapeHtml(formatDayDate(sale.createdAt))}</span>
-        </div>
-        <div class="row meta-row">
-          <span class="muted">Time</span>
-          <span class="num">${escapeHtml(formatTime(sale.createdAt))}</span>
-        </div>
-        <div class="row meta-row">
-          <span class="muted">Cashier</span>
-          <span>${escapeHtml(sale.workerName)}</span>
-        </div>
-        <div class="row meta-row">
-          <span class="muted">Payment</span>
-          <span class="bold">${escapeHtml(paymentDisplay)}</span>
-        </div>
-        ${
-          sale.customerName
-            ? `<div class="row meta-row"><span class="muted">Customer</span><span>${escapeHtml(sale.customerName)}</span></div>`
-            : ''
-        }
-        ${
-          sale.status && sale.status !== 'Completed'
-            ? `<div class="row meta-row"><span class="muted">Status</span><span class="bold">${escapeHtml(sale.status.toUpperCase())}</span></div>`
-            : ''
-        }
-      </div>
-
-      <div class="section">
-        <div class="cols-head">
-          <span>Item</span>
-          <span>Amount</span>
-        </div>
-        ${itemsHtml}
-        ${
-          refundedTotal > 0
-            ? `<div class="row meta-row"><span>Refunded / Voided</span><span class="num bold">-${escapeHtml(formatCurrency(refundedTotal, currency))}</span></div>`
-            : ''
-        }
-      </div>
-
-      <div class="section">
-        <div class="row total-row">
-          <span>${refundedTotal > 0 ? 'Net Total' : 'Total'}</span>
-          <span class="num">${escapeHtml(formatCurrency(netTotal, currency))}</span>
-        </div>
-        ${
-          vatPct > 0
-            ? `<div class="row meta-row">
-                 <span>VAT Incl. (${vatPct}%)</span>
-                 <span class="num">${escapeHtml(formatCurrency(vatIncluded, currency))}</span>
-               </div>`
-            : ''
-        }
-        <div class="row meta-row">
-          <span>${escapeHtml(amountLabel)}</span>
-          <span class="num">${escapeHtml(formatCurrency(sale.amountTendered, currency))}</span>
-        </div>
-        <div class="row meta-row bold">
-          <span>Balance / Change</span>
-          <span class="num">${escapeHtml(formatCurrency(sale.changeDue, currency))}</span>
-        </div>
-      </div>
-
-      <div class="center muted">
-        <div class="bold">${escapeHtml(footerMsg)}</div>
-      </div>
-    </div>
-  </body>
-</html>`;
 }
 
 const ReceiptPaperContent: React.FC<{
@@ -263,46 +50,54 @@ const ReceiptPaperContent: React.FC<{
   vatEnabled = false,
   vatRate = 18,
 }) => {
-  const paymentDisplay =
-    sale.splitPayments && sale.splitPayments.length > 1
-      ? `Split (${sale.splitPayments.map((s) => s.method).join(' + ')})`
-      : sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
-      ? `Mobile Money (${sale.mobileMoneyProvider})`
-      : sale.paymentMethod;
-
+  const safeCurrency = normalizeCurrency(currency);
+  const splitPayments = getSafeSplitPayments(sale);
+  const items = Array.isArray(sale.items)
+    ? sale.items.filter((item) => Boolean(item && typeof item === 'object'))
+    : [];
+  const refunds = Array.isArray(sale.refunds)
+    ? sale.refunds.filter((rf) => Boolean(rf && typeof rf === 'object'))
+    : [];
+  const status = normalizeReceiptStatus(sale.status);
+  const paymentDisplay = formatPaymentSummary(sale);
   const amountLabel = getAmountPaidLabel(sale.paymentMethod);
   const footerText =
-    receiptFooterMessage?.trim() || 'Thank you for shopping with us';
-  const netTotal = getSaleNetTotal(sale);
-  const refundedTotal = getSaleRefundedTotal(sale);
-  const vatPct = vatEnabled ? Math.max(0, vatRate) : 0;
-  const vatIncluded =
-    vatPct > 0 ? Math.round((netTotal * vatPct) / (100 + vatPct)) : 0;
+    (typeof receiptFooterMessage === 'string' ? receiptFooterMessage.trim() : '') ||
+    'Thank you for shopping with us';
+  const { netTotal, refundedTotal } = getSafeReceiptTotals(sale);
+  const vatPct = normalizeVatRate(vatEnabled, vatRate);
+  const vatIncluded = calculateIncludedVat(netTotal, vatPct);
+  const createdAt = safeText(sale.createdAt);
+  const branchAddress = branch ? safeText(branch.address).trim() : '';
+  const branchPhone = branch ? safeText(branch.phone).trim() : '';
+  const customerName = safeText(sale.customerName).trim();
 
   return (
     <>
       <div className="text-center border-b border-dashed border-neutral-300 pb-3.5 mb-3.5">
         <div className="text-sm font-bold tracking-tight uppercase text-black">
-          {sale.branchName}
+          {safeText(sale.branchName, 'Store')}
         </div>
         {branch && showStoreContactOnReceipt && (
           <>
-            <div className="text-[11px] text-neutral-600 mt-0.5">
-              {branch.address}
-            </div>
-            {branch.phone && (
+            {branchAddress && (
+              <div className="text-[11px] text-neutral-600 mt-0.5">
+                {branchAddress}
+              </div>
+            )}
+            {branchPhone && (
               <div className="text-[11px] text-neutral-600">
-                Tel: {branch.phone}
+                Tel: {branchPhone}
               </div>
             )}
           </>
         )}
-        {sale.status === 'Voided' && (
+        {status === 'Voided' && (
           <div className="mt-2 inline-block rounded border border-red-600 px-2 py-0.5 text-[10px] font-bold uppercase text-red-700">
             VOIDED
           </div>
         )}
-        {sale.status === 'Partially Refunded' && (
+        {status === 'Partially Refunded' && (
           <div className="mt-2 inline-block rounded border border-amber-600 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-700">
             PARTIALLY REFUNDED
           </div>
@@ -313,29 +108,29 @@ const ReceiptPaperContent: React.FC<{
         <div className="flex justify-between gap-2">
           <span className="text-neutral-600">Receipt #</span>
           <span className="font-semibold text-black tabular-nums">
-            {sale.receiptNumber}
+            {safeText(sale.receiptNumber, '—')}
           </span>
         </div>
         <div className="flex justify-between gap-2">
           <span className="text-neutral-600">Day &amp; Date</span>
           <span className="tabular-nums text-right">
-            {formatDayDate(sale.createdAt)}
+            {formatDayDate(createdAt)}
           </span>
         </div>
         <div className="flex justify-between gap-2">
           <span className="text-neutral-600">Time</span>
           <span className="tabular-nums text-right">
-            {formatTime(sale.createdAt)}
+            {formatTime(createdAt)}
           </span>
         </div>
         <div className="flex justify-between gap-2">
           <span className="text-neutral-600">Cashier</span>
-          <span className="text-right">{sale.workerName}</span>
+          <span className="text-right">{safeText(sale.workerName, '—')}</span>
         </div>
-        {sale.customerName && (
+        {customerName && (
           <div className="flex justify-between gap-2">
             <span className="text-neutral-600">Customer</span>
-            <span className="text-right font-medium">{sale.customerName}</span>
+            <span className="text-right font-medium">{customerName}</span>
           </div>
         )}
         <div className="flex justify-between gap-2">
@@ -344,15 +139,17 @@ const ReceiptPaperContent: React.FC<{
             {paymentDisplay}
           </span>
         </div>
-        {sale.splitPayments && sale.splitPayments.length > 1 && (
+        {splitPayments.length > 1 && (
           <div className="pt-1 space-y-0.5 text-[10px] text-neutral-600">
-            {sale.splitPayments.map((sp, idx) => (
-              <div key={`${sp.method}-${idx}`} className="flex justify-between">
+            {splitPayments.map((sp, idx) => (
+              <div key={`${safeText(sp.method, 'payment')}-${idx}`} className="flex justify-between">
                 <span>
-                  · {sp.mobileMoneyProvider ? `${sp.method} (${sp.mobileMoneyProvider})` : sp.method}
+                  · {safeText(sp.mobileMoneyProvider).trim()
+                    ? `${safeText(sp.method, 'Payment')} (${safeText(sp.mobileMoneyProvider).trim()})`
+                    : safeText(sp.method, 'Payment')}
                 </span>
                 <span className="tabular-nums">
-                  {formatCurrency(sp.amount, currency)}
+                  {formatCurrency(safeFiniteNumber(sp.amount, 0), safeCurrency)}
                 </span>
               </div>
             ))}
@@ -366,37 +163,38 @@ const ReceiptPaperContent: React.FC<{
           <span>Amount</span>
         </div>
         <div className="space-y-2.5">
-          {sale.items.map((item, idx) => (
-            <div key={`${item.name}-${idx}`}>
+          {items.map((item, idx) => (
+            <div key={`${safeText(item.name, 'item')}-${idx}`}>
               <div className="flex justify-between gap-3 font-medium text-neutral-900">
                 <span className="leading-snug">
-                  {item.name}
-                  {item.isUnlisted ? ' (Unlisted)' : ''}
+                  {safeText(item.name, 'Item')}
+                  {item.isUnlisted === true ? ' (Unlisted)' : ''}
                 </span>
                 <span className="tabular-nums shrink-0 font-semibold">
-                  {formatCurrency(item.subtotal, currency)}
+                  {formatCurrency(safeFiniteNumber(item.subtotal, 0), safeCurrency)}
                 </span>
               </div>
               <div className="text-[11px] text-neutral-600 tabular-nums mt-0.5">
-                {item.quantity} × {formatCurrency(item.unitPrice, currency)}
+                {safeFiniteNumber(item.quantity, 0)} ×{' '}
+                {formatCurrency(safeFiniteNumber(item.unitPrice, 0), safeCurrency)}
               </div>
             </div>
           ))}
         </div>
 
-        {(sale.refunds?.length ?? 0) > 0 && (
+        {refunds.length > 0 && (
           <div className="mt-3 pt-2.5 border-t border-dashed border-neutral-300 space-y-1.5 text-[11px] text-red-700">
             <div className="text-[10px] font-bold uppercase">Refunds / Voids</div>
-            {sale.refunds!.map((rf) => (
-              <div key={rf.id} className="space-y-0.5">
+            {refunds.map((rf, idx) => (
+              <div key={safeText(rf.id, `refund-${idx}`)} className="space-y-0.5">
                 <div className="flex justify-between font-semibold">
-                  <span>{rf.reason}</span>
+                  <span>{safeText(rf.reason, 'Refund')}</span>
                   <span className="tabular-nums">
-                    -{formatCurrency(rf.totalRefunded, currency)}
+                    -{formatCurrency(safeFiniteNumber(rf.totalRefunded, 0), safeCurrency)}
                   </span>
                 </div>
                 <div className="text-[10px] text-neutral-600">
-                  Approved by {rf.approvedByName} · {rf.method}
+                  Approved by {safeText(rf.approvedByName, '—')} · {safeText(rf.method, '—')}
                 </div>
               </div>
             ))}
@@ -407,21 +205,21 @@ const ReceiptPaperContent: React.FC<{
       <div className="space-y-1.5 border-b border-dashed border-neutral-300 pb-3.5 mb-3.5 tabular-nums">
         <div className="flex justify-between text-sm font-bold text-black">
           <span>{refundedTotal > 0 ? 'Net Total' : 'Total'}</span>
-          <span>{formatCurrency(netTotal, currency)}</span>
+          <span>{formatCurrency(netTotal, safeCurrency)}</span>
         </div>
         {vatPct > 0 && (
           <div className="flex justify-between text-[11px] text-neutral-600">
             <span>VAT Incl. ({vatPct}%)</span>
-            <span>{formatCurrency(vatIncluded, currency)}</span>
+            <span>{formatCurrency(vatIncluded, safeCurrency)}</span>
           </div>
         )}
         <div className="flex justify-between text-[11px] text-neutral-700">
           <span>{amountLabel}</span>
-          <span>{formatCurrency(sale.amountTendered, currency)}</span>
+          <span>{formatCurrency(safeFiniteNumber(sale.amountTendered, 0), safeCurrency)}</span>
         </div>
         <div className="flex justify-between text-[11px] font-semibold text-black">
           <span>Balance / Change</span>
-          <span>{formatCurrency(sale.changeDue, currency)}</span>
+          <span>{formatCurrency(safeFiniteNumber(sale.changeDue, 0), safeCurrency)}</span>
         </div>
       </div>
 
@@ -467,18 +265,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
   const plainShareText = useMemo(() => {
     if (!sale) return '';
-    const netTotal = getSaleNetTotal(sale);
-    const lines = [
-      `${sale.branchName} · Receipt ${sale.receiptNumber}`,
-      `${formatDateTime(sale.createdAt)}`,
-      ...sale.items.map(
-        (i) => `- ${i.name} x${i.quantity}: ${formatCurrency(i.subtotal, currency)}`
-      ),
-      `Total: ${formatCurrency(netTotal, currency)}`,
-      sale.status && sale.status !== 'Completed' ? `Status: ${sale.status}` : '',
-      receiptFooterMessage?.trim() || 'Thank you for shopping with us!',
-    ].filter(Boolean);
-    return lines.join('\n');
+    return buildReceiptPlainText(sale, currency, receiptFooterMessage);
   }, [sale, currency, receiptFooterMessage]);
 
   if (!sale) return null;
@@ -507,12 +294,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     }
   };
 
-  const paymentSummary =
-    sale.splitPayments && sale.splitPayments.length > 1
-      ? `Split (${sale.splitPayments.map((s) => s.method).join(' + ')})`
-      : sale.paymentMethod === 'Mobile Money' && sale.mobileMoneyProvider
-      ? `Mobile Money (${sale.mobileMoneyProvider})`
-      : sale.paymentMethod;
+  const status = normalizeReceiptStatus(sale.status);
+  const paymentSummary = formatPaymentSummary(sale);
 
   const whatsappHref = `https://wa.me/?text=${encodeURIComponent(plainShareText)}`;
   const smsHref = `sms:?body=${encodeURIComponent(plainShareText)}`;
@@ -533,14 +316,14 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   id="receipt-modal-title"
                   className="text-sm font-semibold text-white"
                 >
-                  Receipt {sale.receiptNumber}
+                  Receipt {safeText(sale.receiptNumber, '—')}
                 </h2>
-                {sale.status === 'Voided' && (
+                {status === 'Voided' && (
                   <span className="rounded-md bg-[#FF453A]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#FF453A]">
                     VOIDED
                   </span>
                 )}
-                {sale.status === 'Partially Refunded' && (
+                {status === 'Partially Refunded' && (
                   <span className="rounded-md bg-[#FF9F0A]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#FF9F0A]">
                     REFUNDED
                   </span>
@@ -552,7 +335,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 )}
               </div>
               <p className="text-xs text-[#86868B] mt-0.5 tabular-nums truncate">
-                {paymentSummary} · {formatDateTime(sale.createdAt)}
+                {paymentSummary} · {formatDateTime(safeText(sale.createdAt))}
               </p>
             </div>
             <button
@@ -618,7 +401,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-              {onRequestVoidOrRefund && sale.status !== 'Voided' && (
+              {onRequestVoidOrRefund && status !== 'Voided' && (
                 <button
                   type="button"
                   onClick={() => onRequestVoidOrRefund(sale)}

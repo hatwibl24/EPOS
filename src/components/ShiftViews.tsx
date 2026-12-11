@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { escapeHtml, PRINT_DOCUMENT_CSP } from '../utils/htmlEscape';
 import { createPortal } from 'react-dom';
 import { CheckCircle2, Lock, Printer, Unlock, X } from 'lucide-react';
 import { CashDenominations, Shift } from '../types/pos';
@@ -390,34 +391,34 @@ export const ShiftReportModal: React.FC<{
   const variance = shift.variance ?? 0;
   const drawerExpenses = shift.cashExpenses ?? 0;
 
-  const printableHtml = `<!doctype html><html><head><meta charset="utf-8"><title>Shift Report</title>
+  const printableHtml = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${PRINT_DOCUMENT_CSP}"><title>Shift Report</title>
   <style>
     @page{margin:6mm}body{font-family:monospace;font-size:12px;color:#000;background:#fff;margin:0;padding:10px}
     .wrap{max-width:78mm;margin:0 auto}.c{text-align:center}.sec{border-bottom:1px dashed #999;padding-bottom:8px;margin-bottom:8px}
     .r{display:flex;justify-content:space-between;gap:8px;margin:3px 0}.b{font-weight:700}
   </style></head><body><div class="wrap">
-    <div class="sec c"><div class="b">${shift.branchName}</div><div>SHIFT CASH-UP REPORT</div></div>
+    <div class="sec c"><div class="b">${escapeHtml(shift.branchName)}</div><div>SHIFT CASH-UP REPORT</div></div>
     <div class="sec">
-      <div class="r"><span>Cashier</span><span>${shift.workerName}</span></div>
-      <div class="r"><span>Opened</span><span>${formatDateTime(shift.openedAt)}</span></div>
-      ${shift.closedAt ? `<div class="r"><span>Closed</span><span>${formatDateTime(shift.closedAt)}</span></div>` : ''}
-      <div class="r"><span>Status</span><span class="b">${shift.status}</span></div>
+      <div class="r"><span>Cashier</span><span>${escapeHtml(shift.workerName)}</span></div>
+      <div class="r"><span>Opened</span><span>${escapeHtml(formatDateTime(shift.openedAt))}</span></div>
+      ${shift.closedAt ? `<div class="r"><span>Closed</span><span>${escapeHtml(formatDateTime(shift.closedAt))}</span></div>` : ''}
+      <div class="r"><span>Status</span><span class="b">${escapeHtml(shift.status)}</span></div>
     </div>
     <div class="sec">
-      <div class="r"><span>Opening Float</span><span>${formatCurrency(shift.openingFloat, currency)}</span></div>
-      <div class="r"><span>Cash Sales</span><span>${formatCurrency(shift.cashSales, currency)}</span></div>
-      <div class="r"><span>Mobile Money</span><span>${formatCurrency(shift.momoSales, currency)}</span></div>
-      <div class="r"><span>Card Sales</span><span>${formatCurrency(shift.cardSales, currency)}</span></div>
-      <div class="r"><span>Credit Issued</span><span>${formatCurrency(shift.creditSales, currency)}</span></div>
-      <div class="r"><span>Cash Refunds</span><span>-${formatCurrency(shift.cashRefunds, currency)}</span></div>
-      ${drawerExpenses > 0 ? `<div class="r"><span>Drawer Expenses</span><span>-${formatCurrency(drawerExpenses, currency)}</span></div>` : ''}
+      <div class="r"><span>Opening Float</span><span>${escapeHtml(formatCurrency(shift.openingFloat, currency))}</span></div>
+      <div class="r"><span>Cash Sales</span><span>${escapeHtml(formatCurrency(shift.cashSales, currency))}</span></div>
+      <div class="r"><span>Mobile Money</span><span>${escapeHtml(formatCurrency(shift.momoSales, currency))}</span></div>
+      <div class="r"><span>Card Sales</span><span>${escapeHtml(formatCurrency(shift.cardSales, currency))}</span></div>
+      <div class="r"><span>Credit Issued</span><span>${escapeHtml(formatCurrency(shift.creditSales, currency))}</span></div>
+      <div class="r"><span>Cash Refunds</span><span>-${escapeHtml(formatCurrency(shift.cashRefunds, currency))}</span></div>
+      ${drawerExpenses > 0 ? `<div class="r"><span>Drawer Expenses</span><span>-${escapeHtml(formatCurrency(drawerExpenses, currency))}</span></div>` : ''}
     </div>
     <div class="sec">
-      <div class="r b"><span>Expected Cash</span><span>${formatCurrency(shift.expectedCash, currency)}</span></div>
-      <div class="r b"><span>Counted Cash</span><span>${formatCurrency(counted, currency)}</span></div>
-      <div class="r b"><span>Variance</span><span>${variance >= 0 ? '+' : '-'}${formatCurrency(Math.abs(variance), currency)}</span></div>
+      <div class="r b"><span>Expected Cash</span><span>${escapeHtml(formatCurrency(shift.expectedCash, currency))}</span></div>
+      <div class="r b"><span>Counted Cash</span><span>${escapeHtml(formatCurrency(counted, currency))}</span></div>
+      <div class="r b"><span>Variance</span><span>${variance >= 0 ? '+' : '-'}${escapeHtml(formatCurrency(Math.abs(variance), currency))}</span></div>
     </div>
-    ${shift.closeNote ? `<div class="c">${shift.closeNote}</div>` : ''}
+    ${shift.closeNote ? `<div class="c">${escapeHtml(shift.closeNote)}</div>` : ''}
   </div></body></html>`;
 
   const handlePrint = () => {
