@@ -32,45 +32,35 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 
 -- `private` holds server-only tables (worker PIN hashes, worker sessions,
 -- idempotency records, atomic receipt counters) and table lifecycle triggers.
--- Neither `anon` nor `authenticated` receives ANY privilege (not even USAGE).
+-- Neither `PUBLIC`, `anon`, `authenticated`, nor `service_role` receives any
+-- privilege (not even USAGE) in Slice 0C; Slice 1+ migrations must grant exact
+-- minimal privileges when implementing each server-only feature.
 CREATE SCHEMA IF NOT EXISTS private;
 
-REVOKE ALL ON SCHEMA private FROM PUBLIC;
-REVOKE ALL ON SCHEMA private FROM anon;
-REVOKE ALL ON SCHEMA private FROM authenticated;
-GRANT USAGE ON SCHEMA private TO service_role;
+REVOKE ALL ON SCHEMA private FROM PUBLIC, anon, authenticated, service_role;
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA private
-  REVOKE ALL ON TABLES FROM PUBLIC, anon, authenticated;
+  REVOKE ALL ON TABLES FROM PUBLIC, anon, authenticated, service_role;
 ALTER DEFAULT PRIVILEGES IN SCHEMA private
-  REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated;
+  REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated, service_role;
 ALTER DEFAULT PRIVILEGES IN SCHEMA private
-  REVOKE ALL ON FUNCTIONS FROM PUBLIC, anon, authenticated;
-
-ALTER DEFAULT PRIVILEGES IN SCHEMA private
-  GRANT ALL ON TABLES TO service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA private
-  GRANT ALL ON SEQUENCES TO service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA private
-  GRANT EXECUTE ON FUNCTIONS TO service_role;
+  REVOKE ALL ON FUNCTIONS FROM PUBLIC, anon, authenticated, service_role;
 
 -- `authz` contains zero tables and zero sequences; it holds only read-only
 -- STABLE SECURITY DEFINER helper functions invoked by RLS policies so `private`
 -- never has to grant USAGE to `authenticated`. `authz` is NOT exposed via
--- PostgREST API schemas.
+-- PostgREST API schemas. `service_role` bypasses RLS and receives zero access.
 CREATE SCHEMA IF NOT EXISTS authz;
 
-REVOKE ALL ON SCHEMA authz FROM PUBLIC;
-REVOKE ALL ON SCHEMA authz FROM anon;
-REVOKE ALL ON SCHEMA authz FROM authenticated;
-GRANT USAGE ON SCHEMA authz TO authenticated, service_role;
+REVOKE ALL ON SCHEMA authz FROM PUBLIC, anon, authenticated, service_role;
+GRANT USAGE ON SCHEMA authz TO authenticated;
 
 ALTER DEFAULT PRIVILEGES IN SCHEMA authz
-  REVOKE ALL ON TABLES FROM PUBLIC, anon, authenticated;
+  REVOKE ALL ON TABLES FROM PUBLIC, anon, authenticated, service_role;
 ALTER DEFAULT PRIVILEGES IN SCHEMA authz
-  REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated;
+  REVOKE ALL ON SEQUENCES FROM PUBLIC, anon, authenticated, service_role;
 ALTER DEFAULT PRIVILEGES IN SCHEMA authz
-  REVOKE ALL ON FUNCTIONS FROM PUBLIC, anon, authenticated;
+  REVOKE ALL ON FUNCTIONS FROM PUBLIC, anon, authenticated, service_role;
 
 -- -----------------------------------------------------------------------------
 -- 2. Public Multi-Tenant Foundation Tables
@@ -347,7 +337,7 @@ LANGUAGE plpgsql
 SET search_path = ''
 AS $$
 BEGIN
-  RAISE EXCEPTION 'Rows in %.% are immutable and cannot be modified or deleted.',
+  RAISE EXCEPTION 'Rows in %.% are immutable and cannot be modified, deleted, or truncated.',
     TG_TABLE_SCHEMA, TG_TABLE_NAME
     USING ERRCODE = 'insufficient_privilege';
 END;
@@ -623,6 +613,11 @@ CREATE TRIGGER trg_audit_logs_immutable
   BEFORE UPDATE OR DELETE ON public.audit_logs
   FOR EACH ROW EXECUTE FUNCTION private.prevent_row_mutation();
 
+DROP TRIGGER IF EXISTS trg_audit_logs_no_truncate ON public.audit_logs;
+CREATE TRIGGER trg_audit_logs_no_truncate
+  BEFORE TRUNCATE ON public.audit_logs
+  FOR EACH STATEMENT EXECUTE FUNCTION private.prevent_row_mutation();
+
 DROP TRIGGER IF EXISTS trg_idempotency_keys_updated_at ON private.idempotency_keys;
 CREATE TRIGGER trg_idempotency_keys_updated_at
   BEFORE UPDATE ON private.idempotency_keys
@@ -638,13 +633,26 @@ CREATE TRIGGER trg_worker_pin_credentials_updated_at
   BEFORE UPDATE ON private.worker_pin_credentials
   FOR EACH ROW EXECUTE FUNCTION private.set_updated_at();
 
+-- Pin ownership of all trigger functions (including SECURITY DEFINER functions)
+-- strictly to `postgres`.
+ALTER FUNCTION private.set_updated_at() OWNER TO postgres;
+ALTER FUNCTION private.prevent_row_mutation() OWNER TO postgres;
+ALTER FUNCTION private.guard_manager_profile() OWNER TO postgres;
+ALTER FUNCTION private.guard_business_lifecycle() OWNER TO postgres;
+ALTER FUNCTION private.handle_business_created() OWNER TO postgres;
+ALTER FUNCTION private.guard_business_membership() OWNER TO postgres;
+ALTER FUNCTION private.guard_store_lifecycle() OWNER TO postgres;
+ALTER FUNCTION private.guard_branch_lifecycle() OWNER TO postgres;
+ALTER FUNCTION private.guard_audit_log_insert() OWNER TO postgres;
+
 -- Lock down execute privileges on all trigger functions in `private`
-REVOKE ALL ON FUNCTION private.set_updated_at() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION private.prevent_row_mutation() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION private.guard_manager_profile() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION private.guard_business_lifecycle() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION private.handle_business_created() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION private.guard_business_membership() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION private.guard_store_lifecycle() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION private.guard_branch_lifecycle() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION private.guard_audit_log_insert() FROM PUBLIC, anon, authenticated;
+-- (PostgreSQL invokes attached triggers internally without caller EXECUTE).
+REVOKE ALL ON FUNCTION private.set_updated_at() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION private.prevent_row_mutation() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION private.guard_manager_profile() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION private.guard_business_lifecycle() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION private.handle_business_created() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION private.guard_business_membership() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION private.guard_store_lifecycle() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION private.guard_branch_lifecycle() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION private.guard_audit_log_insert() FROM PUBLIC, anon, authenticated, service_role;

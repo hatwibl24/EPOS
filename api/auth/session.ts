@@ -17,7 +17,9 @@ import {
  * Protected manager session verification endpoint (Vercel + Express parity).
  *
  * - Verifies the Supabase access token from `Authorization: Bearer <token>`
- *   authoritatively using `auth.getUser(token)` (including revocation checks).
+ *   remotely via `auth.getUser(token)` (`GET /auth/v1/user`), which checks
+ *   signature, expiry, user existence, and backing `auth.sessions` row
+ *   presence when `session_id` is present (not a per-JWT denylist).
  * - Requires a server-confirmed email timestamp (`user.email_confirmed_at`).
  * - Rejects any client-supplied role, ownership, permission, or secret fields.
  * - Never trusts CORS as authentication.

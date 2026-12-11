@@ -9,8 +9,15 @@ import { ApiError } from './errors.ts';
  * Security invariants:
  * - Bearer tokens are accepted strictly via the `Authorization` header (never
  *   URL query strings), length-capped, and syntax-checked before outbound calls.
- * - Access tokens are verified authoritatively with Supabase Auth via
- *   `auth.getUser(token)`, ensuring signature validity, expiry, and revocation.
+ * - Access tokens are verified remotely against Supabase Auth's `GET /user`
+ *   endpoint via `auth.getUser(token)` (not decoded locally). Supabase Auth
+ *   checks JWT signature, expiration (`exp`), user existence, and whether the
+ *   backing `auth.sessions` row for the JWT's `session_id` claim still exists.
+ * - Important limitation: Supabase does NOT maintain a per-JWT revocation
+ *   denylist. Unexpired JWTs remain cryptographically valid until `exp`, and
+ *   direct browser-to-PostgREST requests do not invoke `GET /user`. Mitigate
+ *   this by configuring a short JWT expiry and routing security-critical
+ *   mutations through server endpoints that call `auth.getUser(token)`.
  * - Email verification is read strictly from `user.email_confirmed_at` (never
  *   from client-mutable `user.user_metadata`).
  * - `SUPABASE_SECRET_KEY` is read exclusively in server-side code, is never
@@ -27,7 +34,9 @@ export type AuthRequest = ApiRequest & {
 
 export interface BackendCapabilities {
   accessTokenVerification: boolean;
-  sessionRevocationCheck: boolean;
+  authServerUserLookup: boolean;
+  jwtDenylistRevocation: false;
+  directPostgrestRevocationEnforced: false;
   serverDatabaseConfigured: boolean;
   migrationsStatus: 'pending-external-apply';
 }
@@ -159,7 +168,9 @@ export function getBackendCapabilities(): BackendCapabilities {
 
   return {
     accessTokenVerification: authConfigured,
-    sessionRevocationCheck: authConfigured,
+    authServerUserLookup: authConfigured,
+    jwtDenylistRevocation: false,
+    directPostgrestRevocationEnforced: false,
     serverDatabaseConfigured: isSupabaseAdminConfigured(),
     migrationsStatus: 'pending-external-apply',
   };
@@ -259,8 +270,11 @@ export function extractBearerToken(req: AuthRequest): string {
 }
 
 /**
- * Verifies a Supabase access token remotely via `auth.getUser(token)` so expired,
- * forged, or revoked sessions are rejected authoritatively.
+ * Verifies a Supabase access token remotely via `auth.getUser(token)`
+ * (`GET /auth/v1/user`), validating signature, expiry, user record presence,
+ * and backing `auth.sessions` lookup when a `session_id` claim is present.
+ * Maps HTTP 403 `session_not_found` responses to HTTP 401. Does not imply a
+ * global per-JWT denylist or direct PostgREST revocation prior to JWT `exp`.
  */
 export async function verifySupabaseAccessToken(
   token: string
@@ -313,12 +327,18 @@ export async function verifySupabaseAccessToken(
         'Authentication verification service is currently unavailable.'
       );
     }
-    rejectUnauthorized('Authentication token is invalid, expired, or revoked.', true);
+    rejectUnauthorized(
+      'Authentication token is invalid, expired, or its session is no longer active.',
+      true
+    );
   }
 
   const user = data?.user;
   if (!user || typeof user.id !== 'string' || !user.id.trim()) {
-    rejectUnauthorized('Authentication token is invalid, expired, or revoked.', true);
+    rejectUnauthorized(
+      'Authentication token is invalid, expired, or its session is no longer active.',
+      true
+    );
   }
 
   const bannedUntil =

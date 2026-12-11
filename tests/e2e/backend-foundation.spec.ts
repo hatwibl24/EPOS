@@ -187,11 +187,20 @@ test.describe('Stage 4 – Slice 0C: Supabase Backend Foundation', () => {
     const {
       assertValidSupabaseUrl,
       createSupabaseAdminClient,
+      getBackendCapabilities,
       isSupabaseAdminConfigured,
     } = await import('../../api/_lib/supabaseAuth.ts');
     const { createSupabaseFoundationRepository } = await import(
       '../../api/_lib/dataAccess.ts'
     );
+
+    const caps = getBackendCapabilities() as unknown as Record<string, unknown>;
+    expect('sessionRevocationCheck' in caps).toBe(false);
+    expect(typeof caps.accessTokenVerification).toBe('boolean');
+    expect(typeof caps.authServerUserLookup).toBe('boolean');
+    expect(caps.jwtDenylistRevocation).toBe(false);
+    expect(caps.directPostgrestRevocationEnforced).toBe(false);
+    expect(caps.migrationsStatus).toBe('pending-external-apply');
 
     expect(
       assertValidSupabaseUrl('https://hwakghfquonfknmswsxy.supabase.co/')
@@ -367,14 +376,73 @@ test.describe('Stage 4 – Slice 0C: Supabase Backend Foundation', () => {
       );
     }
 
+    expect(schemaSql).not.toMatch(/\bGRANT\s+ALL\b/i);
+    expect(rlsSql).not.toMatch(/\bGRANT\s+ALL\b/i);
+
     expect(rlsSql).toContain(
-      'REVOKE ALL ON SCHEMA private FROM PUBLIC, anon, authenticated;'
+      'REVOKE ALL ON SCHEMA private FROM PUBLIC, anon, authenticated, service_role;'
     );
+    expect(rlsSql).toContain('FROM PUBLIC, anon, authenticated, service_role;');
+    expect(rlsSql).toContain(
+      'GRANT SELECT, INSERT ON TABLE public.audit_logs TO service_role;'
+    );
+    expect(rlsSql).not.toMatch(
+      /GRANT\s+[^;]*(UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER)[^;]*\bON\s+TABLE\s+public\.audit_logs\b/i
+    );
+    expect(schemaSql).toContain('CREATE TRIGGER trg_audit_logs_immutable');
+    expect(schemaSql).toContain('CREATE TRIGGER trg_audit_logs_no_truncate');
     expect(rlsSql).not.toMatch(/\bTO\s+anon\b/i);
     expect(rlsSql).not.toMatch(/\bTO\s+public\b/i);
     expect(rlsSql).not.toMatch(/\bON\s+private\./i);
     expect(rlsSql).not.toMatch(/USING\s*\(\s*true\s*\)/i);
     expect(rlsSql).not.toMatch(/WITH\s+CHECK\s*\(\s*true\s*\)/i);
+
+    // Every SECURITY DEFINER / helper function pins ownership to postgres.
+    for (const fnSig of [
+      'private.handle_business_created()',
+      'private.guard_store_lifecycle()',
+      'private.guard_branch_lifecycle()',
+    ]) {
+      expect(schemaSql).toContain(`ALTER FUNCTION ${fnSig} OWNER TO postgres;`);
+      expect(schemaSql).toContain(
+        `REVOKE ALL ON FUNCTION ${fnSig} FROM PUBLIC, anon, authenticated, service_role;`
+      );
+    }
+    for (const fnSig of [
+      'authz.has_verified_email()',
+      'authz.verified_user_email()',
+      'authz.is_business_member(uuid)',
+      'authz.can_read_business(uuid, uuid)',
+      'authz.is_business_owner(uuid)',
+      'authz.is_active_business_owner(uuid)',
+      'authz.is_active_store_owner(uuid, uuid)',
+    ]) {
+      expect(rlsSql).toContain(`ALTER FUNCTION ${fnSig} OWNER TO postgres;`);
+      expect(rlsSql).toContain(
+        `REVOKE ALL ON FUNCTION ${fnSig} FROM PUBLIC, anon, authenticated, service_role;`
+      );
+      expect(rlsSql).toContain(`GRANT EXECUTE ON FUNCTION ${fnSig} TO authenticated;`);
+    }
+
+    // Verification script must NEVER call SET [LOCAL] ROLE or RESET ROLE inside DO blocks.
+    const verifySql = stripSqlComments(verifySqlRaw);
+    const doBlocks = [...verifySql.matchAll(/DO\s+\$\$([\s\S]*?)\$\$\s*;/gi)];
+    expect(doBlocks.length).toBeGreaterThanOrEqual(7);
+    for (const block of doBlocks) {
+      expect(block[1]).not.toMatch(/\bSET\s+(LOCAL\s+)?ROLE\b/i);
+      expect(block[1]).not.toMatch(/\bRESET\s+ROLE\b/i);
+    }
+    const topLevelVerify = verifySql.replace(/DO\s+\$\$[\s\S]*?\$\$\s*;/gi, '');
+    expect(topLevelVerify).toContain('SET LOCAL ROLE anon;');
+    expect(topLevelVerify).toContain('SET LOCAL ROLE authenticated;');
+    expect(topLevelVerify).toContain('SET LOCAL ROLE service_role;');
+    expect(topLevelVerify).toContain('RESET ROLE;');
+    expect(verifySql).toContain('current_user');
+    expect(verifySql).toContain('pg_get_userbyid(p.proowner)');
+    expect(verifySql).toContain('pgrst.db_schemas');
+    expect(verifySql).toContain('has_table_privilege');
+    expect(verifySql).toContain('has_function_privilege');
+    expect(verifySql).toContain('TRUNCATE TABLE public.audit_logs;');
 
     expect(schemaSql).not.toMatch(/user_metadata|raw_user_meta_data/i);
     expect(rlsSql).not.toMatch(/user_metadata|raw_user_meta_data/i);

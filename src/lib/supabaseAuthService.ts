@@ -25,7 +25,9 @@ export interface VerifiedSessionResponse {
   backendMode: 'supabase-foundation';
   capabilities: {
     accessTokenVerification: boolean;
-    sessionRevocationCheck: boolean;
+    authServerUserLookup: boolean;
+    jwtDenylistRevocation: false;
+    directPostgrestRevocationEnforced: false;
     serverDatabaseConfigured: boolean;
     migrationsStatus: 'pending-external-apply';
   };
