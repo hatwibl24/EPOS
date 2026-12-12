@@ -5,8 +5,8 @@ import {
   SLICE1_ALLOWED_HEADERS,
 } from '../../../_lib/managerService.ts';
 import {
-  extractIdempotencyKey,
   requireAuthenticatedManager,
+  requireIdempotencyKey,
 } from '../../../_lib/supabaseAuth.ts';
 import { readJsonBody } from '../../../_lib/validation.ts';
 
@@ -16,8 +16,9 @@ const managerService = createManagerService();
  * Authenticated business-scoped stores endpoint (Vercel + Express parity).
  *
  * - `GET`: lists stores inside `businessId` for an active business member.
- * - `POST`: creates a new store (and optional `primaryBranch`) inside an active
- *   business where the verified manager holds the `owner` role.
+ * - `POST`: requires `Idempotency-Key` and atomically creates a new store
+ *   (and optional `primaryBranch`), audit log(s), and durable idempotency
+ *   record inside an active business owned by the caller.
  */
 export default withApiHandler(
   {
@@ -39,7 +40,7 @@ export default withApiHandler(
       return;
     }
 
-    const idempotencyKey = extractIdempotencyKey(req);
+    const idempotencyKey = requireIdempotencyKey(req);
     const rawBody = readJsonBody(req, { maxBytes: 8192 });
     const result = await managerService.createStore(
       user,

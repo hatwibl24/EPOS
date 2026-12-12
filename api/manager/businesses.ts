@@ -1,8 +1,8 @@
 import { withApiHandler } from '../_lib/errors.ts';
 import { createManagerService, SLICE1_ALLOWED_HEADERS } from '../_lib/managerService.ts';
 import {
-  extractIdempotencyKey,
   requireAuthenticatedManager,
+  requireIdempotencyKey,
 } from '../_lib/supabaseAuth.ts';
 import { readJsonBody } from '../_lib/validation.ts';
 
@@ -12,8 +12,8 @@ const managerService = createManagerService();
  * Authenticated multi-business collection endpoint (Vercel + Express parity).
  *
  * - `GET`: lists businesses and active memberships for the verified manager.
- * - `POST`: creates a new business owned by the verified manager (with optional
- *   `Idempotency-Key` replay safety).
+ * - `POST`: requires `Idempotency-Key` and atomically creates a new business,
+ *   owner membership, audit log, and durable idempotency record.
  */
 export default withApiHandler(
   {
@@ -34,7 +34,7 @@ export default withApiHandler(
       return;
     }
 
-    const idempotencyKey = extractIdempotencyKey(req);
+    const idempotencyKey = requireIdempotencyKey(req);
     const rawBody = readJsonBody(req, { maxBytes: 4096 });
     const result = await managerService.createBusiness(user, rawBody, idempotencyKey);
 

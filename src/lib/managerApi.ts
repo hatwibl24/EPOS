@@ -344,14 +344,30 @@ export async function updateManagerProfile(payload: {
   return data.profile;
 }
 
+const CLIENT_IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9:_-]{16,128}$/;
+
+function requireClientIdempotencyKey(rawKey: string): string {
+  const trimmed = typeof rawKey === 'string' ? rawKey.trim() : '';
+  if (!CLIENT_IDEMPOTENCY_KEY_PATTERN.test(trimmed)) {
+    throw new ManagerApiError({
+      status: 400,
+      code: trimmed.length === 0 ? 'MISSING_IDEMPOTENCY_KEY' : 'INVALID_IDEMPOTENCY_KEY',
+      message: 'A valid Idempotency-Key is required for this creation request.',
+      retryable: false,
+    });
+  }
+  return trimmed;
+}
+
 export async function submitManagerOnboarding(
   payload: CompleteOnboardingPayload,
   idempotencyKey: string
 ): Promise<CompleteOnboardingResponse> {
+  const safeKey = requireClientIdempotencyKey(idempotencyKey);
   return requestManagerApi<CompleteOnboardingResponse>('/api/manager/onboarding', {
     method: 'POST',
     body: payload,
-    idempotencyKey,
+    idempotencyKey: safeKey,
   });
 }
 
@@ -359,6 +375,7 @@ export async function createManagerBusiness(
   payload: { name: string },
   idempotencyKey: string
 ): Promise<{ replayed: boolean; business: BusinessDto }> {
+  const safeKey = requireClientIdempotencyKey(idempotencyKey);
   const data = await requestManagerApi<{
     ok: true;
     replayed: boolean;
@@ -366,7 +383,7 @@ export async function createManagerBusiness(
   }>('/api/manager/businesses', {
     method: 'POST',
     body: { name: payload.name.trim() },
-    idempotencyKey,
+    idempotencyKey: safeKey,
   });
   return { replayed: data.replayed, business: data.business };
 }
@@ -376,6 +393,7 @@ export async function createManagerStore(
   payload: CreateStorePayload,
   idempotencyKey: string
 ): Promise<{ replayed: boolean; store: StoreDto }> {
+  const safeKey = requireClientIdempotencyKey(idempotencyKey);
   const data = await requestManagerApi<{
     ok: true;
     replayed: boolean;
@@ -383,7 +401,7 @@ export async function createManagerStore(
   }>(`/api/manager/businesses/${encodeURIComponent(businessId)}/stores`, {
     method: 'POST',
     body: payload,
-    idempotencyKey,
+    idempotencyKey: safeKey,
   });
   return { replayed: data.replayed, store: data.store };
 }
@@ -394,6 +412,7 @@ export async function createManagerBranch(
   payload: CreateBranchPayload,
   idempotencyKey: string
 ): Promise<{ replayed: boolean; branch: BranchDto }> {
+  const safeKey = requireClientIdempotencyKey(idempotencyKey);
   const data = await requestManagerApi<{
     ok: true;
     replayed: boolean;
@@ -403,7 +422,7 @@ export async function createManagerBranch(
     {
       method: 'POST',
       body: payload,
-      idempotencyKey,
+      idempotencyKey: safeKey,
     }
   );
   return { replayed: data.replayed, branch: data.branch };

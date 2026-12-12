@@ -2,17 +2,20 @@ import { expect, test } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import type {
-  BranchRecord,
-  BusinessMembershipRecord,
-  BusinessRecord,
-  FoundationAuditLogInput,
-  FoundationAuditLogRecord,
-  FoundationDataRepository,
-  ManagerProfileRecord,
-  StoreRecord,
+import {
+  mapDatabaseError,
+  type BranchRecord,
+  type BusinessMembershipRecord,
+  type BusinessRecord,
+  type FoundationAuditLogInput,
+  type FoundationAuditLogRecord,
+  type FoundationDataRepository,
+  type IdempotencyExecutionInput,
+  type ManagerProfileRecord,
+  type StoreRecord,
 } from '../../api/_lib/dataAccess.ts';
 import { ApiError } from '../../api/_lib/errors.ts';
 import {
@@ -21,7 +24,11 @@ import {
   readRouteUuidParam,
   RecoverableOnboardingError,
 } from '../../api/_lib/managerService.ts';
-import type { VerifiedManagerIdentity } from '../../api/_lib/supabaseAuth.ts';
+import {
+  requireIdempotencyKey,
+  validateIdempotencyKeyString,
+  type VerifiedManagerIdentity,
+} from '../../api/_lib/supabaseAuth.ts';
 
 const MANAGER_A: VerifiedManagerIdentity = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -74,13 +81,29 @@ function assertNoSensitiveKeysDeep(value: unknown, trail = '$'): void {
 interface FailureHook {
   failNextCreateStore?: boolean;
   failNextCreateBranch?: boolean;
+  failBusinessBeforeReplayMarker?: boolean;
+  failStoreBeforeReplayMarker?: boolean;
+  failBranchBeforeReplayMarker?: boolean;
   createBusinessDelayMs?: number;
+  createStoreDelayMs?: number;
+  createBranchDelayMs?: number;
+}
+
+interface ManagerIdempotencyLedgerRow {
+  managerId: string;
+  operation: string;
+  requestKeyHash: string;
+  payloadHash: string;
+  entityType: 'business' | 'store' | 'branch';
+  entityId: string;
+  auditLogId: string;
 }
 
 /**
- * In-memory stateful repository mirroring Slice 0C table constraints, owner
- * membership auto-provisioning trigger, tenant checks, lifecycle checks, and
- * single active primary branch uniqueness.
+ * In-memory stateful repository faithfully modeling Slice 0C + Slice 1
+ * PostgreSQL atomic RPC transactions, pg_advisory_xact_lock serialization,
+ * tenant/lifecycle/verified-manager checks, and rollback on mid-transaction
+ * failure before the audit/idempotency marker commits.
  */
 function createInMemoryFoundationRepo(hooks: FailureHook = {}) {
   const managers = new Map<string, ManagerProfileRecord>();
@@ -89,11 +112,40 @@ function createInMemoryFoundationRepo(hooks: FailureHook = {}) {
   const stores = new Map<string, StoreRecord>();
   const branches = new Map<string, BranchRecord>();
   const auditLogs: FoundationAuditLogRecord[] = [];
+  const idempotencyRecords = new Map<string, ManagerIdempotencyLedgerRow>();
+  const advisoryLocks = new Map<string, Promise<void>>();
 
   const membershipKey = (businessId: string, managerId: string) =>
     `${businessId}::${managerId}`;
+  const idemLedgerKey = (
+    managerId: string,
+    operation: string,
+    requestKeyHash: string
+  ) => `${managerId}::${operation}::${requestKeyHash}`;
 
   const nowIso = () => new Date().toISOString();
+
+  async function withAdvisoryXactLock<T>(
+    lockKey: string,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    const previous = advisoryLocks.get(lockKey) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    advisoryLocks.set(lockKey, tail);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (advisoryLocks.get(lockKey) === tail) {
+        advisoryLocks.delete(lockKey);
+      }
+    }
+  }
 
   const requireMembership = (
     businessId: string,
@@ -161,34 +213,107 @@ function createInMemoryFoundationRepo(hooks: FailureHook = {}) {
       return Array.from(businesses.values()).filter((b) => allowed.has(b.id));
     },
 
-    async createBusiness(managerId, input) {
-      if (hooks.createBusinessDelayMs) {
-        await new Promise((r) => setTimeout(r, hooks.createBusinessDelayMs));
-      }
+    async createBusiness(
+      managerId,
+      input,
+      idempotency: IdempotencyExecutionInput
+    ) {
+      const operation = idempotency.operation ?? 'business.create';
+      const source = idempotency.source ?? 'api';
       if (!managers.has(managerId)) {
         throw new ApiError(409, 'PROFILE_REQUIRED', 'Manager profile required.');
       }
-      const ts = nowIso();
-      const business: BusinessRecord = {
-        id: crypto.randomUUID(),
-        name: input.name,
-        ownerManagerId: managerId,
-        status: 'active',
-        createdAt: ts,
-        updatedAt: ts,
-      };
-      businesses.set(business.id, business);
-      // Mirror Slice 0C trigger provisioning active owner membership.
-      memberships.set(membershipKey(business.id, managerId), {
-        id: crypto.randomUUID(),
-        businessId: business.id,
+
+      const ledgerKey = idemLedgerKey(
         managerId,
-        role: 'owner',
-        status: 'active',
-        createdAt: ts,
-        updatedAt: ts,
+        operation,
+        idempotency.requestKeyHash
+      );
+
+      return withAdvisoryXactLock(ledgerKey, async () => {
+        const existingLedger = idempotencyRecords.get(ledgerKey);
+        if (existingLedger) {
+          if (existingLedger.payloadHash !== idempotency.payloadHash) {
+            throw new ApiError(
+              409,
+              'IDEMPOTENCY_KEY_REUSED',
+              'This Idempotency-Key was already used with a different request payload.'
+            );
+          }
+          requireMembership(existingLedger.entityId, managerId, false);
+          const found = businesses.get(existingLedger.entityId);
+          if (!found) {
+            throw new ApiError(403, 'FORBIDDEN', 'Business is inaccessible.');
+          }
+          return { replayed: true, business: found };
+        }
+
+        if (hooks.createBusinessDelayMs) {
+          await new Promise((r) => setTimeout(r, hooks.createBusinessDelayMs));
+        }
+
+        const ts = nowIso();
+        const business: BusinessRecord = {
+          id: crypto.randomUUID(),
+          name: input.name,
+          ownerManagerId: managerId,
+          status: 'active',
+          createdAt: ts,
+          updatedAt: ts,
+        };
+        const membership: BusinessMembershipRecord = {
+          id: crypto.randomUUID(),
+          businessId: business.id,
+          managerId,
+          role: 'owner',
+          status: 'active',
+          createdAt: ts,
+          updatedAt: ts,
+        };
+        const auditId = crypto.randomUUID();
+        const auditRow: FoundationAuditLogRecord = {
+          id: auditId,
+          businessId: business.id,
+          storeId: null,
+          branchId: null,
+          actorType: 'manager',
+          actorId: managerId,
+          action: 'business.created',
+          entityType: 'business',
+          entityId: business.id,
+          metadata: {
+            source,
+            requestKeyHash: idempotency.requestKeyHash,
+            payloadHash: idempotency.payloadHash,
+          },
+          createdAt: ts,
+        };
+
+        // Simulate failure after staging business insert, right before audit/idempotency commit:
+        // entire transaction rolls back cleanly with zero persisted business/membership/audit rows.
+        if (hooks.failBusinessBeforeReplayMarker) {
+          hooks.failBusinessBeforeReplayMarker = false;
+          throw new ApiError(
+            503,
+            'DATABASE_ERROR',
+            'Simulated failure before committing business audit/idempotency marker.'
+          );
+        }
+
+        businesses.set(business.id, business);
+        memberships.set(membershipKey(business.id, managerId), membership);
+        auditLogs.push(auditRow);
+        idempotencyRecords.set(ledgerKey, {
+          managerId,
+          operation,
+          requestKeyHash: idempotency.requestKeyHash,
+          payloadHash: idempotency.payloadHash,
+          entityType: 'business',
+          entityId: business.id,
+          auditLogId: auditId,
+        });
+        return { replayed: false, business };
       });
-      return business;
     },
 
     async listStoresForBusiness(businessId, managerId) {
@@ -196,7 +321,12 @@ function createInMemoryFoundationRepo(hooks: FailureHook = {}) {
       return Array.from(stores.values()).filter((s) => s.businessId === businessId);
     },
 
-    async createStore(businessId, managerId, input) {
+    async createStore(
+      businessId,
+      managerId,
+      input,
+      idempotency: IdempotencyExecutionInput
+    ) {
       requireMembership(businessId, managerId, true);
       const business = businesses.get(businessId);
       if (!business) {
@@ -209,24 +339,140 @@ function createInMemoryFoundationRepo(hooks: FailureHook = {}) {
           'Cannot create a store inside an archived business.'
         );
       }
-      if (hooks.failNextCreateStore) {
-        hooks.failNextCreateStore = false;
-        throw new ApiError(503, 'DATABASE_ERROR', 'Simulated transient store failure.');
-      }
-      const ts = nowIso();
-      const store: StoreRecord = {
-        id: crypto.randomUUID(),
-        businessId,
-        ownerManagerId: managerId,
-        storeName: input.storeName,
-        currency: input.currency,
-        inactivityLockMinutes: input.inactivityLockMinutes,
-        status: 'active',
-        createdAt: ts,
-        updatedAt: ts,
-      };
-      stores.set(store.id, store);
-      return store;
+
+      const operation = idempotency.operation ?? `store.create:${businessId}`;
+      const source = idempotency.source ?? 'api';
+      const ledgerKey = idemLedgerKey(
+        managerId,
+        operation,
+        idempotency.requestKeyHash
+      );
+
+      return withAdvisoryXactLock(ledgerKey, async () => {
+        const existingLedger = idempotencyRecords.get(ledgerKey);
+        if (existingLedger) {
+          if (existingLedger.payloadHash !== idempotency.payloadHash) {
+            throw new ApiError(
+              409,
+              'IDEMPOTENCY_KEY_REUSED',
+              'This Idempotency-Key was already used with a different request payload.'
+            );
+          }
+          const found = stores.get(existingLedger.entityId);
+          if (!found || found.businessId !== businessId) {
+            throw new ApiError(403, 'FORBIDDEN', 'Store does not belong to this business.');
+          }
+          return { replayed: true, store: found };
+        }
+
+        if (hooks.createStoreDelayMs) {
+          await new Promise((r) => setTimeout(r, hooks.createStoreDelayMs));
+        }
+
+        if (hooks.failNextCreateStore) {
+          hooks.failNextCreateStore = false;
+          throw new ApiError(503, 'DATABASE_ERROR', 'Simulated transient store failure.');
+        }
+
+        const ts = nowIso();
+        const store: StoreRecord = {
+          id: crypto.randomUUID(),
+          businessId,
+          ownerManagerId: managerId,
+          storeName: input.storeName,
+          currency: input.currency,
+          inactivityLockMinutes: input.inactivityLockMinutes,
+          status: 'active',
+          createdAt: ts,
+          updatedAt: ts,
+        };
+        const storeAuditId = crypto.randomUUID();
+        const stagedAudits: FoundationAuditLogRecord[] = [
+          {
+            id: storeAuditId,
+            businessId,
+            storeId: store.id,
+            branchId: null,
+            actorType: 'manager',
+            actorId: managerId,
+            action: 'store.created',
+            entityType: 'store',
+            entityId: store.id,
+            metadata: {
+              source,
+              currency: store.currency,
+              requestKeyHash: idempotency.requestKeyHash,
+              payloadHash: idempotency.payloadHash,
+            },
+            createdAt: ts,
+          },
+        ];
+
+        let stagedBranch: BranchRecord | null = null;
+        if (input.primaryBranch) {
+          stagedBranch = {
+            id: crypto.randomUUID(),
+            businessId,
+            storeId: store.id,
+            ownerManagerId: managerId,
+            name: input.primaryBranch.name,
+            location: input.primaryBranch.location,
+            phone:
+              input.primaryBranch.phone && input.primaryBranch.phone.length > 0
+                ? input.primaryBranch.phone
+                : null,
+            isPrimary: true,
+            status: 'active',
+            createdAt: ts,
+            updatedAt: ts,
+          };
+          stagedAudits.push({
+            id: crypto.randomUUID(),
+            businessId,
+            storeId: store.id,
+            branchId: stagedBranch.id,
+            actorType: 'manager',
+            actorId: managerId,
+            action: 'branch.created',
+            entityType: 'branch',
+            entityId: stagedBranch.id,
+            metadata: {
+              source,
+              isPrimary: true,
+              requestKeyHash: idempotency.requestKeyHash,
+              payloadHash: idempotency.payloadHash,
+            },
+            createdAt: ts,
+          });
+        }
+
+        // Simulate failure after staging store (+ primary branch) insert, right before
+        // committing audit/idempotency records: whole transaction rolls back cleanly.
+        if (hooks.failStoreBeforeReplayMarker) {
+          hooks.failStoreBeforeReplayMarker = false;
+          throw new ApiError(
+            503,
+            'DATABASE_ERROR',
+            'Simulated failure before committing store audit/idempotency marker.'
+          );
+        }
+
+        stores.set(store.id, store);
+        if (stagedBranch) {
+          branches.set(stagedBranch.id, stagedBranch);
+        }
+        auditLogs.push(...stagedAudits);
+        idempotencyRecords.set(ledgerKey, {
+          managerId,
+          operation,
+          requestKeyHash: idempotency.requestKeyHash,
+          payloadHash: idempotency.payloadHash,
+          entityType: 'store',
+          entityId: store.id,
+          auditLogId: storeAuditId,
+        });
+        return { replayed: false, store };
+      });
     },
 
     async listBranchesForStore(businessId, storeId, managerId) {
@@ -240,7 +486,13 @@ function createInMemoryFoundationRepo(hooks: FailureHook = {}) {
       );
     },
 
-    async createBranch(businessId, storeId, managerId, input) {
+    async createBranch(
+      businessId,
+      storeId,
+      managerId,
+      input,
+      idempotency: IdempotencyExecutionInput
+    ) {
       requireMembership(businessId, managerId, true);
       const business = businesses.get(businessId);
       const store = stores.get(storeId);
@@ -254,42 +506,119 @@ function createInMemoryFoundationRepo(hooks: FailureHook = {}) {
           'Cannot create a branch inside an archived business or store.'
         );
       }
-      if (hooks.failNextCreateBranch) {
-        hooks.failNextCreateBranch = false;
-        throw new ApiError(503, 'DATABASE_ERROR', 'Simulated transient branch failure.');
-      }
-      if (input.isPrimary) {
-        const hasPrimary = Array.from(branches.values()).some(
-          (br) =>
-            br.businessId === businessId &&
-            br.storeId === storeId &&
-            br.isPrimary &&
-            br.status === 'active'
-        );
-        if (hasPrimary) {
+
+      const operation =
+        idempotency.operation ?? `branch.create:${businessId}:${storeId}`;
+      const source = idempotency.source ?? 'api';
+      const ledgerKey = idemLedgerKey(
+        managerId,
+        operation,
+        idempotency.requestKeyHash
+      );
+
+      return withAdvisoryXactLock(ledgerKey, async () => {
+        const existingLedger = idempotencyRecords.get(ledgerKey);
+        if (existingLedger) {
+          if (existingLedger.payloadHash !== idempotency.payloadHash) {
+            throw new ApiError(
+              409,
+              'IDEMPOTENCY_KEY_REUSED',
+              'This Idempotency-Key was already used with a different request payload.'
+            );
+          }
+          const found = branches.get(existingLedger.entityId);
+          if (!found || found.businessId !== businessId || found.storeId !== storeId) {
+            throw new ApiError(
+              403,
+              'FORBIDDEN',
+              'Branch does not belong to this store and business.'
+            );
+          }
+          return { replayed: true, branch: found };
+        }
+
+        if (hooks.createBranchDelayMs) {
+          await new Promise((r) => setTimeout(r, hooks.createBranchDelayMs));
+        }
+
+        if (hooks.failNextCreateBranch) {
+          hooks.failNextCreateBranch = false;
+          throw new ApiError(503, 'DATABASE_ERROR', 'Simulated transient branch failure.');
+        }
+
+        if (input.isPrimary) {
+          const hasPrimary = Array.from(branches.values()).some(
+            (br) =>
+              br.businessId === businessId &&
+              br.storeId === storeId &&
+              br.isPrimary &&
+              br.status === 'active'
+          );
+          if (hasPrimary) {
+            throw new ApiError(
+              409,
+              'CONFLICT',
+              'This store already has an active primary branch.'
+            );
+          }
+        }
+
+        const ts = nowIso();
+        const branch: BranchRecord = {
+          id: crypto.randomUUID(),
+          businessId,
+          storeId,
+          ownerManagerId: managerId,
+          name: input.name,
+          location: input.location,
+          phone: input.phone && input.phone.length > 0 ? input.phone : null,
+          isPrimary: input.isPrimary,
+          status: 'active',
+          createdAt: ts,
+          updatedAt: ts,
+        };
+        const auditId = crypto.randomUUID();
+        const auditRow: FoundationAuditLogRecord = {
+          id: auditId,
+          businessId,
+          storeId,
+          branchId: branch.id,
+          actorType: 'manager',
+          actorId: managerId,
+          action: 'branch.created',
+          entityType: 'branch',
+          entityId: branch.id,
+          metadata: {
+            source,
+            isPrimary: branch.isPrimary,
+            requestKeyHash: idempotency.requestKeyHash,
+            payloadHash: idempotency.payloadHash,
+          },
+          createdAt: ts,
+        };
+
+        if (hooks.failBranchBeforeReplayMarker) {
+          hooks.failBranchBeforeReplayMarker = false;
           throw new ApiError(
-            409,
-            'CONFLICT',
-            'This store already has an active primary branch.'
+            503,
+            'DATABASE_ERROR',
+            'Simulated failure before committing branch audit/idempotency marker.'
           );
         }
-      }
-      const ts = nowIso();
-      const branch: BranchRecord = {
-        id: crypto.randomUUID(),
-        businessId,
-        storeId,
-        ownerManagerId: managerId,
-        name: input.name,
-        location: input.location,
-        phone: input.phone && input.phone.length > 0 ? input.phone : null,
-        isPrimary: input.isPrimary,
-        status: 'active',
-        createdAt: ts,
-        updatedAt: ts,
-      };
-      branches.set(branch.id, branch);
-      return branch;
+
+        branches.set(branch.id, branch);
+        auditLogs.push(auditRow);
+        idempotencyRecords.set(ledgerKey, {
+          managerId,
+          operation,
+          requestKeyHash: idempotency.requestKeyHash,
+          payloadHash: idempotency.payloadHash,
+          entityType: 'branch',
+          entityId: branch.id,
+          auditLogId: auditId,
+        });
+        return { replayed: false, branch };
+      });
     },
 
     async recordAuditLog(entry: FoundationAuditLogInput) {
@@ -319,7 +648,16 @@ function createInMemoryFoundationRepo(hooks: FailureHook = {}) {
     },
   };
 
-  return { repo, managers, businesses, memberships, stores, branches, auditLogs };
+  return {
+    repo,
+    managers,
+    businesses,
+    memberships,
+    stores,
+    branches,
+    auditLogs,
+    idempotencyRecords,
+  };
 }
 
 function makeFakeJwt(sub: string, email: string): string {
@@ -470,6 +808,110 @@ test.describe('Stage 4 – Slice 1: Section 1 – Live Express HTTP boundary che
       readRouteUuidParam({ params: { businessId: VALID_BIZ_UUID } }, 'businessId')
     ).toBe(VALID_BIZ_UUID);
   });
+
+  test('1C. Enforces required Idempotency-Key across all creation routes, maps Slice 1 RPC errors, and verifies Slice 1 SQL migration invariants', () => {
+    // Direct validation of Idempotency-Key enforcement helper
+    expect(() => requireIdempotencyKey({ headers: {} })).toThrow(
+      /Idempotency-Key header is required/i
+    );
+    expect(() =>
+      requireIdempotencyKey({ headers: { 'idempotency-key': '   ' } })
+    ).toThrow(/Idempotency-Key header is required/i);
+    expect(() =>
+      requireIdempotencyKey({ headers: { 'idempotency-key': 'short' } })
+    ).toThrow(/16 to 128/i);
+    expect(() =>
+      validateIdempotencyKeyString('invalid spaces key 123456')
+    ).toThrow(/16 to 128/i);
+    expect(
+      requireIdempotencyKey({
+        headers: { 'Idempotency-Key': 's1_valid-key-00000000001' },
+      })
+    ).toBe('s1_valid-key-00000000001');
+
+    // Confirm every Slice 1 POST creation handler calls requireIdempotencyKey(req)
+    for (const relRoute of [
+      'api/manager/onboarding.ts',
+      'api/manager/businesses.ts',
+      'api/manager/businesses/[businessId]/stores.ts',
+      'api/manager/businesses/[businessId]/stores/[storeId]/branches.ts',
+    ]) {
+      const routeSource = fs.readFileSync(path.resolve(process.cwd(), relRoute), 'utf8');
+      expect(routeSource, `${relRoute} must enforce requireIdempotencyKey`).toContain(
+        'requireIdempotencyKey(req)'
+      );
+      expect(routeSource).not.toContain('extractIdempotencyKey');
+    }
+
+    // RPC error mapping checks
+    expect(() =>
+      mapDatabaseError({
+        code: '23505',
+        message: 'SLICE1_IDEMPOTENCY_KEY_REUSED: conflict',
+      })
+    ).toThrow(/different request payload/i);
+    expect(() =>
+      mapDatabaseError({
+        code: '23514',
+        message: 'SLICE1_PROFILE_REQUIRED: missing profile',
+      })
+    ).toThrow(/Complete manager onboarding/i);
+    expect(() =>
+      mapDatabaseError({
+        code: '42501',
+        message: 'SLICE1_FORBIDDEN: denied',
+      })
+    ).toThrow(/permission/i);
+    expect(() =>
+      mapDatabaseError({
+        code: '23514',
+        message: 'SLICE1_RESOURCE_ARCHIVED: archived',
+      })
+    ).toThrow(/archived/i);
+    expect(() => mapDatabaseError({ code: '42883' })).toThrow(/migrations/i);
+    expect(() => mapDatabaseError({ code: 'PGRST202' })).toThrow(/migrations/i);
+
+    // Static verification of Slice 1 atomic SQL migration and verification script
+    const migrationSql = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        'supabase/migrations/202612120001_slice1_atomic_idempotency_rpcs.sql'
+      ),
+      'utf8'
+    );
+    const verifySql = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        'supabase/verification/slice1_idempotency_verification.sql'
+      ),
+      'utf8'
+    );
+
+    expect(migrationSql).toContain('CREATE TABLE IF NOT EXISTS private.manager_idempotency_records');
+    expect(migrationSql).toContain('ALTER TABLE private.manager_idempotency_records ENABLE ROW LEVEL SECURITY;');
+    expect(migrationSql).toContain('ALTER TABLE private.manager_idempotency_records FORCE ROW LEVEL SECURITY;');
+    expect(migrationSql).toContain('REVOKE ALL ON TABLE private.manager_idempotency_records\n  FROM PUBLIC, anon, authenticated, service_role;');
+    expect(migrationSql).toContain('pg_catalog.pg_advisory_xact_lock');
+    expect(migrationSql).toContain('u.email_confirmed_at IS NOT NULL');
+
+    for (const rpcName of [
+      'public.slice1_create_business_atomic',
+      'public.slice1_create_store_atomic',
+      'public.slice1_create_branch_atomic',
+    ]) {
+      expect(migrationSql).toContain(`CREATE OR REPLACE FUNCTION ${rpcName}`);
+      expect(migrationSql).toContain(`ALTER FUNCTION ${rpcName}`);
+      expect(migrationSql).toContain(`OWNER TO postgres;`);
+      expect(migrationSql).toContain(`GRANT EXECUTE ON FUNCTION ${rpcName}`);
+    }
+    expect(migrationSql).toContain("SET search_path = ''");
+    expect(migrationSql).not.toMatch(/GRANT\s+EXECUTE[^;]*TO\s+(PUBLIC|anon|authenticated)/i);
+
+    expect(verifySql).toMatch(/^\s*BEGIN;/m);
+    expect(verifySql).toMatch(/^\s*ROLLBACK;/m);
+    expect(verifySql).toContain('aclexplode');
+    expect(verifySql).toContain('SLICE1_IDEMPOTENCY_KEY_REUSED');
+  });
 });
 
 test.describe('Stage 4 – Slice 1: Section 2 – Server managerService contract & isolation tests (in-memory repo)', () => {
@@ -532,7 +974,7 @@ test.describe('Stage 4 – Slice 1: Section 2 – Server managerService contract
     expect(updatedA.authProvider).toBe('email');
   });
 
-  test('2B. Rejects client-supplied privilege, identity, secret, PIN, and unknown fields', async () => {
+  test('2B. Rejects client-supplied privilege, identity, secret, PIN, unknown fields, and missing/malformed Idempotency-Key', async () => {
     const state = createInMemoryFoundationRepo();
     const service = createManagerService(state.repo, createIdempotencyRuntimeCache());
 
@@ -564,13 +1006,49 @@ test.describe('Stage 4 – Slice 1: Section 2 – Server managerService contract
       },
     ];
 
-    for (const payload of forbiddenPayloads) {
+    for (const [idx, payload] of forbiddenPayloads.entries()) {
       await expect(
-        service.completeOnboarding(MANAGER_A, payload, null)
+        service.completeOnboarding(
+          MANAGER_A,
+          payload,
+          `onboard-forbidden-${String(idx).padStart(4, '0')}`
+        )
       ).rejects.toMatchObject({ status: 400 });
     }
+
+    // Missing or malformed Idempotency-Key is strictly rejected on ALL 4 creation operations.
+    for (const badKey of ['', '   ', 'short-key', 'bad key with spaces!']) {
+      const expectedCode =
+        badKey.trim().length === 0 ? 'MISSING_IDEMPOTENCY_KEY' : 'INVALID_IDEMPOTENCY_KEY';
+      await expect(
+        service.completeOnboarding(MANAGER_A, validOnboardingBody, badKey)
+      ).rejects.toMatchObject({ status: 400, code: expectedCode });
+      await expect(
+        service.createBusiness(MANAGER_A, { name: 'Blocked Biz' }, badKey)
+      ).rejects.toMatchObject({ status: 400, code: expectedCode });
+      await expect(
+        service.createStore(
+          MANAGER_A,
+          VALID_BIZ_UUID,
+          { storeName: 'Blocked Store', currency: 'UGX' },
+          badKey
+        )
+      ).rejects.toMatchObject({ status: 400, code: expectedCode });
+      await expect(
+        service.createBranch(
+          MANAGER_A,
+          VALID_BIZ_UUID,
+          VALID_STORE_UUID,
+          { name: 'Blocked Branch', location: 'Blocked', isPrimary: false },
+          badKey
+        )
+      ).rejects.toMatchObject({ status: 400, code: expectedCode });
+    }
+
     expect(state.managers.size).toBe(0);
     expect(state.businesses.size).toBe(0);
+    expect(state.stores.size).toBe(0);
+    expect(state.branches.size).toBe(0);
   });
 
   test('2C. Deduplicates concurrent onboarding submits, replays across cold cache, and blocks payload mutation with reused key', async () => {
@@ -771,7 +1249,7 @@ test.describe('Stage 4 – Slice 1: Section 2 – Server managerService contract
         MANAGER_B,
         onboardA.business.id,
         { storeName: 'Intruder Store', currency: 'UGX' },
-        null
+        'cross-tenant-store-001'
       )
     ).rejects.toMatchObject({ status: 403 });
     await expect(
@@ -783,7 +1261,7 @@ test.describe('Stage 4 – Slice 1: Section 2 – Server managerService contract
         onboardA.business.id,
         onboardA.store.id,
         { name: 'Intruder Branch', location: 'Nowhere', isPrimary: false },
-        null
+        'cross-tenant-branch-01'
       )
     ).rejects.toMatchObject({ status: 403 });
 
@@ -797,7 +1275,7 @@ test.describe('Stage 4 – Slice 1: Section 2 – Server managerService contract
         bizA2.business.id,
         onboardA.store.id,
         { name: 'Cross Link', location: 'Nope', isPrimary: false },
-        null
+        'cross-biz-branch-0001'
       )
     ).rejects.toMatchObject({ status: 403 });
 
@@ -817,7 +1295,7 @@ test.describe('Stage 4 – Slice 1: Section 2 – Server managerService contract
         MANAGER_A,
         bizB.business.id,
         { storeName: 'Unauthorized Store', currency: 'UGX' },
-        null
+        'non-owner-store-00001'
       )
     ).rejects.toMatchObject({ status: 403 });
 
@@ -839,7 +1317,7 @@ test.describe('Stage 4 – Slice 1: Section 2 – Server managerService contract
         bizA2.business.id,
         storeA2.store.id,
         { name: 'Archived Store Branch', location: 'Blocked', isPrimary: false },
-        null
+        'archived-store-branch1'
       )
     ).rejects.toMatchObject({ status: 409, code: 'RESOURCE_ARCHIVED' });
 
@@ -850,7 +1328,7 @@ test.describe('Stage 4 – Slice 1: Section 2 – Server managerService contract
         MANAGER_A,
         bizA2.business.id,
         { storeName: 'Archived Biz Store', currency: 'UGX' },
-        null
+        'archived-biz-store-01'
       )
     ).rejects.toMatchObject({ status: 409, code: 'RESOURCE_ARCHIVED' });
 
@@ -859,6 +1337,239 @@ test.describe('Stage 4 – Slice 1: Section 2 – Server managerService contract
     expect(finalWorkspace.businesses.map((b) => b.id).sort()).toEqual(
       [onboardA.business.id, bizA2.business.id].sort()
     );
+  });
+
+  test('2F. Critical failure injection: entity write failing before replay/audit marker rolls back cleanly and retry produces zero duplicates', async () => {
+    const hooks: FailureHook = {};
+    const state = createInMemoryFoundationRepo(hooks);
+    const service = createManagerService(state.repo, createIdempotencyRuntimeCache());
+
+    const baseOnboarding = await service.completeOnboarding(
+      MANAGER_A,
+      validOnboardingBody,
+      'onboard-base-failinj-1'
+    );
+    const initialBizCount = state.businesses.size; // 1
+    const initialStoreCount = state.stores.size; // 1
+    const initialBranchCount = state.branches.size; // 2
+    const initialAuditCount = state.auditLogs.length;
+    const initialLedgerCount = state.idempotencyRecords.size;
+
+    // 1. Business creation fails right before audit/idempotency marker -> full rollback, 0 orphans.
+    hooks.failBusinessBeforeReplayMarker = true;
+    const bizKey = 'fail-inj-biz-00000001';
+    await expect(
+      service.createBusiness(MANAGER_A, { name: 'Atomic Failover Group' }, bizKey)
+    ).rejects.toMatchObject({ status: 503, code: 'DATABASE_ERROR' });
+    expect(state.businesses.size).toBe(initialBizCount);
+    expect(state.auditLogs.length).toBe(initialAuditCount);
+    expect(state.idempotencyRecords.size).toBe(initialLedgerCount);
+
+    // Retry from a cold-start service instance with same Idempotency-Key -> creates 1 business.
+    const coldService1 = createManagerService(state.repo, createIdempotencyRuntimeCache());
+    const createdBiz = await coldService1.createBusiness(
+      MANAGER_A,
+      { name: 'Atomic Failover Group' },
+      bizKey
+    );
+    expect(createdBiz.replayed).toBe(false);
+    expect(state.businesses.size).toBe(initialBizCount + 1);
+    expect(state.idempotencyRecords.size).toBe(initialLedgerCount + 1);
+
+    // Cold-start replay returns exact original business with 0 duplicates.
+    const coldService2 = createManagerService(state.repo, createIdempotencyRuntimeCache());
+    const replayedBiz = await coldService2.createBusiness(
+      MANAGER_A,
+      { name: 'Atomic Failover Group' },
+      bizKey
+    );
+    expect(replayedBiz.replayed).toBe(true);
+    expect(replayedBiz.business.id).toBe(createdBiz.business.id);
+    expect(state.businesses.size).toBe(initialBizCount + 1);
+
+    // Changed payload with same cold-start key -> 409 IDEMPOTENCY_KEY_REUSED.
+    await expect(
+      coldService2.createBusiness(MANAGER_A, { name: 'Mutated Name' }, bizKey)
+    ).rejects.toMatchObject({ status: 409, code: 'IDEMPOTENCY_KEY_REUSED' });
+
+    // 2. Store (+ primaryBranch) creation fails before replay marker -> both store & primary branch roll back.
+    hooks.failStoreBeforeReplayMarker = true;
+    const storeKey = 'fail-inj-store-000001';
+    const storePayload = {
+      storeName: 'Gulu Central Store',
+      currency: 'UGX',
+      inactivityLockMinutes: 5,
+      primaryBranch: { name: 'Gulu Main', location: 'Plot 8 Market St' },
+    };
+    await expect(
+      service.createStore(MANAGER_A, createdBiz.business.id, storePayload, storeKey)
+    ).rejects.toMatchObject({ status: 503, code: 'DATABASE_ERROR' });
+    expect(state.stores.size).toBe(initialStoreCount);
+    expect(state.branches.size).toBe(initialBranchCount);
+
+    const coldStoreRetry = await createManagerService(
+      state.repo,
+      createIdempotencyRuntimeCache()
+    ).createStore(MANAGER_A, createdBiz.business.id, storePayload, storeKey);
+    expect(coldStoreRetry.replayed).toBe(false);
+    expect(state.stores.size).toBe(initialStoreCount + 1);
+    expect(state.branches.size).toBe(initialBranchCount + 1);
+
+    const coldStoreReplay = await createManagerService(
+      state.repo,
+      createIdempotencyRuntimeCache()
+    ).createStore(MANAGER_A, createdBiz.business.id, storePayload, storeKey);
+    expect(coldStoreReplay.replayed).toBe(true);
+    expect(coldStoreReplay.store.id).toBe(coldStoreRetry.store.id);
+    expect(state.stores.size).toBe(initialStoreCount + 1);
+    expect(state.branches.size).toBe(initialBranchCount + 1);
+
+    await expect(
+      createManagerService(state.repo, createIdempotencyRuntimeCache()).createStore(
+        MANAGER_A,
+        createdBiz.business.id,
+        { ...storePayload, storeName: 'Altered Store Name' },
+        storeKey
+      )
+    ).rejects.toMatchObject({ status: 409, code: 'IDEMPOTENCY_KEY_REUSED' });
+
+    // 3. Branch creation fails before replay marker -> full rollback, retry creates 1 branch.
+    hooks.failBranchBeforeReplayMarker = true;
+    const branchKey = 'fail-inj-branch-00001';
+    const branchPayload = {
+      name: 'Gulu Annex',
+      location: 'Plot 12 Station Rd',
+      isPrimary: false,
+    };
+    await expect(
+      service.createBranch(
+        MANAGER_A,
+        baseOnboarding.business.id,
+        baseOnboarding.store.id,
+        branchPayload,
+        branchKey
+      )
+    ).rejects.toMatchObject({ status: 503, code: 'DATABASE_ERROR' });
+    expect(state.branches.size).toBe(initialBranchCount + 1);
+
+    const coldBranchRetry = await createManagerService(
+      state.repo,
+      createIdempotencyRuntimeCache()
+    ).createBranch(
+      MANAGER_A,
+      baseOnboarding.business.id,
+      baseOnboarding.store.id,
+      branchPayload,
+      branchKey
+    );
+    expect(coldBranchRetry.replayed).toBe(false);
+    expect(state.branches.size).toBe(initialBranchCount + 2);
+
+    const coldBranchReplay = await createManagerService(
+      state.repo,
+      createIdempotencyRuntimeCache()
+    ).createBranch(
+      MANAGER_A,
+      baseOnboarding.business.id,
+      baseOnboarding.store.id,
+      branchPayload,
+      branchKey
+    );
+    expect(coldBranchReplay.replayed).toBe(true);
+    expect(coldBranchReplay.branch.id).toBe(coldBranchRetry.branch.id);
+    expect(state.branches.size).toBe(initialBranchCount + 2);
+
+    await expect(
+      createManagerService(state.repo, createIdempotencyRuntimeCache()).createBranch(
+        MANAGER_A,
+        baseOnboarding.business.id,
+        baseOnboarding.store.id,
+        { ...branchPayload, name: 'Altered Branch Name' },
+        branchKey
+      )
+    ).rejects.toMatchObject({ status: 409, code: 'IDEMPOTENCY_KEY_REUSED' });
+  });
+
+  test('2G. Concurrent identical requests across independent server instances serialize durably with zero duplicates', async () => {
+    const hooks: FailureHook = {
+      createBusinessDelayMs: 35,
+      createStoreDelayMs: 35,
+      createBranchDelayMs: 35,
+    };
+    const state = createInMemoryFoundationRepo(hooks);
+    const instance1 = createManagerService(state.repo, createIdempotencyRuntimeCache());
+    const instance2 = createManagerService(state.repo, createIdempotencyRuntimeCache());
+
+    const seed = await instance1.completeOnboarding(
+      MANAGER_A,
+      validOnboardingBody,
+      'onboard-concur-seed-01'
+    );
+
+    // Concurrent identical createBusiness across 2 separate instances
+    const [b1, b2] = await Promise.all([
+      instance1.createBusiness(MANAGER_A, { name: 'Concurrent Biz' }, 'multi-inst-biz-0001'),
+      instance2.createBusiness(MANAGER_A, { name: 'Concurrent Biz' }, 'multi-inst-biz-0001'),
+    ]);
+    expect(b1.business.id).toBe(b2.business.id);
+    expect([b1.replayed, b2.replayed].sort()).toEqual([false, true]);
+    expect(state.businesses.size).toBe(2);
+
+    // Concurrent identical createStore (with primaryBranch) across 2 separate instances
+    const storePayload = {
+      storeName: 'Concurrent Store',
+      currency: 'UGX',
+      inactivityLockMinutes: 5,
+      primaryBranch: { name: 'Concurrent Primary', location: 'Plot 99 Ave' },
+    };
+    const [s1, s2] = await Promise.all([
+      instance1.createStore(MANAGER_A, b1.business.id, storePayload, 'multi-inst-store-001'),
+      instance2.createStore(MANAGER_A, b1.business.id, storePayload, 'multi-inst-store-001'),
+    ]);
+    expect(s1.store.id).toBe(s2.store.id);
+    expect([s1.replayed, s2.replayed].sort()).toEqual([false, true]);
+    expect(state.stores.size).toBe(2);
+    expect(state.branches.size).toBe(3);
+
+    // Concurrent identical createBranch across 2 separate instances
+    const branchPayload = {
+      name: 'Concurrent Annex',
+      location: 'Annex Wing',
+      isPrimary: false,
+    };
+    const [br1, br2] = await Promise.all([
+      instance1.createBranch(
+        MANAGER_A,
+        seed.business.id,
+        seed.store.id,
+        branchPayload,
+        'multi-inst-branch-01'
+      ),
+      instance2.createBranch(
+        MANAGER_A,
+        seed.business.id,
+        seed.store.id,
+        branchPayload,
+        'multi-inst-branch-01'
+      ),
+    ]);
+    expect(br1.branch.id).toBe(br2.branch.id);
+    expect([br1.replayed, br2.replayed].sort()).toEqual([false, true]);
+    expect(state.branches.size).toBe(4);
+
+    // Concurrent conflicting payload with same key across 2 instances -> 1 succeeds, 1 throws 409
+    const conflictingOutcomes = await Promise.allSettled([
+      instance1.createBusiness(MANAGER_A, { name: 'Payload A' }, 'multi-inst-conflict-1'),
+      instance2.createBusiness(MANAGER_A, { name: 'Payload B' }, 'multi-inst-conflict-1'),
+    ]);
+    const fulfilled = conflictingOutcomes.filter((o) => o.status === 'fulfilled');
+    const rejected = conflictingOutcomes.filter((o) => o.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toMatchObject({
+      status: 409,
+      code: 'IDEMPOTENCY_KEY_REUSED',
+    });
   });
 });
 
@@ -1194,8 +1905,11 @@ test.describe('Stage 4 – Slice 1: Section 4 – CloudManagerPortal browser E2E
         }
 
         if (url.pathname === '/api/manager/onboarding' && method === 'POST') {
+          if (!idemKey) {
+            throw new ApiError(400, 'MISSING_IDEMPOTENCY_KEY', 'Idempotency-Key header is required.');
+          }
           onboardingAttempts += 1;
-          if (idemKey) seenOnboardingKeys.push(idemKey);
+          seenOnboardingKeys.push(idemKey);
           await new Promise((r) => setTimeout(r, 120));
           if (onboardingAttempts === 1) {
             await route.fulfill({
@@ -1225,6 +1939,9 @@ test.describe('Stage 4 – Slice 1: Section 4 – CloudManagerPortal browser E2E
         }
 
         if (url.pathname === '/api/manager/businesses' && method === 'POST') {
+          if (!idemKey) {
+            throw new ApiError(400, 'MISSING_IDEMPOTENCY_KEY', 'Idempotency-Key header is required.');
+          }
           const result = await service.createBusiness(verifiedIdentity, body, idemKey);
           await route.fulfill({
             status: result.replayed ? 200 : 201,
@@ -1236,6 +1953,9 @@ test.describe('Stage 4 – Slice 1: Section 4 – CloudManagerPortal browser E2E
 
         const storeMatch = url.pathname.match(/^\/api\/manager\/businesses\/([^/]+)\/stores$/);
         if (storeMatch && method === 'POST') {
+          if (!idemKey) {
+            throw new ApiError(400, 'MISSING_IDEMPOTENCY_KEY', 'Idempotency-Key header is required.');
+          }
           const result = await service.createStore(
             verifiedIdentity,
             storeMatch[1],
@@ -1254,6 +1974,9 @@ test.describe('Stage 4 – Slice 1: Section 4 – CloudManagerPortal browser E2E
           /^\/api\/manager\/businesses\/([^/]+)\/stores\/([^/]+)\/branches$/
         );
         if (branchMatch && method === 'POST') {
+          if (!idemKey) {
+            throw new ApiError(400, 'MISSING_IDEMPOTENCY_KEY', 'Idempotency-Key header is required.');
+          }
           const result = await service.createBranch(
             verifiedIdentity,
             branchMatch[1],

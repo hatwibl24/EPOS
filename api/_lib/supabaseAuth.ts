@@ -299,6 +299,21 @@ export function extractIdempotencyKey(req: AuthRequest): string | null {
 
   const trimmed = rawHeader.trim();
   if (!trimmed) return null;
+  return validateIdempotencyKeyString(trimmed);
+}
+
+/**
+ * Validates a caller-supplied Idempotency-Key value.
+ */
+export function validateIdempotencyKeyString(rawKey: string): string {
+  const trimmed = rawKey.trim();
+  if (!trimmed) {
+    throw new ApiError(
+      400,
+      'MISSING_IDEMPOTENCY_KEY',
+      'Idempotency-Key header is required for this operation.'
+    );
+  }
   if (!IDEMPOTENCY_KEY_PATTERN.test(trimmed)) {
     throw new ApiError(
       400,
@@ -306,8 +321,22 @@ export function extractIdempotencyKey(req: AuthRequest): string | null {
       'Idempotency-Key must be 16 to 128 URL-safe characters (letters, digits, :, _, -).'
     );
   }
-
   return trimmed;
+}
+
+/**
+ * Requires a valid `Idempotency-Key` HTTP header on mutating creation endpoints.
+ */
+export function requireIdempotencyKey(req: AuthRequest): string {
+  const key = extractIdempotencyKey(req);
+  if (!key) {
+    throw new ApiError(
+      400,
+      'MISSING_IDEMPOTENCY_KEY',
+      'Idempotency-Key header is required for this operation.'
+    );
+  }
+  return key;
 }
 
 /**

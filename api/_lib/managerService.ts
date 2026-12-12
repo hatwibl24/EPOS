@@ -10,7 +10,11 @@ import {
   type StoreRecord,
 } from './dataAccess.ts';
 import { ApiError } from './errors.ts';
-import type { AuthRequest, VerifiedManagerIdentity } from './supabaseAuth.ts';
+import {
+  validateIdempotencyKeyString,
+  type AuthRequest,
+  type VerifiedManagerIdentity,
+} from './supabaseAuth.ts';
 import {
   assertNoClientPrivilegeFields,
   assertNoSecretFields,
@@ -24,28 +28,27 @@ import {
 } from './validation.ts';
 
 /**
- * Server-side Slice 1 domain service: Manager profile, safely recoverable &
- * idempotent initial onboarding, multi-business management, store creation, and
- * branch creation.
+ * Server-side Slice 1 domain service: Manager profile, resumable initial
+ * onboarding, multi-business management, store creation, and branch creation.
  *
  * Security & reliability invariants:
  * - Manager identity (`id`, `email`, `authProvider`) is sourced exclusively from
  *   `VerifiedManagerIdentity` verified remotely via Supabase Auth `getUser()`.
  * - Client-supplied ownership, role, membership, email, provider, secret, and
  *   PIN fields are rejected upfront before any database call.
- * - Cross-tenant isolation is enforced server-side via active membership and
- *   `owner` role verification on every business, store, and branch operation.
- * - Because Slice 0C least-privilege `service_role` grants remain unmodified
- *   (no `DELETE`, no `private.idempotency_keys` grant, no custom SQL RPC yet),
- *   onboarding achieves safe duplicate suppression and partial-failure recovery
- *   via:
- *     1. Complete upfront payload validation prior to writing any row.
- *     2. An in-process single-flight lock + SHA-256-fingerprinted replay cache
- *        keyed by `(managerId, operation, idempotencyKey)`.
- *     3. Durable SHA-256 `requestKeyHash` / `payloadHash` markers recorded inside
- *        append-only `public.audit_logs.metadata` (no PII or secrets stored),
- *        enabling exact replay and mid-flight step resumption across retries
- *        and cold starts without creating orphaned duplicate records.
+ * - Cross-tenant isolation is enforced server-side AND inside PostgreSQL via
+ *   active `public.business_memberships` (`owner` role) and lifecycle checks.
+ * - All creation operations (`onboarding`, `businesses`, `stores`, `branches`)
+ *   require a valid `Idempotency-Key`.
+ * - Single-entity endpoints (`createBusiness`, `createStore` with optional
+ *   `primaryBranch`, and `createBranch`) execute through single-transaction
+ *   `SECURITY DEFINER` PostgreSQL RPCs that serialize concurrent identical keys
+ *   with `pg_advisory_xact_lock` and persist the entity, immutable
+ *   `public.audit_logs`, and `private.manager_idempotency_records` atomically.
+ * - Multi-step `completeOnboarding` executes each entity creation step through
+ *   those atomic RPCs and provides resumable forward recovery across steps
+ *   (`profile -> business -> store -> branches -> onboarding.completed`),
+ *   rather than whole-onboarding multi-step rollback.
  */
 
 const MAX_EXTRA_BRANCHES = 20;
@@ -178,14 +181,11 @@ function pruneCache(cache: IdempotencyRuntimeCache): void {
 
 async function runWithIdempotencyLock<T>(
   cache: IdempotencyRuntimeCache,
-  compositeKey: string | null,
+  compositeKey: string,
   payloadHash: string,
   execute: () => Promise<T>,
   markReplayed: (value: T) => T
 ): Promise<T> {
-  if (!compositeKey) {
-    return execute();
-  }
 
   pruneCache(cache);
 
@@ -490,13 +490,18 @@ export function createManagerService(
   async function completeOnboarding(
     identity: VerifiedManagerIdentity,
     rawBody: unknown,
-    idempotencyKey: string | null
+    idempotencyKey: string
   ): Promise<OnboardingResult> {
+    const safeIdempotencyKey = validateIdempotencyKeyString(
+      typeof idempotencyKey === 'string' ? idempotencyKey : ''
+    );
     const input = parseOnboardingPayload(rawBody);
     const payloadHash = sha256Hex(JSON.stringify(input));
-    const requestKeyHash = idempotencyKey
-      ? hashRequestKey(identity.id, 'onboarding', idempotencyKey)
-      : null;
+    const requestKeyHash = hashRequestKey(
+      identity.id,
+      'onboarding',
+      safeIdempotencyKey
+    );
 
     return runWithIdempotencyLock<OnboardingResult>(
       cache,
@@ -521,7 +526,7 @@ export function createManagerService(
         );
 
         const priorLogs =
-          requestKeyHash && ownedBusinessIds.size > 0
+          ownedBusinessIds.size > 0
             ? await repo.listAuditLogsByRequestKey(
                 Array.from(ownedBusinessIds),
                 identity.id,
@@ -583,7 +588,7 @@ export function createManagerService(
           });
         }
 
-        // Step 2: Create or safely resume the initial active owned business.
+        // Step 2: Atomically create or safely resume the initial active owned business.
         let business: BusinessRecord | undefined;
         try {
           const businessLog = priorLogs.find(
@@ -596,9 +601,9 @@ export function createManagerService(
             if (business) recovered = true;
           }
 
-          if (!business) {
-            // Also detect an incomplete business with matching name left behind
-            // if a previous request crashed before recording `business.created`.
+          if (!business && priorLogs.length === 0) {
+            // Also detect an incomplete business with matching name if an earlier
+            // attempt stopped after business creation and the caller retried with a fresh key.
             const targetBizName = normalizeNameKey(input.businessName);
             const candidates = ownedActiveBusinesses.filter(
               (b) => normalizeNameKey(b.name) === targetBizName
@@ -638,22 +643,21 @@ export function createManagerService(
           }
 
           if (!business) {
-            business = await repo.createBusiness(identity.id, {
-              name: input.businessName,
-            });
-            await safeRecordAuditLog(repo, {
-              businessId: business.id,
-              actorType: 'manager',
-              actorId: identity.id,
-              action: 'business.created',
-              entityType: 'business',
-              entityId: business.id,
-              metadata: {
+            const createdBusiness = await repo.createBusiness(
+              identity.id,
+              { name: input.businessName },
+              {
+                requestKeyHash,
+                payloadHash,
                 source: 'onboarding',
-                ...(requestKeyHash ? { requestKeyHash, payloadHash } : {}),
-              },
-            });
-          } else if (requestKeyHash && !businessLog) {
+                operation: 'onboarding.business',
+              }
+            );
+            business = createdBusiness.business;
+            if (createdBusiness.replayed) {
+              recovered = true;
+            }
+          } else if (!businessLog) {
             await safeRecordAuditLog(repo, {
               businessId: business.id,
               actorType: 'manager',
@@ -682,7 +686,7 @@ export function createManagerService(
           });
         }
 
-        // Step 3: Create or safely resume the initial store inside the business.
+        // Step 3: Atomically create or safely resume the initial store inside the business.
         let store: StoreRecord | undefined;
         try {
           const existingStores = await repo.listStoresForBusiness(
@@ -722,26 +726,26 @@ export function createManagerService(
           }
 
           if (!store) {
-            store = await repo.createStore(business.id, identity.id, {
-              storeName: input.storeName,
-              currency: input.currency,
-              inactivityLockMinutes: input.inactivityLockMinutes,
-            });
-            await safeRecordAuditLog(repo, {
-              businessId: business.id,
-              storeId: store.id,
-              actorType: 'manager',
-              actorId: identity.id,
-              action: 'store.created',
-              entityType: 'store',
-              entityId: store.id,
-              metadata: {
-                source: 'onboarding',
-                currency: store.currency,
-                ...(requestKeyHash ? { requestKeyHash, payloadHash } : {}),
+            const createdStore = await repo.createStore(
+              business.id,
+              identity.id,
+              {
+                storeName: input.storeName,
+                currency: input.currency,
+                inactivityLockMinutes: input.inactivityLockMinutes,
               },
-            });
-          } else if (requestKeyHash && !storeLog) {
+              {
+                requestKeyHash,
+                payloadHash,
+                source: 'onboarding',
+                operation: 'onboarding.store',
+              }
+            );
+            store = createdStore.store;
+            if (createdStore.replayed) {
+              recovered = true;
+            }
+          } else if (!storeLog) {
             await safeRecordAuditLog(repo, {
               businessId: business.id,
               storeId: store.id,
@@ -772,7 +776,7 @@ export function createManagerService(
           });
         }
 
-        // Step 4: Create or safely resume primary branch and any extra branches.
+        // Step 4: Atomically create or safely resume primary branch and any extra branches.
         let createdOrExistingBranches: BranchRecord[];
         try {
           const existingBranches = await repo.listBranchesForStore(
@@ -788,31 +792,33 @@ export function createManagerService(
           if (primary) {
             recovered = true;
           } else {
-            primary = await repo.createBranch(business.id, store.id, identity.id, {
-              name: input.primaryBranch.name,
-              location: input.primaryBranch.location,
-              phone: input.primaryBranch.phone,
-              isPrimary: true,
-            });
-            resultBranches.push(primary);
-            await safeRecordAuditLog(repo, {
-              businessId: business.id,
-              storeId: store.id,
-              branchId: primary.id,
-              actorType: 'manager',
-              actorId: identity.id,
-              action: 'branch.created',
-              entityType: 'branch',
-              entityId: primary.id,
-              metadata: {
-                source: 'onboarding',
+            const createdPrimary = await repo.createBranch(
+              business.id,
+              store.id,
+              identity.id,
+              {
+                name: input.primaryBranch.name,
+                location: input.primaryBranch.location,
+                phone: input.primaryBranch.phone,
                 isPrimary: true,
-                ...(requestKeyHash ? { requestKeyHash, payloadHash } : {}),
               },
-            });
+              {
+                requestKeyHash,
+                payloadHash,
+                source: 'onboarding',
+                operation: 'onboarding.branch.0',
+              }
+            );
+            primary = createdPrimary.branch;
+            if (createdPrimary.replayed) {
+              recovered = true;
+            }
+            if (!resultBranches.some((br) => br.id === primary!.id)) {
+              resultBranches.push(primary);
+            }
           }
 
-          for (const extra of input.extraBranches) {
+          for (const [index, extra] of input.extraBranches.entries()) {
             const existingExtra = resultBranches.find(
               (br) =>
                 br.status === 'active' &&
@@ -823,28 +829,29 @@ export function createManagerService(
               recovered = true;
               continue;
             }
-            const branch = await repo.createBranch(business.id, store.id, identity.id, {
-              name: extra.name,
-              location: extra.location,
-              phone: extra.phone,
-              isPrimary: false,
-            });
-            resultBranches.push(branch);
-            await safeRecordAuditLog(repo, {
-              businessId: business.id,
-              storeId: store.id,
-              branchId: branch.id,
-              actorType: 'manager',
-              actorId: identity.id,
-              action: 'branch.created',
-              entityType: 'branch',
-              entityId: branch.id,
-              metadata: {
-                source: 'onboarding',
+            const createdExtra = await repo.createBranch(
+              business.id,
+              store.id,
+              identity.id,
+              {
+                name: extra.name,
+                location: extra.location,
+                phone: extra.phone,
                 isPrimary: false,
-                ...(requestKeyHash ? { requestKeyHash, payloadHash } : {}),
               },
-            });
+              {
+                requestKeyHash,
+                payloadHash,
+                source: 'onboarding',
+                operation: `onboarding.branch.${index + 1}`,
+              }
+            );
+            if (createdExtra.replayed) {
+              recovered = true;
+            }
+            if (!resultBranches.some((br) => br.id === createdExtra.branch.id)) {
+              resultBranches.push(createdExtra.branch);
+            }
           }
 
           await safeRecordAuditLog(repo, {
@@ -859,7 +866,8 @@ export function createManagerService(
             metadata: {
               branchCount: resultBranches.length,
               recovered,
-              ...(requestKeyHash ? { requestKeyHash, payloadHash } : {}),
+              requestKeyHash,
+              payloadHash,
             },
           });
 
@@ -904,8 +912,11 @@ export function createManagerService(
   async function createBusiness(
     identity: VerifiedManagerIdentity,
     rawBody: unknown,
-    idempotencyKey: string | null
+    idempotencyKey: string
   ): Promise<CreateBusinessResult> {
+    const safeIdempotencyKey = validateIdempotencyKeyString(
+      typeof idempotencyKey === 'string' ? idempotencyKey : ''
+    );
     const body = requirePlainObject(rawBody);
     assertNoClientPrivilegeFields(body);
     assertNoSecretFields(body);
@@ -913,56 +924,27 @@ export function createManagerService(
 
     const name = validateString(body.name, 'name', FOUNDATION_CONSTRAINTS.businessName);
     const payloadHash = sha256Hex(JSON.stringify({ name }));
-    const requestKeyHash = idempotencyKey
-      ? hashRequestKey(identity.id, 'business.create', idempotencyKey)
-      : null;
+    const requestKeyHash = hashRequestKey(
+      identity.id,
+      'business.create',
+      safeIdempotencyKey
+    );
 
     return runWithIdempotencyLock<CreateBusinessResult>(
       cache,
       requestKeyHash,
       payloadHash,
-      async () => {
-        const profile = await repo.getManagerProfile(identity.id);
-        if (!profile) {
-          throw new ApiError(
-            409,
-            'PROFILE_REQUIRED',
-            'Complete manager onboarding before creating additional businesses.'
-          );
-        }
-
-        if (requestKeyHash) {
-          const existingBusinesses = await repo.listBusinessesForManager(identity.id);
-          const priorLogs = await repo.listAuditLogsByRequestKey(
-            existingBusinesses.map((b) => b.id),
-            identity.id,
-            requestKeyHash
-          );
-          const match = priorLogs.find((log) => log.action === 'business.created');
-          if (match) {
-            assertPayloadHashMatches(match.metadata.payloadHash, payloadHash);
-            const found = existingBusinesses.find((b) => b.id === match.businessId);
-            if (found) {
-              return { replayed: true, business: found };
-            }
-          }
-        }
-
-        const business = await repo.createBusiness(identity.id, { name });
-        await safeRecordAuditLog(repo, {
-          businessId: business.id,
-          actorType: 'manager',
-          actorId: identity.id,
-          action: 'business.created',
-          entityType: 'business',
-          entityId: business.id,
-          metadata: {
+      async () =>
+        repo.createBusiness(
+          identity.id,
+          { name },
+          {
+            requestKeyHash,
+            payloadHash,
             source: 'api',
-            ...(requestKeyHash ? { requestKeyHash, payloadHash } : {}),
-          },
-        });
-        return { replayed: false, business };
-      },
+            operation: 'business.create',
+          }
+        ),
       (result) => ({ ...result, replayed: true })
     );
   }
@@ -979,8 +961,11 @@ export function createManagerService(
     identity: VerifiedManagerIdentity,
     businessId: string,
     rawBody: unknown,
-    idempotencyKey: string | null
+    idempotencyKey: string
   ): Promise<CreateStoreResult> {
+    const safeIdempotencyKey = validateIdempotencyKeyString(
+      typeof idempotencyKey === 'string' ? idempotencyKey : ''
+    );
     const safeBusinessId = validateUuid(businessId, 'businessId');
     const body = requirePlainObject(rawBody);
     assertNoClientPrivilegeFields(body);
@@ -1036,112 +1021,30 @@ export function createManagerService(
         primaryBranch,
       })
     );
-    const requestKeyHash = idempotencyKey
-      ? hashRequestKey(identity.id, `store.create:${safeBusinessId}`, idempotencyKey)
-      : null;
+    const operation = `store.create:${safeBusinessId}`;
+    const requestKeyHash = hashRequestKey(identity.id, operation, safeIdempotencyKey);
 
     return runWithIdempotencyLock<CreateStoreResult>(
       cache,
       requestKeyHash,
       payloadHash,
-      async () => {
-        // Authorizes caller's active membership before consulting audit logs.
-        const membership = await repo.getMembership(safeBusinessId, identity.id);
-        if (!membership || membership.status !== 'active' || membership.role !== 'owner') {
-          throw new ApiError(
-            403,
-            'FORBIDDEN',
-            'Owner permission in this business is required.'
-          );
-        }
-
-        let existingStore: StoreRecord | undefined;
-        if (requestKeyHash) {
-          const priorLogs = await repo.listAuditLogsByRequestKey(
-            [safeBusinessId],
-            identity.id,
-            requestKeyHash
-          );
-          for (const log of priorLogs) {
-            assertPayloadHashMatches(log.metadata.payloadHash, payloadHash);
-          }
-          const storeLog = priorLogs.find((log) => log.action === 'store.created');
-          if (storeLog?.storeId) {
-            const stores = await repo.listStoresForBusiness(safeBusinessId, identity.id);
-            existingStore = stores.find((s) => s.id === storeLog.storeId);
-            if (existingStore && !primaryBranch) {
-              return { replayed: true, store: existingStore };
-            }
-          }
-        }
-
-        const replayed = Boolean(existingStore);
-        const store =
-          existingStore ??
-          (await repo.createStore(safeBusinessId, identity.id, {
+      async () =>
+        repo.createStore(
+          safeBusinessId,
+          identity.id,
+          {
             storeName,
             currency,
             inactivityLockMinutes,
-          }));
-
-        if (!existingStore) {
-          await safeRecordAuditLog(repo, {
-            businessId: safeBusinessId,
-            storeId: store.id,
-            actorType: 'manager',
-            actorId: identity.id,
-            action: 'store.created',
-            entityType: 'store',
-            entityId: store.id,
-            metadata: {
-              source: 'api',
-              currency: store.currency,
-              ...(requestKeyHash ? { requestKeyHash, payloadHash } : {}),
-            },
-          });
-        }
-
-        if (primaryBranch) {
-          const existingBranches = await repo.listBranchesForStore(
-            safeBusinessId,
-            store.id,
-            identity.id
-          );
-          const hasPrimary = existingBranches.some(
-            (br) => br.isPrimary && br.status === 'active'
-          );
-          if (!hasPrimary) {
-            const createdBranch = await repo.createBranch(
-              safeBusinessId,
-              store.id,
-              identity.id,
-              {
-                name: primaryBranch.name,
-                location: primaryBranch.location,
-                phone: primaryBranch.phone,
-                isPrimary: true,
-              }
-            );
-            await safeRecordAuditLog(repo, {
-              businessId: safeBusinessId,
-              storeId: store.id,
-              branchId: createdBranch.id,
-              actorType: 'manager',
-              actorId: identity.id,
-              action: 'branch.created',
-              entityType: 'branch',
-              entityId: createdBranch.id,
-              metadata: {
-                source: 'api',
-                isPrimary: true,
-                ...(requestKeyHash ? { requestKeyHash, payloadHash } : {}),
-              },
-            });
+            primaryBranch,
+          },
+          {
+            requestKeyHash,
+            payloadHash,
+            source: 'api',
+            operation,
           }
-        }
-
-        return { replayed, store };
-      },
+        ),
       (result) => ({ ...result, replayed: true })
     );
   }
@@ -1161,8 +1064,11 @@ export function createManagerService(
     businessId: string,
     storeId: string,
     rawBody: unknown,
-    idempotencyKey: string | null
+    idempotencyKey: string
   ): Promise<CreateBranchResult> {
+    const safeIdempotencyKey = validateIdempotencyKeyString(
+      typeof idempotencyKey === 'string' ? idempotencyKey : ''
+    );
     const safeBusinessId = validateUuid(businessId, 'businessId');
     const safeStoreId = validateUuid(storeId, 'storeId');
     const body = requirePlainObject(rawBody);
@@ -1192,74 +1098,31 @@ export function createManagerService(
         isPrimary,
       })
     );
-    const requestKeyHash = idempotencyKey
-      ? hashRequestKey(
-          identity.id,
-          `branch.create:${safeBusinessId}:${safeStoreId}`,
-          idempotencyKey
-        )
-      : null;
+    const operation = `branch.create:${safeBusinessId}:${safeStoreId}`;
+    const requestKeyHash = hashRequestKey(identity.id, operation, safeIdempotencyKey);
 
     return runWithIdempotencyLock<CreateBranchResult>(
       cache,
       requestKeyHash,
       payloadHash,
-      async () => {
-        const membership = await repo.getMembership(safeBusinessId, identity.id);
-        if (!membership || membership.status !== 'active' || membership.role !== 'owner') {
-          throw new ApiError(
-            403,
-            'FORBIDDEN',
-            'Owner permission in this business is required.'
-          );
-        }
-
-        if (requestKeyHash) {
-          const priorLogs = await repo.listAuditLogsByRequestKey(
-            [safeBusinessId],
-            identity.id,
-            requestKeyHash
-          );
-          const match = priorLogs.find(
-            (log) => log.action === 'branch.created' && log.storeId === safeStoreId
-          );
-          if (match?.branchId) {
-            assertPayloadHashMatches(match.metadata.payloadHash, payloadHash);
-            const branches = await repo.listBranchesForStore(
-              safeBusinessId,
-              safeStoreId,
-              identity.id
-            );
-            const found = branches.find((br) => br.id === match.branchId);
-            if (found) {
-              return { replayed: true, branch: found };
-            }
-          }
-        }
-
-        const branch = await repo.createBranch(safeBusinessId, safeStoreId, identity.id, {
-          name,
-          location,
-          phone,
-          isPrimary,
-        });
-        await safeRecordAuditLog(repo, {
-          businessId: safeBusinessId,
-          storeId: safeStoreId,
-          branchId: branch.id,
-          actorType: 'manager',
-          actorId: identity.id,
-          action: 'branch.created',
-          entityType: 'branch',
-          entityId: branch.id,
-          metadata: {
-            source: 'api',
-            isPrimary: branch.isPrimary,
-            ...(requestKeyHash ? { requestKeyHash, payloadHash } : {}),
+      async () =>
+        repo.createBranch(
+          safeBusinessId,
+          safeStoreId,
+          identity.id,
+          {
+            name,
+            location,
+            phone,
+            isPrimary,
           },
-        });
-        return { replayed: false, branch };
-      },
+          {
+            requestKeyHash,
+            payloadHash,
+            source: 'api',
+            operation,
+          }
+        ),
       (result) => ({ ...result, replayed: true })
     );
   }

@@ -17,18 +17,22 @@ import {
  * - Instantiates the privileged Supabase client lazily via
  *   `createSupabaseAdminClient()`, failing closed with HTTP 503 when
  *   `SUPABASE_URL` or `SUPABASE_SECRET_KEY` is absent.
- * - Strictly operates within the narrowed Slice 0C table privileges:
+ * - Strictly operates within the narrowed Slice 0C table privileges plus the
+ *   Slice 1 atomic SECURITY DEFINER creation RPCs:
  *     - public.managers:             SELECT, INSERT, UPDATE
- *     - public.businesses:           SELECT, INSERT
+ *     - public.businesses:           SELECT
  *     - public.business_memberships: SELECT
- *     - public.stores:               SELECT, INSERT
- *     - public.branches:             SELECT, INSERT
+ *     - public.stores:               SELECT
+ *     - public.branches:             SELECT
  *     - public.audit_logs:           SELECT, INSERT (append-only)
- *     - private.*:                   NO ACCESS in Slice 1
+ *     - RPCs (service_role EXECUTE): slice1_create_business_atomic,
+ *       slice1_create_store_atomic, slice1_create_branch_atomic (each writes
+ *       entity + audit_logs + private.manager_idempotency_records atomically)
+ *     - private.* tables:            NO DIRECT ACCESS
  * - Because privileged server credentials bypass PostgreSQL RLS, every tenant
- *   read and write re-verifies active `public.business_memberships` status,
- *   required role (`owner` for mutations), parent-child tenant linkage, and
- *   active lifecycle status for the authenticated `managerId`.
+ *   read and RPC re-verifies verified manager state, active
+ *   `public.business_memberships` status, required role (`owner` for
+ *   mutations), parent-child tenant linkage, and active lifecycle status.
  * - Every query uses explicit column projections, parameterized filters, and
  *   bounded row limits.
  * - Operational POS tables (sales, inventory, refunds, shifts, workers, worker
@@ -125,6 +129,13 @@ export interface FoundationAuditLogRecord {
   createdAt: string;
 }
 
+export interface IdempotencyExecutionInput {
+  requestKeyHash: string;
+  payloadHash: string;
+  source?: 'api' | 'onboarding';
+  operation?: string;
+}
+
 export interface FoundationDataRepository {
   getManagerProfile(managerId: string): Promise<ManagerProfileRecord | null>;
   upsertOwnManagerProfile(
@@ -146,8 +157,9 @@ export interface FoundationDataRepository {
   listBusinessesForManager(managerId: string): Promise<BusinessRecord[]>;
   createBusiness(
     managerId: string,
-    input: { name: string }
-  ): Promise<BusinessRecord>;
+    input: { name: string },
+    idempotency: IdempotencyExecutionInput
+  ): Promise<{ replayed: boolean; business: BusinessRecord }>;
   listStoresForBusiness(
     businessId: string,
     managerId: string
@@ -159,8 +171,14 @@ export interface FoundationDataRepository {
       storeName: string;
       currency: string;
       inactivityLockMinutes: number;
-    }
-  ): Promise<StoreRecord>;
+      primaryBranch?: {
+        name: string;
+        location: string;
+        phone?: string | null;
+      } | null;
+    },
+    idempotency: IdempotencyExecutionInput
+  ): Promise<{ replayed: boolean; store: StoreRecord }>;
   listBranchesForStore(
     businessId: string,
     storeId: string,
@@ -175,8 +193,9 @@ export interface FoundationDataRepository {
       location: string;
       phone?: string | null;
       isPrimary: boolean;
-    }
-  ): Promise<BranchRecord>;
+    },
+    idempotency: IdempotencyExecutionInput
+  ): Promise<{ replayed: boolean; branch: BranchRecord }>;
   recordAuditLog(entry: FoundationAuditLogInput): Promise<void>;
   listAuditLogsByRequestKey(
     businessIds: string[],
@@ -200,10 +219,47 @@ const BRANCH_COLUMNS =
 const AUDIT_LOG_COLUMNS =
   'id, business_id, store_id, branch_id, actor_type, actor_id, action, entity_type, entity_id, metadata, created_at';
 
-function mapDatabaseError(
-  error: { code?: string | null },
+export function mapDatabaseError(
+  error: { code?: string | null; message?: string | null },
   conflictMessage = 'A conflicting record already exists.'
 ): never {
+  const message = typeof error.message === 'string' ? error.message : '';
+  if (message.includes('SLICE1_IDEMPOTENCY_KEY_REUSED:')) {
+    throw new ApiError(
+      409,
+      'IDEMPOTENCY_KEY_REUSED',
+      'This Idempotency-Key was already used with a different request payload.'
+    );
+  }
+  if (message.includes('SLICE1_PROFILE_REQUIRED:')) {
+    throw new ApiError(
+      409,
+      'PROFILE_REQUIRED',
+      'Complete manager onboarding before creating additional businesses.'
+    );
+  }
+  if (message.includes('SLICE1_FORBIDDEN:')) {
+    throw new ApiError(
+      403,
+      'FORBIDDEN',
+      'You do not have permission to perform this operation.'
+    );
+  }
+  if (message.includes('SLICE1_RESOURCE_ARCHIVED:')) {
+    throw new ApiError(
+      409,
+      'RESOURCE_ARCHIVED',
+      'This resource is archived and can no longer be modified.'
+    );
+  }
+  if (message.includes('SLICE1_VALIDATION_ERROR:')) {
+    throw new ApiError(
+      400,
+      'VALIDATION_ERROR',
+      'The requested change violates a database integrity constraint.'
+    );
+  }
+
   switch (error.code) {
     case '23505':
       throw new ApiError(409, 'CONFLICT', conflictMessage);
@@ -222,10 +278,12 @@ function mapDatabaseError(
         'You do not have permission to perform this operation.'
       );
     case '42P01':
+    case '42883':
+    case 'PGRST202':
       throw new ApiError(
         503,
         'SCHEMA_NOT_READY',
-        'Database foundation migrations have not been applied yet.'
+        'Database Slice 1 RPC migrations have not been applied yet.'
       );
     default:
       throw new ApiError(
@@ -234,6 +292,36 @@ function mapDatabaseError(
         'Unable to complete the database operation at this time.'
       );
   }
+}
+
+function validateIdempotencyExecutionInput(idempotency: IdempotencyExecutionInput): {
+  requestKeyHash: string;
+  payloadHash: string;
+  source: 'api' | 'onboarding';
+  operation: string | null;
+} {
+  const requestKeyHash = validateString(idempotency.requestKeyHash, 'requestKeyHash', {
+    minLength: 64,
+    maxLength: 64,
+    pattern: /^[a-f0-9]{64}$/i,
+  }).toLowerCase();
+  const payloadHash = validateString(idempotency.payloadHash, 'payloadHash', {
+    minLength: 64,
+    maxLength: 64,
+    pattern: /^[a-f0-9]{64}$/i,
+  }).toLowerCase();
+  const source =
+    idempotency.source === undefined
+      ? 'api'
+      : validateEnum(idempotency.source, ['api', 'onboarding'] as const, 'source');
+  const operation =
+    idempotency.operation === undefined
+      ? null
+      : validateString(idempotency.operation, 'operation', {
+          minLength: 1,
+          maxLength: 120,
+        });
+  return { requestKeyHash, payloadHash, source, operation };
 }
 
 function mapManagerRow(row: Record<string, unknown>): ManagerProfileRecord {
@@ -356,31 +444,6 @@ async function requireActiveMembership(
     );
   }
   return membership;
-}
-
-async function requireActiveBusiness(
-  client: SupabaseClient,
-  businessId: string
-): Promise<BusinessRecord> {
-  const { data, error } = await client
-    .from('businesses')
-    .select(BUSINESS_COLUMNS)
-    .eq('id', businessId)
-    .maybeSingle();
-
-  if (error) mapDatabaseError(error);
-  if (!data) {
-    throw new ApiError(403, 'FORBIDDEN', 'Active membership in this business is required.');
-  }
-  const business = mapBusinessRow(data as Record<string, unknown>);
-  if (business.status !== 'active') {
-    throw new ApiError(
-      409,
-      'RESOURCE_ARCHIVED',
-      'This business is archived and can no longer be modified.'
-    );
-  }
-  return business;
 }
 
 async function requireStoreInBusiness(
@@ -561,23 +624,34 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
       return (data ?? []).map((row) => mapBusinessRow(row as Record<string, unknown>));
     },
 
-    async createBusiness(managerId, input) {
+    async createBusiness(managerId, input, idempotency) {
       const safeManagerId = validateUuid(managerId, 'managerId');
       const name = validateString(input.name, 'name', FOUNDATION_CONSTRAINTS.businessName);
+      const idem = validateIdempotencyExecutionInput(idempotency);
       const client = createSupabaseAdminClient();
 
-      const { data, error } = await client
-        .from('businesses')
-        .insert({
-          name,
-          owner_manager_id: safeManagerId,
-          status: 'active',
-        })
-        .select(BUSINESS_COLUMNS)
-        .single();
+      const { data, error } = await client.rpc('slice1_create_business_atomic', {
+        p_manager_id: safeManagerId,
+        p_name: name,
+        p_request_key_hash: idem.requestKeyHash,
+        p_payload_hash: idem.payloadHash,
+        p_source: idem.source,
+        p_operation: idem.operation ?? 'business.create',
+      });
 
       if (error) mapDatabaseError(error);
-      return mapBusinessRow(data as Record<string, unknown>);
+      if (!data || typeof data !== 'object' || !('business' in data)) {
+        throw new ApiError(
+          503,
+          'DATABASE_ERROR',
+          'Unexpected response from business creation RPC.'
+        );
+      }
+      const record = data as { replayed?: unknown; business: Record<string, unknown> };
+      return {
+        replayed: Boolean(record.replayed),
+        business: mapBusinessRow(record.business),
+      };
     },
 
     async listStoresForBusiness(businessId, managerId) {
@@ -597,7 +671,7 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
       return (data ?? []).map((row) => mapStoreRow(row as Record<string, unknown>));
     },
 
-    async createStore(businessId, managerId, input) {
+    async createStore(businessId, managerId, input, idempotency) {
       const safeBusinessId = validateUuid(businessId, 'businessId');
       const safeManagerId = validateUuid(managerId, 'managerId');
       const storeName = validateString(
@@ -616,25 +690,73 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
         FOUNDATION_CONSTRAINTS.inactivityLockMinutes
       );
 
+      let primaryBranchPayload: {
+        name: string;
+        location: string;
+        phone: string | null;
+      } | null = null;
+      if (input.primaryBranch) {
+        const branchName = validateString(
+          input.primaryBranch.name,
+          'primaryBranch.name',
+          FOUNDATION_CONSTRAINTS.branchName
+        );
+        const branchLocation = validateString(
+          input.primaryBranch.location,
+          'primaryBranch.location',
+          FOUNDATION_CONSTRAINTS.branchLocation
+        );
+        const rawBranchPhone =
+          input.primaryBranch.phone === undefined || input.primaryBranch.phone === null
+            ? null
+            : validateString(
+                input.primaryBranch.phone,
+                'primaryBranch.phone',
+                FOUNDATION_CONSTRAINTS.phone
+              );
+        primaryBranchPayload = {
+          name: branchName,
+          location: branchLocation,
+          phone: rawBranchPhone && rawBranchPhone.length > 0 ? rawBranchPhone : null,
+        };
+      }
+
+      const idem = validateIdempotencyExecutionInput(idempotency);
       const client = createSupabaseAdminClient();
-      await requireActiveMembership(client, safeBusinessId, safeManagerId, 'owner');
-      await requireActiveBusiness(client, safeBusinessId);
 
-      const { data, error } = await client
-        .from('stores')
-        .insert({
-          business_id: safeBusinessId,
-          owner_manager_id: safeManagerId,
-          store_name: storeName,
-          currency,
-          inactivity_lock_minutes: inactivityLockMinutes,
-          status: 'active',
-        })
-        .select(STORE_COLUMNS)
-        .single();
+      const { data, error } = await client.rpc('slice1_create_store_atomic', {
+        p_manager_id: safeManagerId,
+        p_business_id: safeBusinessId,
+        p_store_name: storeName,
+        p_currency: currency,
+        p_inactivity_lock_minutes: inactivityLockMinutes,
+        p_request_key_hash: idem.requestKeyHash,
+        p_payload_hash: idem.payloadHash,
+        p_primary_branch: primaryBranchPayload,
+        p_source: idem.source,
+        p_operation: idem.operation,
+      });
 
-      if (error) mapDatabaseError(error);
-      return mapStoreRow(data as Record<string, unknown>);
+      if (error) {
+        mapDatabaseError(
+          error,
+          primaryBranchPayload
+            ? 'A conflicting store or primary branch already exists.'
+            : 'A conflicting store already exists.'
+        );
+      }
+      if (!data || typeof data !== 'object' || !('store' in data)) {
+        throw new ApiError(
+          503,
+          'DATABASE_ERROR',
+          'Unexpected response from store creation RPC.'
+        );
+      }
+      const record = data as { replayed?: unknown; store: Record<string, unknown> };
+      return {
+        replayed: Boolean(record.replayed),
+        store: mapStoreRow(record.store),
+      };
     },
 
     async listBranchesForStore(businessId, storeId, managerId) {
@@ -657,7 +779,7 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
       return (data ?? []).map((row) => mapBranchRow(row as Record<string, unknown>));
     },
 
-    async createBranch(businessId, storeId, managerId, input) {
+    async createBranch(businessId, storeId, managerId, input, idempotency) {
       const safeBusinessId = validateUuid(businessId, 'businessId');
       const safeStoreId = validateUuid(storeId, 'storeId');
       const safeManagerId = validateUuid(managerId, 'managerId');
@@ -673,26 +795,23 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
           : validateString(input.phone, 'phone', FOUNDATION_CONSTRAINTS.phone);
       const phone = rawPhone && rawPhone.length > 0 ? rawPhone : null;
       const isPrimary = validateBoolean(input.isPrimary, 'isPrimary');
+      const idem = validateIdempotencyExecutionInput(idempotency);
 
       const client = createSupabaseAdminClient();
-      await requireActiveMembership(client, safeBusinessId, safeManagerId, 'owner');
-      await requireActiveBusiness(client, safeBusinessId);
-      await requireStoreInBusiness(client, safeBusinessId, safeStoreId, true);
 
-      const { data, error } = await client
-        .from('branches')
-        .insert({
-          business_id: safeBusinessId,
-          store_id: safeStoreId,
-          owner_manager_id: safeManagerId,
-          name,
-          location,
-          phone,
-          is_primary: isPrimary,
-          status: 'active',
-        })
-        .select(BRANCH_COLUMNS)
-        .single();
+      const { data, error } = await client.rpc('slice1_create_branch_atomic', {
+        p_manager_id: safeManagerId,
+        p_business_id: safeBusinessId,
+        p_store_id: safeStoreId,
+        p_name: name,
+        p_location: location,
+        p_phone: phone,
+        p_is_primary: isPrimary,
+        p_request_key_hash: idem.requestKeyHash,
+        p_payload_hash: idem.payloadHash,
+        p_source: idem.source,
+        p_operation: idem.operation,
+      });
 
       if (error) {
         mapDatabaseError(
@@ -702,7 +821,18 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
             : 'A conflicting branch already exists.'
         );
       }
-      return mapBranchRow(data as Record<string, unknown>);
+      if (!data || typeof data !== 'object' || !('branch' in data)) {
+        throw new ApiError(
+          503,
+          'DATABASE_ERROR',
+          'Unexpected response from branch creation RPC.'
+        );
+      }
+      const record = data as { replayed?: unknown; branch: Record<string, unknown> };
+      return {
+        replayed: Boolean(record.replayed),
+        branch: mapBranchRow(record.branch),
+      };
     },
 
     async recordAuditLog(entry) {
