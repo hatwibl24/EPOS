@@ -257,6 +257,26 @@ function getMetadataFullName(metadata: unknown): string {
   return raw.trim().slice(0, 120);
 }
 
+const DEVICE_LOCK_KEY_PREFIX = 'pos_device_locked_v1:';
+
+/** Whether this device was handed to staff (locked) by the signed-in manager. Survives reloads. */
+function isDeviceLockedForStaff(userId: string): boolean {
+  try {
+    return localStorage.getItem(DEVICE_LOCK_KEY_PREFIX + userId) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setDeviceLockedForStaff(userId: string, locked: boolean) {
+  try {
+    if (locked) localStorage.setItem(DEVICE_LOCK_KEY_PREFIX + userId, '1');
+    else localStorage.removeItem(DEVICE_LOCK_KEY_PREFIX + userId);
+  } catch {
+    // Storage unavailable: lock still applies for this session.
+  }
+}
+
 export default function App() {
   const auth = useAuth();
   const [localPreviewOptIn, setLocalPreviewOptIn] = useState(false);
@@ -2701,6 +2721,10 @@ function CloudPosApp({
     setOnboardingError(null);
     setOnboardingRecovery(null);
     setRegisterStoreError(null);
+    if (isDeviceLockedForStaff(activeUserId)) {
+      setLoginRoleTab('worker');
+      setScreen('lock');
+    }
   }, [activeUserId]);
 
   const loadWorkspace = useCallback(
@@ -2728,7 +2752,6 @@ function CloudPosApp({
               ? current
               : snapshot.stores[0].id
           );
-          setScreen((curr) => (curr === 'lock' ? 'manager' : curr));
         } else {
           setActiveStoreId(null);
         }
@@ -2795,7 +2818,28 @@ function CloudPosApp({
     [activeUserId, workspace]
   );
 
+  // Hand the device to staff: keep the manager's cloud session, show the worker sign-in screen.
+  const handleLockDeviceForStaff = useCallback(() => {
+    if (activeUserId) setDeviceLockedForStaff(activeUserId, true);
+    setManagerOnTill(false);
+    setRegisteringUnderManager(false);
+    setActiveWorkerId(null);
+    setActiveAssistant(null);
+    setAssistantPage('checkout');
+    setLoginRoleTab('worker');
+    setScreen('lock');
+  }, [activeUserId]);
+
+  const handleUnlockDeviceForManager = useCallback(() => {
+    if (activeUserId) setDeviceLockedForStaff(activeUserId, false);
+    setActiveWorkerId(null);
+    setActiveAssistant(null);
+    setManagerOnTill(false);
+    setScreen('manager');
+  }, [activeUserId]);
+
   const handleCloudSignOut = useCallback(async () => {
+    if (activeUserId) setDeviceLockedForStaff(activeUserId, false);
     await withLoading(
       async () => {
         await auth.signOut();
@@ -2814,7 +2858,7 @@ function CloudPosApp({
     setActiveWorkerId(null);
     setActiveAssistant(null);
     setCloudAuthScreen('lock');
-  }, [auth, withLoading]);
+  }, [auth, withLoading, activeUserId]);
 
   const handleResendVerification = useCallback(
     async (email: string) => {
@@ -3345,8 +3389,23 @@ function CloudPosApp({
         setRegisteringUnderManager(false);
         setScreen('manager');
       }}
-      onSignOut={() => {
-        void handleCloudSignOut();
+      onSignOut={handleLockDeviceForStaff}
+      loginCloudAuth={{
+        enabled: true,
+        isAuthenticated: true,
+        deviceAccountName: workspace.profile?.displayName || undefined,
+        deviceAccountEmail: workspace.user.email || auth.user.email || '',
+        managerPinConfigured: Boolean(workspace.pinConfigured),
+        onPasswordSignIn: async (email, password) => {
+          await withLoading(() => auth.signInWithPassword(email, password), {
+            mode: 'blocking',
+            label: 'Checking password...',
+          });
+        },
+        onGoogleSignIn: () => auth.signInWithGoogle(),
+        onVerifyManagerPin: handleCloudVerifyManagerPin,
+        onUnlockManagerDevice: handleUnlockDeviceForManager,
+        onSignOutCloud: handleCloudSignOut,
       }}
       onResetDemoData={handleCloudResetStoreOps}
       onUpdateManagerProfile={handleCloudUpdateManagerProfile}

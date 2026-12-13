@@ -158,6 +158,7 @@ async function loginAsWorker(
   page: Page,
   shopName: string,
   location: string,
+  staffName: string,
   pin: string
 ) {
   await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
@@ -165,6 +166,10 @@ async function loginAsWorker(
   await page.locator('#login-worker-shop').fill(shopName);
   await page.locator('#login-worker-location').fill(location);
   await page.getByRole('button', { name: 'Sign in' }).click();
+
+  // Pick yourself from the "Who's working?" list, then enter the PIN
+  await expect(page.getByRole('heading', { name: "Who's working?" })).toBeVisible();
+  await page.getByTestId('staff-option').filter({ hasText: staffName }).click();
 
   const dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
@@ -359,7 +364,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
         new KeyboardEvent('keydown', { key: '2', repeat: true, bubbles: true })
       );
     });
-    const filledDots = pinDialog.locator('div.bg-white.scale-110');
+    const filledDots = pinDialog.locator('div.scale-110');
     await expect(filledDots).toHaveCount(3);
 
     await page.keyboard.press('9');
@@ -377,14 +382,20 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await page.locator('#login-worker-location').fill('Acacia Ave');
     await page.getByRole('button', { name: 'Sign in' }).click();
 
+    // Staff list shows everyone at the branch; pick Peter
+    await expect(page.getByRole('heading', { name: "Who's working?" })).toBeVisible();
+    await expect(page.getByTestId('staff-option')).toHaveCount(2);
+    await page.getByTestId('staff-option').filter({ hasText: 'Peter Kato' }).click();
+
     const workerPinDialog = page.getByRole('dialog');
     await expect(workerPinDialog).toBeVisible();
+    await expect(workerPinDialog.getByRole('heading', { name: 'Peter Kato' })).toBeVisible();
     await page.keyboard.press('9');
     await page.keyboard.press('9');
     await page.keyboard.press('9');
     await page.keyboard.press('9');
     await expect(
-      workerPinDialog.getByText('Invalid worker PIN for this shop.')
+      workerPinDialog.getByText('Incorrect PIN · 4 attempts left')
     ).toBeVisible();
 
     for (const ch of '3344') {
@@ -398,7 +409,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
 
     // Assistant Manager login via Worker tab -> Checkout + Store Dashboard switcher & Sign Out
-    await loginAsWorker(page, 'Acacia Groceries', 'Acacia Ave', '1122');
+    await loginAsWorker(page, 'Acacia Groceries', 'Acacia Ave', 'Grace Akello', '1122');
     await expect(page.getByRole('banner').getByText('Grace Akello (Assistant Mgr)')).toBeVisible();
     await page.getByRole('banner').getByRole('tab', { name: 'Store Dashboard' }).click();
     await expect(page.getByRole('heading', { name: 'Acacia Groceries', level: 1 })).toBeVisible();
@@ -433,7 +444,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     });
 
     await page.getByRole('button', { name: 'Sign Out' }).click();
-    await loginAsWorker(page, 'City Mart', 'Kampala Central', '3344');
+    await loginAsWorker(page, 'City Mart', 'Kampala Central', 'Peter Kato', '3344');
     await openShiftIfNeeded(page);
 
     const quickPicks = page.getByLabel('Quick picks');
@@ -577,7 +588,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     });
 
     await page.getByRole('button', { name: 'Sign Out' }).click();
-    await loginAsWorker(page, 'Corner Shop', 'Bukoto Street', '3344');
+    await loginAsWorker(page, 'Corner Shop', 'Bukoto Street', 'Peter Kato', '3344');
     await openShiftIfNeeded(page);
 
     // Sale 1: Cash (2x Milk @ 3,200 = 6,400, tendered 10,000 -> change 3,600)
@@ -722,7 +733,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await page.getByRole('button', { name: 'Sign Out' }).click();
 
     // Cashier 1: Peter Kato completes 1 Bread sale (UGX 4,500 -> POS-1001)
-    await loginAsWorker(page, 'Makindye Store', 'Makindye Hill', '3344');
+    await loginAsWorker(page, 'Makindye Store', 'Makindye Hill', 'Peter Kato', '3344');
     await openShiftIfNeeded(page);
     await page
       .getByLabel('Quick picks')
@@ -741,7 +752,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await page.getByRole('button', { name: 'Sign Out' }).click();
 
     // Cashier 2 / Linked Assistant Manager: Grace Akello completes 1 Sugar sale (UGX 5,500 -> POS-1002)
-    await loginAsWorker(page, 'Makindye Store', 'Makindye Hill', '1122');
+    await loginAsWorker(page, 'Makindye Store', 'Makindye Hill', 'Grace Akello', '1122');
     await openShiftIfNeeded(page);
     await expect(page.getByRole('banner').getByText('Grace Akello (Assistant Mgr)')).toBeVisible();
     await page
@@ -969,7 +980,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     // Verify Cashier can sell the arranged imported product immediately
     await page.getByRole('button', { name: 'Sign Out' }).click();
-    await loginAsWorker(page, 'Mukasa Wholesale', 'Kikuubo Lane', '6421');
+    await loginAsWorker(page, 'Mukasa Wholesale', 'Kikuubo Lane', 'David Ssemwogerere', '6421');
     await openShiftIfNeeded(page);
     const searchInput = page.getByLabel('Search products manually');
     await searchInput.fill('Basmati');
@@ -1242,7 +1253,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     // 9. Worker login -> bottom Settings shows Theme ONLY (no Font Style, no Reset sample data, no Delete Store)
     await page.getByRole('button', { name: 'Sign Out' }).click();
-    await loginAsWorker(page, 'Nakasero Shop', 'Nakasero Market', '2233');
+    await loginAsWorker(page, 'Nakasero Shop', 'Nakasero Market', 'Moses Kato', '2233');
     await page.locator('footer').getByRole('button', { name: 'Settings' }).click();
     const workerAppearance = page.getByRole('region', { name: 'Appearance settings' });
     await expect(workerAppearance).toBeVisible();
@@ -1949,7 +1960,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     });
 
     await page.getByRole('button', { name: 'Sign Out' }).click();
-    await loginAsWorker(page, 'Shift Fresh Mart', 'Ntinda', '3344');
+    await loginAsWorker(page, 'Shift Fresh Mart', 'Ntinda', 'Peter Kato', '3344');
 
     // Shift gate blocks checkout before opening shift (single Open Shift banner CTA, disabled Complete Sale button)
     await expect(
@@ -2038,7 +2049,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     });
 
     await page.getByRole('button', { name: 'Sign Out' }).click();
-    await loginAsWorker(page, 'Void Check Store', 'Kampala Central', '3344');
+    await loginAsWorker(page, 'Void Check Store', 'Kampala Central', 'Peter Kato', '3344');
     await openShiftIfNeeded(page, '20000');
 
     // Ring up Sale 1 (Bread x2 = 9,000) and Sale 2 (Eggs x2 = 29,000)
@@ -2149,7 +2160,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     await settingsPage.getByRole('button', { name: /Back to Overview/ }).click();
 
     await page.getByRole('button', { name: 'Sign Out' }).click();
-    await loginAsWorker(page, 'Credit Plus Mart', 'Kabalagala', '2424');
+    await loginAsWorker(page, 'Credit Plus Mart', 'Kabalagala', 'Moses Otim', '2424');
     await openShiftIfNeeded(page, '10000');
 
     // Add 2x Fresh Sliced Bread (9,000 total)
@@ -2267,7 +2278,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     // Cashier uses USB/Bluetooth HID keyboard-wedge scan without focusing search input -> adds Custom Juice directly to cart!
     await page.getByRole('button', { name: 'Sign Out' }).click();
-    await loginAsWorker(page, 'Barcode Mart', 'Bugolobi', '3344');
+    await loginAsWorker(page, 'Barcode Mart', 'Bugolobi', 'Peter Kato', '3344');
     await openShiftIfNeeded(page, '10000');
 
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -2366,7 +2377,7 @@ test.describe('POS Live Browser Integration Workflows', () => {
     });
 
     await page.getByRole('button', { name: 'Sign Out' }).click();
-    await loginAsWorker(page, 'Resilient Market', 'Kisaasi', '3344');
+    await loginAsWorker(page, 'Resilient Market', 'Kisaasi', 'Peter Kato', '3344');
     await openShiftIfNeeded(page, '25000');
 
     // Go offline -> Offline pill & queued receipt badge appear -> back online syncs queue

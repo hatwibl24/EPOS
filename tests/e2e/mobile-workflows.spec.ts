@@ -412,6 +412,8 @@ for (const vp of MOBILE_VIEWPORTS) {
         `${vp.name} Worker Location Input`
       );
       await page.getByRole('button', { name: 'Sign in' }).click();
+      await expect(page.getByRole('heading', { name: "Who's working?" })).toBeVisible();
+      await page.getByTestId('staff-option').filter({ hasText: 'Peter Kato' }).tap();
 
       // PIN Modal check on mobile
       await assertDialogFitsViewport(page, `${vp.name} Worker PinModal`);
@@ -727,6 +729,8 @@ for (const vp of MOBILE_VIEWPORTS) {
       await page.locator('#login-worker-shop').fill('Nav Mart');
       await page.locator('#login-worker-location').fill('Kololo Hill');
       await page.getByRole('button', { name: 'Sign in' }).tap();
+      await expect(page.getByRole('heading', { name: "Who's working?" })).toBeVisible();
+      await page.getByTestId('staff-option').filter({ hasText: 'Peter Kato' }).tap();
       for (const d of '3344') {
         await page.getByRole('dialog').getByRole('button', { name: d, exact: true }).tap();
       }
@@ -805,6 +809,8 @@ for (const vp of MOBILE_VIEWPORTS) {
       await page.locator('#login-worker-shop').fill('Nav Mart');
       await page.locator('#login-worker-location').fill('Kololo Hill');
       await page.getByRole('button', { name: 'Sign in' }).tap();
+      await expect(page.getByRole('heading', { name: "Who's working?" })).toBeVisible();
+      await page.getByTestId('staff-option').filter({ hasText: 'Grace Akello' }).tap();
       for (const d of '1122') {
         await page.getByRole('dialog').getByRole('button', { name: d, exact: true }).tap();
       }

@@ -345,6 +345,10 @@ test.describe('Stage 4 – Slice 0A: Security Containment', () => {
     await page.locator('#login-worker-shop').fill(branchPayload);
     await page.locator('#login-worker-location').fill('Test Avenue');
     await page.getByRole('button', { name: 'Sign in' }).click();
+    // Staff picker must render the stored name as plain text, never as HTML
+    await expect(page.getByTestId('staff-option')).toHaveCount(1);
+    await expect(page.getByTestId('staff-option')).toContainText(workerPayload);
+    await page.getByTestId('staff-option').first().click();
     await expect(page.getByRole('dialog')).toBeVisible();
     for (const digit of '1357') {
       await page.keyboard.press(digit);
@@ -693,6 +697,10 @@ test.describe('Stage 4 – Slice 0A: Security Containment', () => {
     await page.locator('#login-worker-shop').fill(branchPayload);
     await page.locator('#login-worker-location').fill(addressPayload);
     await page.getByRole('button', { name: 'Sign in' }).click();
+    // Staff picker must render the stored name as plain text, never as HTML
+    await expect(page.getByTestId('staff-option')).toHaveCount(1);
+    await expect(page.getByTestId('staff-option')).toContainText(workerPayload);
+    await page.getByTestId('staff-option').first().click();
     await expect(page.getByRole('dialog')).toBeVisible();
     for (const digit of '2468') {
       await page.keyboard.press(digit);

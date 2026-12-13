@@ -1,10 +1,99 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Mail, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowRight, ChevronLeft, Lock, Mail, MapPin, X } from 'lucide-react';
 import { AssistantManager, Branch, StoreWorkspace, Worker } from '../types/pos';
+import { areSameStaffMember } from '../utils/posStoreHelpers';
 import { PinModal } from './PinModal';
 import { BrandMark } from './BrandMark';
 
 type LoginRoleTab = 'worker' | 'manager';
+
+/** One person a worker can pick from the "Who's working?" list. */
+interface BranchStaffEntry {
+  key: string;
+  fullName: string;
+  roleLabel: string;
+  suspended: boolean;
+  worker: Worker | null;
+  assistant: AssistantManager | null;
+}
+
+const TERMINAL_SHOP_KEY = 'pos_terminal_shop_v1';
+const MAX_PIN_ATTEMPTS = 5;
+const PIN_COOLDOWN_MS = 60_000;
+
+const normalizeText = (value: string) => value.trim().replace(/\s+/g, ' ').toLowerCase();
+
+export const getInitials = (fullName: string) => {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  const first = parts[0][0] ?? '';
+  const last = parts.length > 1 ? parts[parts.length - 1][0] ?? '' : '';
+  return (first + last).toUpperCase();
+};
+
+const loadTerminalShop = (): { shop: string; location: string } => {
+  try {
+    const raw = localStorage.getItem(TERMINAL_SHOP_KEY);
+    if (!raw) return { shop: '', location: '' };
+    const parsed = JSON.parse(raw) as { shop?: unknown; location?: unknown };
+    return {
+      shop: typeof parsed.shop === 'string' ? parsed.shop : '',
+      location: typeof parsed.location === 'string' ? parsed.location : '',
+    };
+  } catch {
+    return { shop: '', location: '' };
+  }
+};
+
+const saveTerminalShop = (shop: string, location: string) => {
+  try {
+    localStorage.setItem(TERMINAL_SHOP_KEY, JSON.stringify({ shop, location }));
+  } catch {
+    // Storage unavailable: the worker just types the shop again next time.
+  }
+};
+
+/** Everyone who can sign in at a branch: cashiers plus assistant managers. */
+export function buildBranchStaff(store: StoreWorkspace, branch: Branch): BranchStaffEntry[] {
+  const branchAssistants = (store.assistantManagers ?? []).filter(
+    (am) => !am.branchId || am.branchId === branch.id
+  );
+  const linkedAssistantIds = new Set<string>();
+  const entries: BranchStaffEntry[] = [];
+
+  for (const worker of store.workers.filter((w) => w.branchId === branch.id)) {
+    const linked =
+      branchAssistants.find((am) =>
+        areSameStaffMember(worker, { ...am, branchId: am.branchId || branch.id })
+      ) ?? null;
+    if (linked) linkedAssistantIds.add(linked.id);
+    entries.push({
+      key: `w-${worker.id}`,
+      fullName: worker.fullName,
+      roleLabel: linked ? 'Assistant Manager' : worker.role,
+      suspended: worker.status === 'Suspended',
+      worker,
+      assistant: linked,
+    });
+  }
+
+  for (const assistant of branchAssistants) {
+    if (linkedAssistantIds.has(assistant.id)) continue;
+    entries.push({
+      key: `a-${assistant.id}`,
+      fullName: assistant.fullName,
+      roleLabel: 'Assistant Manager',
+      suspended: false,
+      worker: null,
+      assistant,
+    });
+  }
+
+  return entries.sort((a, b) => {
+    if (a.suspended !== b.suspended) return a.suspended ? 1 : -1;
+    return a.fullName.localeCompare(b.fullName);
+  });
+}
 
 export interface LoginScreenCloudAuth {
   enabled: boolean;
@@ -16,6 +105,15 @@ export interface LoginScreenCloudAuth {
   onResendVerification?: (email: string) => Promise<void>;
   onSignOutCloud?: () => Promise<void>;
   onOpenLocalPreview?: () => void;
+  /**
+   * Device mode (manager is signed in to the cloud on this device, screen is locked for staff):
+   * who the device belongs to, and how the manager gets back in.
+   */
+  deviceAccountName?: string;
+  deviceAccountEmail?: string;
+  managerPinConfigured?: boolean;
+  onVerifyManagerPin?: (pin: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onUnlockManagerDevice?: () => void;
 }
 
 interface LoginScreenProps {
@@ -40,9 +138,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onGoToSignup,
 }) => {
   const isCloudLoginMode = Boolean(cloudAuth?.enabled && !cloudAuth.isAuthenticated);
+  const isDeviceMode = Boolean(cloudAuth?.enabled && cloudAuth.isAuthenticated);
   const [roleTab, setRoleTab] = useState<LoginRoleTab>(() =>
     isCloudLoginMode ? 'manager' : initialTab
   );
+  const [deviceUnlockMode, setDeviceUnlockMode] = useState<'pin' | 'password'>(
+    () => (cloudAuth?.managerPinConfigured ? 'pin' : 'password')
+  );
+  const [showDevicePinPad, setShowDevicePinPad] = useState(false);
 
   // Manager login inputs
   const [mgrContact, setMgrContact] = useState(
@@ -62,14 +165,27 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     assistantManagerId: string | null;
   } | null>(null);
 
-  // Worker login inputs (Shop Name + Location -> Worker PIN lookup)
-  const [workerShopName, setWorkerShopName] = useState('');
-  const [workerLocation, setWorkerLocation] = useState('');
+  // Worker login: Shop Name + Location -> pick yourself from the branch staff -> PIN
+  const [workerShopName, setWorkerShopName] = useState(() => loadTerminalShop().shop);
+  const [workerLocation, setWorkerLocation] = useState(() => loadTerminalShop().location);
   const [workerError, setWorkerError] = useState('');
-  const [pendingWorkerShop, setPendingWorkerShop] = useState<{
-    store: StoreWorkspace;
-    branch: Branch;
+  const [selectedShop, setSelectedShop] = useState<{
+    storeId: string;
+    branchId: string;
   } | null>(null);
+  const [selectedStaffKey, setSelectedStaffKey] = useState<string | null>(null);
+  const pinFailuresRef = useRef<Record<string, { count: number; lockedUntil: number }>>({});
+
+  const shopContext = useMemo(() => {
+    if (!selectedShop) return null;
+    const store = stores.find((s) => s.id === selectedShop.storeId);
+    const branch = store?.branches.find((b) => b.id === selectedShop.branchId);
+    if (!store || !branch) return null;
+    return { store, branch, staff: buildBranchStaff(store, branch) };
+  }, [selectedShop, stores]);
+
+  const selectedStaff =
+    shopContext?.staff.find((entry) => entry.key === selectedStaffKey) ?? null;
 
   // Google Sign-In modal state (Email -> Store choice if multiple -> mandatory 4-digit PIN)
   const [showGoogleModal, setShowGoogleModal] = useState(false);
@@ -320,56 +436,125 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const handleWorkerContinue = (e: React.FormEvent) => {
     e.preventDefault();
-    if (isCloudLoginMode && stores.length === 0) {
+    if (isCloudLoginMode) {
       setWorkerError(
-        'Sign in as a Manager first to load your store and register staff on this terminal.'
+        'This device is not set up yet. A manager needs to sign in here first.'
       );
       return;
     }
 
-    const shopInput = workerShopName.trim().toLowerCase();
-    const locationInput = workerLocation.trim().toLowerCase();
+    const shopInput = normalizeText(workerShopName);
+    const locationInput = normalizeText(workerLocation);
 
     if (!shopInput || !locationInput) {
       setWorkerError('Enter the shop name and location.');
       return;
     }
 
-    let matchedStore: StoreWorkspace | null = null;
-    let matchedBranch: Branch | null = null;
-
+    let match: { store: StoreWorkspace; branch: Branch } | null = null;
     for (const store of stores) {
       const branch = store.branches.find(
         (b) =>
-          b.name.trim().toLowerCase() === shopInput &&
-          b.address.trim().toLowerCase() === locationInput
+          (normalizeText(b.name) === shopInput ||
+            normalizeText(store.storeConfig.storeName) === shopInput) &&
+          normalizeText(b.address) === locationInput
       );
       if (branch) {
-        matchedStore = store;
-        matchedBranch = branch;
+        match = { store, branch };
         break;
       }
     }
 
-    if (!matchedStore || !matchedBranch) {
-      setWorkerError('No shop matches that name and location.');
+    if (!match) {
+      setWorkerError('No shop matches that name and location. Check the spelling with your manager.');
       return;
     }
 
-    const branchWorkers = matchedStore.workers.filter(
-      (w) => w.branchId === matchedBranch.id
-    );
-    const branchAssistants = (matchedStore.assistantManagers ?? []).filter(
-      (am) => !am.branchId || am.branchId === matchedBranch.id
-    );
-    if (branchWorkers.length === 0 && branchAssistants.length === 0) {
-      setWorkerError('No workers are registered at this shop yet.');
+    if (buildBranchStaff(match.store, match.branch).length === 0) {
+      setWorkerError('No staff are registered at this shop yet. Ask your manager to add you.');
       return;
     }
 
+    saveTerminalShop(match.branch.name, match.branch.address);
+    setWorkerShopName(match.branch.name);
+    setWorkerLocation(match.branch.address);
     setWorkerError('');
-    setPendingWorkerShop({ store: matchedStore, branch: matchedBranch });
+    setSelectedStaffKey(null);
+    setSelectedShop({ storeId: match.store.id, branchId: match.branch.id });
   };
+
+  const validateStaffPin = (enteredPin: string): { ok: boolean; error?: string } => {
+    if (!shopContext || !selectedStaff) return { ok: false, error: 'Pick your name first.' };
+    if (selectedStaff.suspended) {
+      return { ok: false, error: 'Account suspended. Contact your manager.' };
+    }
+
+    const now = Date.now();
+    const failures = pinFailuresRef.current[selectedStaff.key] ?? { count: 0, lockedUntil: 0 };
+    if (failures.lockedUntil > now) {
+      const seconds = Math.ceil((failures.lockedUntil - now) / 1000);
+      return { ok: false, error: `Too many attempts. Try again in ${seconds}s.` };
+    }
+
+    const { store, branch } = shopContext;
+    const pinMatches =
+      (selectedStaff.worker && selectedStaff.worker.pin === enteredPin) ||
+      (selectedStaff.assistant && selectedStaff.assistant.pin === enteredPin);
+
+    if (!pinMatches) {
+      const count = failures.count + 1;
+      if (count >= MAX_PIN_ATTEMPTS) {
+        pinFailuresRef.current[selectedStaff.key] = { count: 0, lockedUntil: now + PIN_COOLDOWN_MS };
+        return { ok: false, error: 'Too many attempts. Try again in 60s.' };
+      }
+      pinFailuresRef.current[selectedStaff.key] = { count, lockedUntil: 0 };
+      const left = MAX_PIN_ATTEMPTS - count;
+      return {
+        ok: false,
+        error: `Incorrect PIN · ${left} attempt${left === 1 ? '' : 's'} left`,
+      };
+    }
+
+    delete pinFailuresRef.current[selectedStaff.key];
+    const signInAs: Worker = selectedStaff.worker ?? {
+      id: selectedStaff.assistant!.workerId ?? selectedStaff.assistant!.id,
+      fullName: selectedStaff.assistant!.fullName,
+      branchId: branch.id,
+      role: 'Assistant Manager',
+      pin: selectedStaff.assistant!.pin,
+      status: 'Active',
+    };
+    setSelectedStaffKey(null);
+    setSelectedShop(null);
+    onUnlockWorker(store.id, signInAs, branch.id);
+    return { ok: true };
+  };
+
+  const handleDevicePasswordUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cloudAuth || cloudBusy || cloudAuth.busy) return;
+    const email = cloudAuth.deviceAccountEmail?.trim() ?? '';
+    if (!mgrPassword) {
+      setMgrError('Enter your password.');
+      return;
+    }
+    setMgrError('');
+    setCloudBusy(true);
+    try {
+      await cloudAuth.onPasswordSignIn(email, mgrPassword);
+      setMgrPassword('');
+      cloudAuth.onUnlockManagerDevice?.();
+    } catch (error) {
+      setMgrError(error instanceof Error ? error.message : 'Unable to verify your password.');
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const inputClass =
+    'w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors';
+  const primaryButtonClass =
+    'w-full rounded-full bg-[#0A84FF] hover:bg-[#0077ED] active:scale-[0.99] disabled:opacity-60 py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2 mt-1';
 
   return (
     <div className="min-h-dvh bg-black text-[#F5F5F7] flex flex-col items-center justify-center px-5 py-4 sm:py-8">
@@ -422,7 +607,90 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </button>
         </div>
 
-        {roleTab === 'manager' ? (
+        {roleTab === 'manager' && isDeviceMode ? (
+          <div className="space-y-3.5 sm:space-y-4">
+            <div className="rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-3.5 flex items-center gap-3">
+              <div
+                data-preserve-white
+                className="h-11 w-11 shrink-0 rounded-full bg-[#0A84FF] text-white flex items-center justify-center text-sm font-display font-semibold"
+                aria-hidden="true"
+              >
+                {getInitials(cloudAuth?.deviceAccountName || cloudAuth?.deviceAccountEmail || 'M')}
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-white truncate">
+                  {cloudAuth?.deviceAccountName || 'Manager'}
+                </p>
+                <p className="text-xs text-[#86868B] truncate">
+                  {cloudAuth?.deviceAccountEmail}
+                </p>
+              </div>
+              <Lock className="ml-auto h-4 w-4 shrink-0 text-[#86868B]" aria-hidden="true" />
+            </div>
+
+            {deviceUnlockMode === 'pin' && cloudAuth?.managerPinConfigured ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMgrError('');
+                  setShowDevicePinPad(true);
+                }}
+                className={primaryButtonClass}
+              >
+                <span>Unlock with Manager PIN</span>
+                <ArrowRight className="w-4 h-4" aria-hidden="true" />
+              </button>
+            ) : (
+              <form onSubmit={handleDevicePasswordUnlock} className="space-y-3.5">
+                <div>
+                  <label
+                    htmlFor="login-device-password"
+                    className="block text-xs font-semibold text-white mb-1.5"
+                  >
+                    Password
+                  </label>
+                  <input
+                    id="login-device-password"
+                    type="password"
+                    autoComplete="current-password"
+                    value={mgrPassword}
+                    onChange={(e) => setMgrPassword(e.target.value)}
+                    placeholder="Enter password"
+                    className={inputClass}
+                  />
+                </div>
+                {mgrError && (
+                  <p className="text-xs font-medium text-[#FF453A]" role="alert">
+                    {mgrError}
+                  </p>
+                )}
+                <button
+                  type="submit"
+                  disabled={cloudBusy || Boolean(cloudAuth?.busy)}
+                  className={primaryButtonClass}
+                >
+                  <span>Unlock</span>
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </form>
+            )}
+
+            {cloudAuth?.managerPinConfigured && (
+              <p className="text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMgrError('');
+                    setDeviceUnlockMode((m) => (m === 'pin' ? 'password' : 'pin'));
+                  }}
+                  className="text-xs font-semibold text-[#0A84FF] hover:text-[#409CFF] transition-colors"
+                >
+                  {deviceUnlockMode === 'pin' ? 'Use password instead' : 'Use Manager PIN instead'}
+                </button>
+              </p>
+            )}
+          </div>
+        ) : roleTab === 'manager' ? (
           <form onSubmit={handleManagerContinue} className="space-y-3.5 sm:space-y-4">
             <div>
               <label
@@ -525,6 +793,71 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </form>
+        ) : shopContext ? (
+          <section aria-labelledby="staff-picker-title" className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedShop(null);
+                  setSelectedStaffKey(null);
+                }}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#0A84FF] hover:text-[#409CFF] transition-colors -ml-1 py-1"
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                Change shop
+              </button>
+              <span className="inline-flex items-center gap-1 min-w-0 text-[11px] text-[#86868B]">
+                <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">{shopContext.branch.address}</span>
+              </span>
+            </div>
+
+            <div>
+              <h2
+                id="staff-picker-title"
+                className="text-base font-display font-semibold tracking-tight text-white"
+              >
+                Who's working?
+              </h2>
+              <p className="text-xs text-[#86868B] mt-0.5 truncate">
+                {shopContext.branch.name} · tap your name
+              </p>
+            </div>
+
+            <ul className="grid grid-cols-2 gap-2.5 max-h-[52dvh] overflow-y-auto pr-0.5 -mr-0.5">
+              {shopContext.staff.map((entry) => (
+                <li key={entry.key}>
+                  <button
+                    type="button"
+                    data-testid="staff-option"
+                    disabled={entry.suspended}
+                    onClick={() => setSelectedStaffKey(entry.key)}
+                    className="w-full h-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] hover:border-[#0A84FF]/60 active:scale-[0.98] disabled:opacity-45 disabled:hover:border-white/[0.06] disabled:active:scale-100 px-3 py-3.5 flex flex-col items-center text-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF]"
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`h-11 w-11 rounded-full flex items-center justify-center text-sm font-display font-semibold ${
+                        entry.roleLabel === 'Assistant Manager'
+                          ? 'bg-[#0A84FF]/15 text-[#0A84FF]'
+                          : 'bg-[#2C2C2E] text-white'
+                      }`}
+                    >
+                      {getInitials(entry.fullName)}
+                    </span>
+                    <span className="w-full min-w-0">
+                      <span className="block text-sm font-semibold text-white truncate">
+                        {entry.fullName}
+                      </span>
+                      <span className="block text-[11px] text-[#86868B] truncate">
+                        {entry.suspended ? 'Suspended' : entry.roleLabel}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
         ) : (
           <form onSubmit={handleWorkerContinue} className="space-y-3.5 sm:space-y-4">
             <div>
@@ -575,7 +908,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </form>
         )}
 
-        {roleTab === 'manager' && (
+        {roleTab === 'manager' && !isDeviceMode && (
           <>
             {/* Divider + Google Sign-In Option */}
             <div className="space-y-3.5">
@@ -626,14 +959,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </>
         )}
 
-        {cloudAuth?.enabled && cloudAuth.isAuthenticated && cloudAuth.onSignOutCloud && (
+        {isDeviceMode && roleTab === 'manager' && cloudAuth?.onSignOutCloud && (
           <div className="text-center pt-1">
             <button
               type="button"
               onClick={() => void cloudAuth.onSignOutCloud?.()}
               className="text-[11px] font-medium text-[#8E8E93] hover:text-white transition-colors"
             >
-              Sign out of cloud session
+              Sign out of this device
             </button>
           </div>
         )}
@@ -821,6 +1154,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       <PinModal
         isOpen={pendingManagerMatch !== null}
         title={pendingManagerMatch?.fullName ?? ''}
+        avatarText={pendingManagerMatch ? getInitials(pendingManagerMatch.fullName) : undefined}
         subtitle={
           pendingManagerMatch
             ? `${pendingManagerMatch.roleLabel} · ${pendingManagerMatch.branch.name}`
@@ -855,57 +1189,39 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         onClose={() => setPendingManagerMatch(null)}
       />
 
-      {/* Worker 4-Digit PIN Modal (identifies worker by PIN inside the verified shop) */}
+      {/* Worker PIN: the person was picked from the branch staff list */}
       <PinModal
-        isOpen={pendingWorkerShop !== null}
-        title={pendingWorkerShop?.branch.name ?? ''}
+        isOpen={selectedStaff !== null}
+        title={selectedStaff?.fullName ?? ''}
         subtitle={
-          pendingWorkerShop
-            ? `${pendingWorkerShop.branch.address} · Worker Sign In`
+          selectedStaff && shopContext
+            ? `${selectedStaff.roleLabel} · ${shopContext.branch.name}`
             : ''
         }
-        onValidatePin={(enteredPin) => {
-          if (!pendingWorkerShop) return { ok: false, error: 'Shop not selected.' };
-          const { store, branch } = pendingWorkerShop;
-          const worker = store.workers.find(
-            (w) => w.branchId === branch.id && w.pin === enteredPin
-          );
+        avatarText={selectedStaff ? getInitials(selectedStaff.fullName) : undefined}
+        onValidatePin={validateStaffPin}
+        onClose={() => setSelectedStaffKey(null)}
+      />
 
-          if (worker) {
-            if (worker.status === 'Suspended') {
-              return {
-                ok: false,
-                error: 'Account suspended. Contact your manager.',
-              };
-            }
-            setPendingWorkerShop(null);
-            onUnlockWorker(store.id, worker, branch.id);
-            return { ok: true };
+      {/* Manager unlock on a device that is locked for staff (verified by the server) */}
+      <PinModal
+        isOpen={showDevicePinPad}
+        title={cloudAuth?.deviceAccountName || 'Manager'}
+        subtitle="Manager · Unlock this device"
+        avatarText={getInitials(
+          cloudAuth?.deviceAccountName || cloudAuth?.deviceAccountEmail || 'M'
+        )}
+        onValidatePin={async (enteredPin) => {
+          if (!cloudAuth?.onVerifyManagerPin) {
+            return { ok: false, error: 'PIN check is unavailable. Use your password.' };
           }
-
-          // Also allow Assistant Managers assigned to this branch to sign in via Worker PIN
-          const matchedAssistant = (store.assistantManagers ?? []).find(
-            (am) =>
-              (!am.branchId || am.branchId === branch.id) &&
-              am.pin === enteredPin
-          );
-          if (matchedAssistant) {
-            const assistantAsWorker: Worker = {
-              id: matchedAssistant.workerId ?? matchedAssistant.id,
-              fullName: matchedAssistant.fullName,
-              branchId: branch.id,
-              role: 'Assistant Manager',
-              pin: matchedAssistant.pin,
-              status: 'Active',
-            };
-            setPendingWorkerShop(null);
-            onUnlockWorker(store.id, assistantAsWorker, branch.id);
-            return { ok: true };
-          }
-
-          return { ok: false, error: 'Invalid worker PIN for this shop.' };
+          const result = await cloudAuth.onVerifyManagerPin(enteredPin);
+          if (!result.ok) return { ok: false, error: result.error };
+          setShowDevicePinPad(false);
+          cloudAuth.onUnlockManagerDevice?.();
+          return { ok: true };
         }}
-        onClose={() => setPendingWorkerShop(null)}
+        onClose={() => setShowDevicePinPad(false)}
       />
     </div>
   );
