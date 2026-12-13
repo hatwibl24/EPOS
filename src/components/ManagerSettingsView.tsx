@@ -80,6 +80,8 @@ interface ManagerSettingsViewProps {
   onOpenLocalPreview?: () => void;
   /** Live site: opens the change-email dialog (6-digit codes to current and new email). */
   onChangeEmail?: () => void;
+  /** Live site: change password with an emailed security code. */
+  onChangePassword?: () => void;
   onResetDemoData: () => void;
   onDeleteStore?: (storeId: string) => void;
 }
@@ -205,6 +207,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
   isCloudMode = false,
   onUpdateManagerProfile,
   onChangeEmail,
+  onChangePassword,
   onAddBranchToStore,
   onOpenLocalPreview,
   onResetDemoData,
@@ -1160,6 +1163,15 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
                   className="rounded-xl border border-white/[0.14] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
                 >
                   Change Email
+                </button>
+              )}
+              {onChangePassword && (
+                <button
+                  type="button"
+                  onClick={onChangePassword}
+                  className="rounded-xl border border-white/[0.14] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+                >
+                  Change Password
                 </button>
               )}
             </div>

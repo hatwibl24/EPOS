@@ -395,7 +395,7 @@ export function getManagerAuthProviders(user: User | null | undefined): string[]
 export async function verifyManagerEmailCode(
   rawEmail: string,
   rawCode: string,
-  type: 'email' | 'email_change'
+  type: 'email' | 'email_change' | 'recovery'
 ): Promise<Session | null> {
   const client = requireSupabaseClient();
   const email = normalizeEmail(rawEmail);
@@ -441,5 +441,52 @@ export async function requestManagerEmailChange(rawNewEmail: string): Promise<vo
   const { error } = await client.auth.updateUser({ email }, { emailRedirectTo });
   if (error) {
     throw mapSupabaseAuthError(error, 'Unable to start the email change. Please try again.');
+  }
+}
+
+/** Emails a password reset code (and a backup link for this browser). */
+export async function requestManagerPasswordReset(rawEmail: string): Promise<void> {
+  const client = requireSupabaseClient();
+  const email = normalizeEmail(rawEmail);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Enter a valid email address.');
+  }
+  const redirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+  const { error } = await client.auth.resetPasswordForEmail(email, { redirectTo });
+  if (error) {
+    const status = typeof error.status === 'number' ? error.status : 0;
+    if (status === 429) {
+      throw new Error('A code was sent very recently. Wait a minute before asking again.');
+    }
+    throw mapSupabaseAuthError(error, 'Unable to send the reset code. Please try again shortly.');
+  }
+}
+
+/** Emails a 6-digit code to confirm a sensitive change (Reauthentication template). */
+export async function requestManagerReauthentication(): Promise<void> {
+  const client = requireSupabaseClient();
+  const { error } = await client.auth.reauthenticate();
+  if (error) {
+    throw mapSupabaseAuthError(error, 'Unable to send the security code. Please try again shortly.');
+  }
+}
+
+/** Changes the password of a signed-in manager, confirmed by the emailed security code. */
+export async function changeManagerPasswordWithCode(password: string, rawCode: string): Promise<void> {
+  const client = requireSupabaseClient();
+  if (password.length < 8) throw new Error('Password must be at least 8 characters long.');
+  if (password.length > 128) throw new Error('Password must be 128 characters or fewer.');
+  const nonce = rawCode.replace(/\D/g, '');
+  if (nonce.length !== 6) throw new Error('Enter the 6-digit code from your email.');
+  const { error } = await client.auth.updateUser({ password, nonce });
+  if (error) {
+    const message = (error.message || '').toLowerCase();
+    if (message.includes('nonce') || message.includes('reauthentication') || message.includes('otp')) {
+      throw new Error('That code is wrong or has expired. Send a new code and try again.');
+    }
+    if (message.includes('same') || message.includes('different from the old')) {
+      throw new Error('Choose a password different from your current one.');
+    }
+    throw mapSupabaseAuthError(error, 'Unable to change your password. Please try again.');
   }
 }

@@ -16,6 +16,9 @@ import {
   type SupabaseConnectionStatus,
 } from '../lib/supabase';
 import {
+  changeManagerPasswordWithCode,
+  requestManagerPasswordReset,
+  requestManagerReauthentication,
   getManagerAuthProviders,
   requestManagerEmailChange,
   setManagerPassword,
@@ -61,9 +64,19 @@ export interface AuthContextValue {
   /** Auth methods on the account, e.g. ['google'] (no password yet) or ['email']. */
   authProviders: string[];
   /** Verify a 6-digit emailed code ('email' = sign-up, 'email_change' = email change). */
-  verifyEmailCode: (email: string, code: string, type: 'email' | 'email_change') => Promise<void>;
+  verifyEmailCode: (
+    email: string,
+    code: string,
+    type: 'email' | 'email_change' | 'recovery'
+  ) => Promise<void>;
   setPassword: (password: string) => Promise<void>;
   requestEmailChange: (newEmail: string) => Promise<void>;
+  /** True after opening a password reset link: the app asks for a new password. */
+  passwordRecovery: boolean;
+  clearPasswordRecovery: () => void;
+  requestPasswordReset: (email: string) => Promise<void>;
+  requestReauthentication: () => Promise<void>;
+  changePasswordWithCode: (password: string, code: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -77,6 +90,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [verifiedSession, setVerifiedSession] =
     useState<VerifiedSessionResponse | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [passwordRecovery, setPasswordRecovery] = useState(false);
 
   useEffect(() => {
     if (!supabaseConfigured || !supabase) {
@@ -116,6 +130,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (cancelled) return;
       if (event === 'SIGNED_OUT') {
         setVerifiedSession(null);
+        setPasswordRecovery(false);
+      }
+      if (event === 'PASSWORD_RECOVERY') {
+        setPasswordRecovery(true);
       }
       setAuthError(null);
       applySession(nextSession);
@@ -247,7 +265,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, []);
 
   const handleVerifyEmailCode = useCallback(
-    async (email: string, code: string, type: 'email' | 'email_change') => {
+    async (email: string, code: string, type: 'email' | 'email_change' | 'recovery') => {
       setAuthError(null);
       const nextSession = await verifyManagerEmailCode(email, code, type);
       if (nextSession) setSession(nextSession);
@@ -271,6 +289,20 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const handleRequestEmailChange = useCallback(async (newEmail: string) => {
     setAuthError(null);
     await requestManagerEmailChange(newEmail);
+  }, []);
+
+  const clearPasswordRecovery = useCallback(() => setPasswordRecovery(false), []);
+  const handleRequestPasswordReset = useCallback(async (email: string) => {
+    setAuthError(null);
+    await requestManagerPasswordReset(email);
+  }, []);
+  const handleRequestReauthentication = useCallback(async () => {
+    setAuthError(null);
+    await requestManagerReauthentication();
+  }, []);
+  const handleChangePasswordWithCode = useCallback(async (password: string, code: string) => {
+    setAuthError(null);
+    await changeManagerPasswordWithCode(password, code);
   }, []);
 
   const user = session?.user ?? null;
@@ -298,8 +330,18 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       verifyEmailCode: handleVerifyEmailCode,
       setPassword: handleSetPassword,
       requestEmailChange: handleRequestEmailChange,
+      passwordRecovery,
+      clearPasswordRecovery,
+      requestPasswordReset: handleRequestPasswordReset,
+      requestReauthentication: handleRequestReauthentication,
+      changePasswordWithCode: handleChangePasswordWithCode,
     }),
     [
+      passwordRecovery,
+      clearPasswordRecovery,
+      handleRequestPasswordReset,
+      handleRequestReauthentication,
+      handleChangePasswordWithCode,
       handleVerifyEmailCode,
       handleSetPassword,
       handleRequestEmailChange,

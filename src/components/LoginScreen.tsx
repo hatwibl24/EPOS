@@ -11,6 +11,7 @@ import {
   type TerminalBranch,
 } from '../lib/terminalApi';
 import { BrandMark } from './BrandMark';
+import { ForgotPasswordPanel } from './AccountSecurityScreens';
 
 type LoginRoleTab = 'worker' | 'manager';
 
@@ -130,6 +131,9 @@ export interface LoginScreenCloudAuth {
    * once the PIN is accepted and a worker session exists.
    */
   onWorkerSignedIn?: (stored: StoredWorkerSession) => void;
+  /** "Forgot password?": email a reset code, then reset with code + new password. */
+  onRequestPasswordReset?: (email: string) => Promise<void>;
+  onResetPasswordWithCode?: (email: string, code: string, newPassword: string) => Promise<void>;
 }
 
 interface LoginScreenProps {
@@ -162,6 +166,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     () => (cloudAuth?.managerPinConfigured ? 'pin' : 'password')
   );
   const [showDevicePinPad, setShowDevicePinPad] = useState(false);
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
 
   // Manager login inputs
   const [mgrContact, setMgrContact] = useState(
@@ -689,6 +694,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </p>
             )}
           </div>
+        ) : roleTab === 'manager' &&
+          showForgotPassword &&
+          cloudAuth?.onRequestPasswordReset &&
+          cloudAuth.onResetPasswordWithCode ? (
+          <ForgotPasswordPanel
+            initialEmail={mgrContact}
+            onSendCode={cloudAuth.onRequestPasswordReset}
+            onReset={cloudAuth.onResetPasswordWithCode}
+            onBack={() => setShowForgotPassword(false)}
+          />
         ) : roleTab === 'manager' ? (
           <form onSubmit={handleManagerContinue} className="space-y-3.5 sm:space-y-4">
             <div>
@@ -726,6 +741,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   placeholder="Enter password"
                   className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
                 />
+                {cloudAuth?.onRequestPasswordReset && (
+                  <div className="text-right mt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMgrError('');
+                        setShowForgotPassword(true);
+                      }}
+                      className="text-xs font-semibold text-[#0A84FF] hover:text-[#409CFF] transition-colors"
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
+                )}
               </div>
             ) : (
               <div>
@@ -928,7 +957,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </form>
         )}
 
-        {roleTab === 'manager' && !isDeviceMode && (
+        {roleTab === 'manager' && !isDeviceMode && !showForgotPassword && (
           <>
             {/* Divider + real Google Sign-In (cloud only, managers) */}
             {isCloudLoginMode && (

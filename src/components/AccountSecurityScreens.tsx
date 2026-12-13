@@ -430,3 +430,353 @@ export const ChangeEmailDialog: React.FC<{
     </div>
   );
 };
+
+// ---------------------------------------------------------------------------
+// Passwords
+// ---------------------------------------------------------------------------
+
+const passwordInput =
+  'w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors';
+
+function checkNewPassword(password: string, confirm: string): string {
+  if (password.length < 8) return 'Password must be at least 8 characters long.';
+  if (!/[A-Za-z]/.test(password) || !/\d/.test(password)) return 'Use letters and at least one number.';
+  if (password !== confirm) return 'The two passwords do not match.';
+  return '';
+}
+
+const NewPasswordFields: React.FC<{
+  password: string;
+  confirm: string;
+  onPassword: (v: string) => void;
+  onConfirm: (v: string) => void;
+  idPrefix: string;
+}> = ({ password, confirm, onPassword, onConfirm, idPrefix }) => (
+  <div className="grid grid-cols-1 gap-3">
+    <div>
+      <label htmlFor={`${idPrefix}-new`} className="block text-xs font-semibold text-white mb-1.5">
+        New password
+      </label>
+      <input
+        id={`${idPrefix}-new`}
+        type="password"
+        autoComplete="new-password"
+        value={password}
+        onChange={(e) => onPassword(e.target.value)}
+        placeholder="At least 8 characters"
+        className={passwordInput}
+      />
+    </div>
+    <div>
+      <label htmlFor={`${idPrefix}-confirm`} className="block text-xs font-semibold text-white mb-1.5">
+        Confirm new password
+      </label>
+      <input
+        id={`${idPrefix}-confirm`}
+        type="password"
+        autoComplete="new-password"
+        value={confirm}
+        onChange={(e) => onConfirm(e.target.value)}
+        placeholder="Type it again"
+        className={passwordInput}
+      />
+    </div>
+  </div>
+);
+
+/** Login → "Forgot password?": email → 6-digit code + new password. Works on any device. */
+export const ForgotPasswordPanel: React.FC<{
+  initialEmail?: string;
+  onSendCode: (email: string) => Promise<void>;
+  onReset: (email: string, code: string, newPassword: string) => Promise<void>;
+  onBack: () => void;
+}> = ({ initialEmail = '', onSendCode, onReset, onBack }) => {
+  const [step, setStep] = useState<'email' | 'code'>('email');
+  const [email, setEmail] = useState(initialEmail);
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const send = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      await onSendCode(email.trim());
+      setNotice(`If ${email.trim()} has an account, a 6-digit code is on its way. Check spam too.`);
+      setStep('code');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send the code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-1">
+        <h2 className="text-base font-display font-semibold text-white">Reset your password</h2>
+        <p className="text-xs text-[#A1A1A6]">
+          {step === 'email'
+            ? "Enter your account email. We'll send you a 6-digit code."
+            : notice}
+        </p>
+      </div>
+
+      {step === 'email' ? (
+        <form
+          className="space-y-3.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void send();
+          }}
+        >
+          <input
+            type="email"
+            autoComplete="email"
+            aria-label="Account email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="sarah@store.com"
+            className={passwordInput}
+            autoFocus
+          />
+          {error && <p className={errorText} role="alert">{error}</p>}
+          <button type="submit" disabled={busy || !email.trim()} className={primaryButton}>
+            <span>{busy ? 'Sending…' : 'Send reset code'}</span>
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          </button>
+        </form>
+      ) : (
+        <form
+          className="space-y-4"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (code.length !== 6) return setError('Enter the 6-digit code from your email.');
+            const problem = checkNewPassword(password, confirm);
+            if (problem) return setError(problem);
+            setError('');
+            setBusy(true);
+            try {
+              await onReset(email.trim(), code, password);
+            } catch (err) {
+              setError(err instanceof Error ? err.message : 'Could not reset your password.');
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <SixDigitCodeInput value={code} onChange={setCode} disabled={busy} label="Reset code" />
+          <NewPasswordFields
+            password={password}
+            confirm={confirm}
+            onPassword={setPassword}
+            onConfirm={setConfirm}
+            idPrefix="reset"
+          />
+          {error && <p className={errorText} role="alert">{error}</p>}
+          <button type="submit" disabled={busy} className={primaryButton}>
+            <span>{busy ? 'Saving…' : 'Save new password'}</span>
+            <ArrowRight className="w-4 h-4" aria-hidden="true" />
+          </button>
+          <p className="text-center">
+            <button type="button" onClick={() => void send()} disabled={busy} className={quietLink}>
+              Send a new code
+            </button>
+          </p>
+        </form>
+      )}
+
+      <p className="text-center">
+        <button type="button" onClick={onBack} className="text-xs font-medium text-[#8E8E93] hover:text-white transition-colors">
+          Back to sign in
+        </button>
+      </p>
+    </div>
+  );
+};
+
+/** Opened from the reset link in the email (same browser): choose a new password. */
+export const SetNewPasswordScreen: React.FC<{
+  email: string;
+  onSave: (password: string) => Promise<void>;
+  onCancel: () => void;
+}> = ({ email, onSave, onCancel }) => {
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  return (
+    <Shell>
+      <div className="text-center space-y-2">
+        <h1 className="text-2xl sm:text-[28px] font-display font-bold tracking-[-0.03em] text-white">
+          Choose a new password
+        </h1>
+        <p className="text-xs sm:text-sm text-[#A1A1A6]">
+          For <span className="text-white">{email}</span>
+        </p>
+      </div>
+      <form
+        className="space-y-4"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const problem = checkNewPassword(password, confirm);
+          if (problem) return setError(problem);
+          setError('');
+          setBusy(true);
+          try {
+            await onSave(password);
+          } catch (err) {
+            setError(err instanceof Error ? err.message : 'Could not save your password.');
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <NewPasswordFields
+          password={password}
+          confirm={confirm}
+          onPassword={setPassword}
+          onConfirm={setConfirm}
+          idPrefix="recovery"
+        />
+        {error && <p className={errorText} role="alert">{error}</p>}
+        <button type="submit" disabled={busy} className={primaryButton}>
+          <span>{busy ? 'Saving…' : 'Save new password'}</span>
+          <ArrowRight className="w-4 h-4" aria-hidden="true" />
+        </button>
+      </form>
+      <p className="text-center">
+        <button type="button" onClick={onCancel} className="text-xs font-medium text-[#8E8E93] hover:text-white transition-colors">
+          Cancel
+        </button>
+      </p>
+    </Shell>
+  );
+};
+
+/** Settings → Change password: security code to the account email, then the new password. */
+export const ChangePasswordDialog: React.FC<{
+  isOpen: boolean;
+  email: string;
+  onSendCode: () => Promise<void>;
+  onChange: (password: string, code: string) => Promise<void>;
+  onClose: () => void;
+}> = ({ isOpen, email, onSendCode, onChange, onClose }) => {
+  const [step, setStep] = useState<'start' | 'code' | 'done'>('start');
+  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!isOpen) {
+      setStep('start');
+      setCode('');
+      setPassword('');
+      setConfirm('');
+      setError('');
+      setBusy(false);
+    }
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const send = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      await onSendCode();
+      setStep('code');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not send the code.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="pos-scrim fixed inset-0 z-50 flex items-end sm:items-center justify-center p-3 sm:p-4" role="dialog" aria-modal="true" aria-labelledby="change-password-title">
+      <div className="pos-pop-in w-full max-w-[400px] max-h-[94dvh] overflow-y-auto rounded-[28px] bg-[#1C1C1E] border border-white/[0.08] shadow-2xl p-6 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="h-9 w-9 rounded-full bg-[#0A84FF]/15 text-[#0A84FF] flex items-center justify-center shrink-0">
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <h2 id="change-password-title" className="text-base font-display font-semibold text-white">
+              Change password
+            </h2>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded-full p-1.5 text-[#86868B] hover:text-white transition-colors">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {step === 'start' && (
+          <div className="space-y-4">
+            <p className="text-xs sm:text-sm text-[#A1A1A6]">
+              To keep your account safe we'll email a 6-digit security code to <span className="text-white">{email}</span> first.
+            </p>
+            {error && <p className={errorText} role="alert">{error}</p>}
+            <button type="button" onClick={() => void send()} disabled={busy} className={primaryButton}>
+              {busy ? 'Sending…' : 'Send security code'}
+            </button>
+          </div>
+        )}
+
+        {step === 'code' && (
+          <form
+            className="space-y-4"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (code.length !== 6) return setError('Enter the 6-digit code from your email.');
+              const problem = checkNewPassword(password, confirm);
+              if (problem) return setError(problem);
+              setError('');
+              setBusy(true);
+              try {
+                await onChange(password, code);
+                setStep('done');
+              } catch (err) {
+                setError(err instanceof Error ? err.message : 'Could not change your password.');
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <p className="text-xs text-[#A1A1A6] text-center">Enter the code we sent to {email}.</p>
+            <SixDigitCodeInput value={code} onChange={setCode} disabled={busy} label="Security code" />
+            <NewPasswordFields
+              password={password}
+              confirm={confirm}
+              onPassword={setPassword}
+              onConfirm={setConfirm}
+              idPrefix="change"
+            />
+            {error && <p className={errorText} role="alert">{error}</p>}
+            <button type="submit" disabled={busy} className={primaryButton}>
+              {busy ? 'Saving…' : 'Change password'}
+            </button>
+            <p className="text-center">
+              <button type="button" onClick={() => void send()} disabled={busy} className={quietLink}>
+                Send a new code
+              </button>
+            </p>
+          </form>
+        )}
+
+        {step === 'done' && (
+          <div className="space-y-4 text-center">
+            <p className="text-sm text-white">Your password has been changed.</p>
+            <button type="button" onClick={onClose} className={primaryButton}>
+              Done
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -168,6 +168,7 @@ interface ManagerDashboardProps {
   ) => Promise<void> | void;
   onOpenLocalPreview?: () => void;
   onChangeEmail?: () => void;
+  onChangePassword?: () => void;
   onUpdateStoreHardwareSetup?: (
     storeId: string,
     patch: {
@@ -285,6 +286,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   onAddBranchToStore,
   onOpenLocalPreview,
   onChangeEmail,
+  onChangePassword,
   onUpdateStoreHardwareSetup,
   onRegisterNewStore,
   onAssignAssistantManagers,
@@ -4007,6 +4009,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             onAddBranchToStore={onAddBranchToStore}
             onOpenLocalPreview={onOpenLocalPreview}
             onChangeEmail={onChangeEmail}
+            onChangePassword={onChangePassword}
             onResetDemoData={onResetDemoData}
             onDeleteStore={onDeleteStore}
           />

@@ -17,8 +17,10 @@ import {
 } from './components/ManagerSetupScreen';
 import {
   ChangeEmailDialog,
+  ChangePasswordDialog,
   DeviceVerificationScreen,
   SetManagerPinScreen,
+  SetNewPasswordScreen,
 } from './components/AccountSecurityScreens';
 import { PinModal } from './components/PinModal';
 import { getInitials } from './components/LoginScreen';
@@ -591,6 +593,7 @@ interface PosWorkspaceShellProps {
     | { ok: false; error: string }
   >;
   onChangeEmail?: () => void;
+  onChangePassword?: () => void;
 }
 
 function PosWorkspaceShell({
@@ -635,6 +638,7 @@ function PosWorkspaceShell({
   cloudStaff,
   onApproveWithStaffPin,
   onChangeEmail,
+  onChangePassword,
 }: PosWorkspaceShellProps) {
   const activeStore = stores.find((s) => s.id === activeStoreId) ?? stores[0];
   const activeBranch =
@@ -2580,6 +2584,7 @@ function PosWorkspaceShell({
         onRegisterNewStore={handleRegisterNewStoreFromDashboard}
         onAssignAssistantManagers={cloudStaff?.assignAssistants ?? handleAssignAssistantManagers}
         onChangeEmail={onChangeEmail}
+        onChangePassword={onChangePassword}
         onUpdateStoreTarget={handleUpdateStoreTarget}
         onVerifyAuthorizerPin={verifyAuthorizerPin}
         onResolveApprovalRequest={handleResolveApprovalRequest}
@@ -3588,6 +3593,8 @@ function CloudPosApp({
   const [workerLocked, setWorkerLocked] = useState<boolean>(() => Boolean(loadWorkerSession()));
   const [managerLocked, setManagerLocked] = useState(false);
   const [showChangeEmail, setShowChangeEmail] = useState(false);
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [resetInProgress, setResetInProgress] = useState(false);
   const freshLoginRef = useRef(LOADED_FROM_AUTH_CALLBACK);
   const sawSignedOutRef = useRef(false);
   const lockEvaluatedRef = useRef<string | null>(null);
@@ -3969,6 +3976,29 @@ function CloudPosApp({
           isAuthenticated: false,
           initialEmail: lastAttemptedEmail,
           onWorkerSignedIn: handleWorkerSignedIn,
+          onRequestPasswordReset: async (email) => {
+            await withLoading(() => auth.requestPasswordReset(email), {
+              mode: 'bar',
+              label: 'Sending reset code...',
+            });
+          },
+          onResetPasswordWithCode: async (email, code, newPassword) => {
+            setResetInProgress(true);
+            try {
+              await withLoading(
+                async () => {
+                  await auth.verifyEmailCode(email, code, 'recovery');
+                  await auth.setPassword(newPassword);
+                },
+                { mode: 'blocking', label: 'Saving your new password...' }
+              );
+              auth.clearPasswordRecovery();
+              freshLoginRef.current = true;
+              notifySuccess('Password changed. You are signed in.');
+            } finally {
+              setResetInProgress(false);
+            }
+          },
           onPasswordSignIn: async (email, password) => {
             setLastAttemptedEmail(email.trim());
             await withLoading(
@@ -3983,6 +4013,28 @@ function CloudPosApp({
         onUnlockWorker={() => {}}
         onUnlockManager={() => {}}
         onGoToSignup={() => setCloudAuthScreen('signup')}
+      />
+    );
+  }
+
+  // 2b. Opened the password reset link (same browser): choose a new password.
+  if (auth.passwordRecovery && !resetInProgress) {
+    return (
+      <SetNewPasswordScreen
+        email={auth.user.email ?? ''}
+        onSave={async (password) => {
+          await withLoading(() => auth.setPassword(password), {
+            mode: 'blocking',
+            label: 'Saving your new password...',
+          });
+          auth.clearPasswordRecovery();
+          freshLoginRef.current = true;
+          notifySuccess('Password changed. You are signed in.');
+        }}
+        onCancel={() => {
+          auth.clearPasswordRecovery();
+          void handleCloudSignOut();
+        }}
       />
     );
   }
@@ -4189,6 +4241,7 @@ function CloudPosApp({
       cloudStaff={cloudStaff}
       onApproveWithStaffPin={workerSession ? approveWithStaffPin : undefined}
       onChangeEmail={() => setShowChangeEmail(true)}
+      onChangePassword={() => setShowChangePassword(true)}
       loginCloudAuth={{
         onWorkerSignedIn: handleWorkerSignedIn,
         enabled: true,
@@ -4240,6 +4293,16 @@ function CloudPosApp({
           Sign in with password instead
         </button>
       }
+    />
+    <ChangePasswordDialog
+      isOpen={showChangePassword}
+      email={workspace.user.email || auth.user.email || ''}
+      onSendCode={() => auth.requestReauthentication()}
+      onChange={async (password, code) => {
+        await auth.changePasswordWithCode(password, code);
+        notifySuccess('Password changed');
+      }}
+      onClose={() => setShowChangePassword(false)}
     />
     <ChangeEmailDialog
       isOpen={showChangeEmail}
