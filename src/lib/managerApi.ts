@@ -86,6 +86,7 @@ export interface ManagerWorkspaceDto {
   staffByStore?: Record<string, StaffMemberDto[]>;
   deviceTrusted?: boolean;
   deviceVerificationRequired?: boolean;
+  managerAvatarKey?: string | null;
 }
 
 export interface StaffMemberDto {
@@ -101,6 +102,7 @@ export interface StaffMemberDto {
   updatedAt: string;
   pinConfigured?: boolean;
   lockedUntil?: string | null;
+  avatarKey?: string | null;
 }
 
 export interface OnboardingRecoveryDto {
@@ -350,6 +352,7 @@ export async function fetchManagerWorkspace(
       ? { staffByStore: data.staffByStore }
       : {}),
     ...(typeof data.deviceTrusted === 'boolean' ? { deviceTrusted: data.deviceTrusted } : {}),
+    managerAvatarKey: typeof data.managerAvatarKey === 'string' ? data.managerAvatarKey : null,
     ...(typeof data.deviceVerificationRequired === 'boolean'
       ? { deviceVerificationRequired: data.deviceVerificationRequired }
       : {}),
@@ -611,4 +614,12 @@ export async function discardUnregisteredGoogleLogin(): Promise<void> {
   } catch {
     // Best effort: the user is signed out either way.
   }
+}
+
+export async function setManagerAvatar(avatarKey: string): Promise<string> {
+  const data = await requestManagerApi<{ ok: true; avatarKey: string }>('/api/manager/account/avatar', {
+    method: 'POST',
+    body: { avatarKey },
+  });
+  return data.avatarKey;
 }

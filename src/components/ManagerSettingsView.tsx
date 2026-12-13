@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { AvatarIcon, avatarLabel } from './Avatars';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -82,6 +83,8 @@ interface ManagerSettingsViewProps {
   onChangeEmail?: () => void;
   /** Live site: change password with an emailed security code. */
   onChangePassword?: () => void;
+  managerAvatarKey?: string | null;
+  onChangeAvatar?: () => void;
   onResetDemoData: () => void;
   onDeleteStore?: (storeId: string) => void;
 }
@@ -208,6 +211,8 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
   onUpdateManagerProfile,
   onChangeEmail,
   onChangePassword,
+  managerAvatarKey,
+  onChangeAvatar,
   onAddBranchToStore,
   onOpenLocalPreview,
   onResetDemoData,
@@ -1132,6 +1137,28 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
               </button>
             </div>
           </form>
+        )}
+
+        {/* Profile icon (live site) */}
+        {onChangeAvatar && (
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <AvatarIcon avatarKey={managerAvatarKey} name={manager.fullName} size={40} />
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[#A1A1A6]">Profile icon</p>
+                <p className="text-sm text-white truncate">
+                  {managerAvatarKey ? avatarLabel(managerAvatarKey) : 'Not chosen yet'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onChangeAvatar}
+              className="rounded-xl border border-white/[0.14] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+            >
+              Change Icon
+            </button>
+          </div>
         )}
 
         {/* Manager Email */}

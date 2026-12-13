@@ -51,6 +51,7 @@ const ACTIONS = [
   'device-revoke',
   'email-sync',
   'discard-unregistered',
+  'avatar',
   'staff-list',
   'staff-create',
   'staff-update',
@@ -189,6 +190,21 @@ export default withApiHandler(
     }
 
     // Everything below requires an approved device (when enforcement is on).
+    if (action === 'avatar') {
+      await requireTrustedManagerDevice(identity, req);
+      const body = requirePlainObject(readJsonBody(req, { maxBytes: 256 }));
+      const avatarKey = typeof body.avatarKey === 'string' ? body.avatarKey : '';
+      if (!/^(m[1-3]|w[1-5]|g:[0-9]{1,6})$/.test(avatarKey)) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'Pick one of the icons.');
+      }
+      const result = await callSlice2<{ avatarKey: string }>('slice2_set_manager_avatar', {
+        p_manager_id: identity.id,
+        p_avatar_key: avatarKey,
+      });
+      res.status(200).json({ ok: true, avatarKey: result.avatarKey });
+      return;
+    }
+
     await requireTrustedManagerDevice(identity, req);
 
     if (action === 'devices') {

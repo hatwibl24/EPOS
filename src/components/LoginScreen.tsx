@@ -12,6 +12,7 @@ import {
 } from '../lib/terminalApi';
 import { BrandMark } from './BrandMark';
 import { ForgotPasswordPanel } from './AccountSecurityScreens';
+import { AvatarIcon } from './Avatars';
 
 type LoginRoleTab = 'worker' | 'manager';
 
@@ -25,6 +26,7 @@ interface BranchStaffEntry {
   assistant: AssistantManager | null;
   /** Live site: database id of the staff member. */
   workerId?: string;
+  avatarKey?: string | null;
 }
 
 const TERMINAL_SHOP_KEY = 'pos_terminal_shop_v1';
@@ -381,6 +383,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           worker: null,
           assistant: null,
           workerId: s.workerId,
+          avatarKey: s.avatarKey ?? null,
         }));
         if (staff.length === 0) {
           setWorkerError('No staff are registered at this shop yet. Ask your manager to add you.');
@@ -909,16 +912,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                     onClick={() => setSelectedStaffKey(entry.key)}
                     className="w-full h-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] hover:border-[#0A84FF]/60 active:scale-[0.98] disabled:opacity-45 disabled:hover:border-white/[0.06] disabled:active:scale-100 px-3 py-3.5 flex flex-col items-center text-center gap-2 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0A84FF]"
                   >
-                    <span
-                      aria-hidden="true"
-                      className={`h-11 w-11 rounded-full flex items-center justify-center text-sm font-display font-semibold ${
-                        entry.roleLabel === 'Assistant Manager'
-                          ? 'bg-[#0A84FF]/15 text-[#0A84FF]'
-                          : 'bg-[#2C2C2E] text-white'
-                      }`}
-                    >
-                      {getInitials(entry.fullName)}
-                    </span>
+                    {entry.avatarKey ? (
+                      <AvatarIcon avatarKey={entry.avatarKey} name={entry.fullName} size={44} />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className={`h-11 w-11 rounded-full flex items-center justify-center text-sm font-display font-semibold ${
+                          entry.roleLabel === 'Assistant Manager'
+                            ? 'bg-[#0A84FF]/15 text-[#0A84FF]'
+                            : 'bg-[#2C2C2E] text-white'
+                        }`}
+                      >
+                        {getInitials(entry.fullName)}
+                      </span>
+                    )}
                     <span className="w-full min-w-0">
                       <span className="block text-sm font-semibold text-white truncate">
                         {entry.fullName}
@@ -1129,6 +1136,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             : ''
         }
         avatarText={selectedStaff ? getInitials(selectedStaff.fullName) : undefined}
+        avatar={
+          selectedStaff?.avatarKey ? (
+            <AvatarIcon avatarKey={selectedStaff.avatarKey} name={selectedStaff.fullName} size={56} />
+          ) : undefined
+        }
         onValidatePin={serverWorkerMode ? validateServerStaffPin : validateStaffPin}
         onClose={() => setSelectedStaffKey(null)}
       />

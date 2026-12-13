@@ -23,6 +23,7 @@ import {
   SetNewPasswordScreen,
 } from './components/AccountSecurityScreens';
 import { PinModal } from './components/PinModal';
+import { AvatarIcon, AvatarPicker, MANAGER_AVATARS } from './components/Avatars';
 import { getInitials } from './components/LoginScreen';
 import { clearCloudSignupDraft } from './components/ManagerSetupScreen';
 import { useAuth } from './contexts/AuthContext';
@@ -76,6 +77,7 @@ import {
   updateStaffMember,
   verifyDeviceCode,
   discardUnregisteredGoogleLogin,
+  setManagerAvatar,
   type StaffMemberDto,
   type BranchDto,
   type CreateBranchPayload,
@@ -91,6 +93,8 @@ import {
 import {
   approveWithPin,
   clearWorkerSession,
+  fetchWorkerAvatarOptions,
+  setWorkerAvatar,
   fetchWorkerSession,
   loadWorkerSession,
   saveWorkerSession,
@@ -600,6 +604,8 @@ interface PosWorkspaceShellProps {
   >;
   onChangeEmail?: () => void;
   onChangePassword?: () => void;
+  managerAvatarKey?: string | null;
+  onChangeAvatar?: () => void;
 }
 
 function PosWorkspaceShell({
@@ -645,6 +651,8 @@ function PosWorkspaceShell({
   onApproveWithStaffPin,
   onChangeEmail,
   onChangePassword,
+  managerAvatarKey,
+  onChangeAvatar,
 }: PosWorkspaceShellProps) {
   const activeStore = stores.find((s) => s.id === activeStoreId) ?? stores[0];
   const activeBranch =
@@ -2591,6 +2599,8 @@ function PosWorkspaceShell({
         onAssignAssistantManagers={cloudStaff?.assignAssistants ?? handleAssignAssistantManagers}
         onChangeEmail={onChangeEmail}
         onChangePassword={onChangePassword}
+        managerAvatarKey={managerAvatarKey}
+        onChangeAvatar={onChangeAvatar}
         onUpdateStoreTarget={handleUpdateStoreTarget}
         onVerifyAuthorizerPin={verifyAuthorizerPin}
         onResolveApprovalRequest={handleResolveApprovalRequest}
@@ -3603,6 +3613,9 @@ function CloudPosApp({
   const [resetInProgress, setResetInProgress] = useState(false);
   const [noAccountEmail, setNoAccountEmail] = useState<string | null>(null);
   const [checkingGoogleSignIn, setCheckingGoogleSignIn] = useState(false);
+  const [workerAvatarOptions, setWorkerAvatarOptions] = useState<string[] | null>(null);
+  const [managerAvatarDismissed, setManagerAvatarDismissed] = useState(false);
+  const [showManagerAvatarPicker, setShowManagerAvatarPicker] = useState(false);
   const freshLoginRef = useRef(LOADED_FROM_AUTH_CALLBACK);
   const sawSignedOutRef = useRef(false);
   const lockEvaluatedRef = useRef<string | null>(null);
@@ -3916,6 +3929,55 @@ function CloudPosApp({
     [runStaffAction, mappedWorkspace]
   );
 
+  // First sign-in (or no icon yet): the worker picks a profile icon.
+  const workerNeedsAvatar = Boolean(
+    workerSession && !workerLocked && !workerSession.session.worker?.avatarKey
+  );
+  useEffect(() => {
+    if (!workerNeedsAvatar || !workerSession || workerAvatarOptions) return;
+    let cancelled = false;
+    fetchWorkerAvatarOptions(workerSession.token)
+      .then((options) => {
+        if (!cancelled && options.length > 0) setWorkerAvatarOptions(options);
+      })
+      .catch(() => {
+        // Offline: ask again next time.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workerNeedsAvatar, workerSession, workerAvatarOptions]);
+
+  const workerAvatarPicker =
+    workerNeedsAvatar && workerSession && workerAvatarOptions ? (
+      <AvatarPicker
+        title={`Hi ${workerSession.session.worker?.fullName.split(' ')[0] ?? ''}, pick your icon`}
+        subtitle="It shows next to your name when you sign in."
+        options={workerAvatarOptions}
+        onConfirm={async (key) => {
+          try {
+            const saved = await setWorkerAvatar(workerSession.token, key);
+            const current = loadWorkerSession() ?? workerSession;
+            const next: StoredWorkerSession = {
+              ...current,
+              session: {
+                ...current.session,
+                worker: current.session.worker ? { ...current.session.worker, avatarKey: saved } : current.session.worker,
+              },
+            };
+            saveWorkerSession(next);
+            setWorkerSession(next);
+            setWorkerAvatarOptions(null);
+          } catch (err) {
+            // Someone just took that icon: refresh the choices.
+            const fresh = await fetchWorkerAvatarOptions(workerSession.token).catch(() => null);
+            if (fresh && fresh.length > 0) setWorkerAvatarOptions(fresh);
+            throw err;
+          }
+        }}
+      />
+    ) : null;
+
   const workerLockOverlay =
     workerSession && workerLocked ? (
       <PinModal
@@ -3926,6 +3988,11 @@ function CloudPosApp({
           workerSession.session.worker?.role === 'assistant_manager' ? 'Assistant Manager' : 'Cashier'
         } · ${workerSession.session.branch?.name ?? ''}`}
         avatarText={getInitials(workerSession.session.worker?.fullName ?? 'S')}
+        avatar={
+          workerSession.session.worker?.avatarKey ? (
+            <AvatarIcon avatarKey={workerSession.session.worker.avatarKey} size={56} />
+          ) : undefined
+        }
         onValidatePin={validateWorkerUnlock}
         onClose={() => {}}
         footer={
@@ -3996,6 +4063,7 @@ function CloudPosApp({
             onApproveWithStaffPin={approveWithStaffPin}
           />
           {workerLockOverlay}
+          {workerAvatarPicker}
         </>
       );
     }
@@ -4290,6 +4358,8 @@ function CloudPosApp({
       onApproveWithStaffPin={workerSession ? approveWithStaffPin : undefined}
       onChangeEmail={() => setShowChangeEmail(true)}
       onChangePassword={() => setShowChangePassword(true)}
+      managerAvatarKey={workspace.managerAvatarKey ?? null}
+      onChangeAvatar={() => setShowManagerAvatarPicker(true)}
       loginCloudAuth={{
         onWorkerSignedIn: handleWorkerSignedIn,
         enabled: true,
@@ -4318,12 +4388,39 @@ function CloudPosApp({
       onUpdateManagerSecurityCloud={handleCloudUpdateManagerSecurity}
     />
     {workerLockOverlay}
+    {workerAvatarPicker}
+    {(showManagerAvatarPicker ||
+      (!managerAvatarDismissed &&
+        !managerLocked &&
+        screen === 'manager' &&
+        workspace.pinConfigured &&
+        !workspace.managerAvatarKey)) && (
+      <AvatarPicker
+        title="Pick your profile icon"
+        subtitle="Managers choose one of these three."
+        options={[...MANAGER_AVATARS]}
+        confirmLabel="Use this icon"
+        onConfirm={async (key) => {
+          const saved = await setManagerAvatar(key);
+          setWorkspace((prev) => (prev ? { ...prev, managerAvatarKey: saved } : prev));
+          setShowManagerAvatarPicker(false);
+          setManagerAvatarDismissed(true);
+        }}
+        onCancel={() => {
+          setShowManagerAvatarPicker(false);
+          setManagerAvatarDismissed(true);
+        }}
+      />
+    )}
     <PinModal
       isOpen={managerLocked && !workerLocked && screen !== 'lock'}
       hideClose
       title={workspace.profile?.displayName || 'Manager'}
       subtitle="Enter your Manager PIN to continue"
       avatarText={getInitials(workspace.profile?.displayName || auth.user.email || 'M')}
+      avatar={
+        workspace.managerAvatarKey ? <AvatarIcon avatarKey={workspace.managerAvatarKey} size={56} /> : undefined
+      }
       onValidatePin={async (pin) => {
         const result = await handleCloudVerifyManagerPin(pin);
         if (!result.ok) return { ok: false, error: result.error };

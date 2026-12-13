@@ -19,6 +19,7 @@ export interface TerminalStaff {
   fullName: string;
   role: 'cashier' | 'assistant_manager';
   status: 'active' | 'suspended';
+  avatarKey?: string | null;
 }
 
 export type TerminalLookupResult =
@@ -31,7 +32,7 @@ export interface WorkerSessionInfo {
   sessionId?: string;
   expiresAt?: string;
   businessId?: string;
-  worker?: { id: string; fullName: string; role: 'cashier' | 'assistant_manager' };
+  worker?: { id: string; fullName: string; role: 'cashier' | 'assistant_manager'; avatarKey?: string | null };
   branch?: { id: string; name: string; location: string };
   store?: { id: string; storeName: string; currency: string; inactivityLockMinutes: number };
 }
@@ -190,4 +191,19 @@ export async function approveWithPin(
     { method: 'POST', body: { pin }, sessionToken: token }
   );
   return data.approver;
+}
+
+/** Icons this worker may choose (free presets, or generated when all 5 are taken). */
+export async function fetchWorkerAvatarOptions(token: string): Promise<string[]> {
+  const data = await call<{ ok: true; options: string[] }>('/api/terminal/avatar-options', { sessionToken: token });
+  return data.options ?? [];
+}
+
+export async function setWorkerAvatar(token: string, avatarKey: string): Promise<string> {
+  const data = await call<{ ok: true; avatarKey: string }>('/api/terminal/avatar', {
+    method: 'POST',
+    body: { avatarKey },
+    sessionToken: token,
+  });
+  return data.avatarKey;
 }

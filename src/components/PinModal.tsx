@@ -7,6 +7,8 @@ interface PinModalProps {
   subtitle: string;
   /** Optional initials or short label shown in a round avatar above the title. */
   avatarText?: string;
+  /** Profile icon shown instead of the initials circle. */
+  avatar?: React.ReactNode;
   /** Extra actions under the keypad, e.g. "Switch worker" or "Use password instead". */
   footer?: React.ReactNode;
   /** Lock screens cannot be dismissed. */
@@ -31,6 +33,7 @@ export const PinModal: React.FC<PinModalProps> = ({
   title,
   subtitle,
   avatarText,
+  avatar,
   footer,
   hideClose = false,
   onValidatePin,
@@ -219,7 +222,11 @@ export const PinModal: React.FC<PinModalProps> = ({
             </button>
           )}
 
-          {avatarText && (
+          {avatar ? (
+            <div className="mx-auto mb-3 flex justify-center" aria-hidden="true">
+              {avatar}
+            </div>
+          ) : avatarText && (
             <div
               aria-hidden="true"
               data-preserve-white

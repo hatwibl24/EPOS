@@ -58,11 +58,16 @@ export default withApiHandler(
       })
     );
 
+    const managerAvatar = await callSlice2<{ avatarKey: string | null } | null>('slice2_get_manager_avatar', {
+      p_manager_id: user.id,
+    }).catch(() => null);
+
     res.status(200).json({
       ok: true,
       user,
       ...workspace,
       staffByStore,
+      managerAvatarKey: managerAvatar?.avatarKey ?? null,
       deviceTrusted,
       deviceVerificationRequired: isDeviceVerificationRequired(),
     });

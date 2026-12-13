@@ -30,13 +30,28 @@ import { readJsonBody, requirePlainObject, validateUuid } from '../_lib/validati
  *      assistant manager of the same branch or the store's manager
  */
 
-const ACTIONS = ['lookup', 'signin', 'session', 'unlock', 'signout', 'approve'] as const;
+const ACTIONS = ['lookup', 'signin', 'session', 'unlock', 'signout', 'approve', 'avatar-options', 'avatar'] as const;
+
+const WORKER_PRESETS = ['w1', 'w2', 'w3', 'w4', 'w5'];
+
+/** Free presets for this store, or fresh generated icons when all 5 are taken. */
+function workerAvatarOptions(taken: string[]): string[] {
+  const used = new Set(taken);
+  const free = WORKER_PRESETS.filter((k) => !used.has(k));
+  if (free.length > 0) return free;
+  const out: string[] = [];
+  for (let n = 1; out.length < 5 && n < 1_000_000; n++) {
+    if (!used.has(`g:${n}`)) out.push(`g:${n}`);
+  }
+  return out;
+}
 
 interface StaffEntry {
   workerId: string;
   fullName: string;
   role: 'cashier' | 'assistant_manager';
   status: 'active' | 'suspended';
+  avatarKey?: string | null;
 }
 
 interface SessionJson {
@@ -191,6 +206,19 @@ export default withApiHandler(
     const method = (req.method ?? 'GET').toUpperCase();
     const caller = clientFingerprint(req);
 
+    if (action === 'avatar-options') {
+      if (method !== 'GET') throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Use GET.');
+      const session = await callSlice2<SessionJson & { store?: { id: string } }>('slice2_get_worker_session', {
+        p_token_hash: readWorkerSessionHash(req),
+      });
+      if (!session?.valid || !session.store) {
+        throw new ApiError(401, 'WORKER_SESSION_ENDED', 'Your session has ended. Sign in again.');
+      }
+      const taken = (await callSlice2<string[]>('slice2_taken_worker_avatars', { p_store_id: session.store.id })) ?? [];
+      res.status(200).json({ ok: true, options: workerAvatarOptions(taken) });
+      return;
+    }
+
     if (action === 'session') {
       if (method !== 'GET') throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Use GET.');
       const session = await callSlice2<SessionJson>('slice2_get_worker_session', {
@@ -255,6 +283,25 @@ export default withApiHandler(
         p_ttl_seconds: WORKER_PIN_POLICY.sessionTtlSeconds,
       });
       res.status(200).json({ ok: true, token, session });
+      return;
+    }
+
+    if (action === 'avatar') {
+      const avatarKey = typeof body.avatarKey === 'string' ? body.avatarKey : '';
+      if (!/^(w[1-5]|g:[0-9]{1,6})$/.test(avatarKey)) {
+        throw new ApiError(400, 'VALIDATION_ERROR', 'Pick one of the icons.');
+      }
+      const session = await callSlice2<SessionJson>('slice2_get_worker_session', {
+        p_token_hash: readWorkerSessionHash(req),
+      });
+      if (!session?.valid || !session.worker) {
+        throw new ApiError(401, 'WORKER_SESSION_ENDED', 'Your session has ended. Sign in again.');
+      }
+      const result = await callSlice2<{ avatarKey: string }>('slice2_set_worker_avatar', {
+        p_worker_id: session.worker.id,
+        p_avatar_key: avatarKey,
+      });
+      res.status(200).json({ ok: true, avatarKey: result.avatarKey });
       return;
     }
 

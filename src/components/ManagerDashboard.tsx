@@ -169,6 +169,8 @@ interface ManagerDashboardProps {
   onOpenLocalPreview?: () => void;
   onChangeEmail?: () => void;
   onChangePassword?: () => void;
+  managerAvatarKey?: string | null;
+  onChangeAvatar?: () => void;
   onUpdateStoreHardwareSetup?: (
     storeId: string,
     patch: {
@@ -287,6 +289,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   onOpenLocalPreview,
   onChangeEmail,
   onChangePassword,
+  managerAvatarKey,
+  onChangeAvatar,
   onUpdateStoreHardwareSetup,
   onRegisterNewStore,
   onAssignAssistantManagers,
@@ -4010,6 +4014,8 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             onOpenLocalPreview={onOpenLocalPreview}
             onChangeEmail={onChangeEmail}
             onChangePassword={onChangePassword}
+            managerAvatarKey={managerAvatarKey}
+            onChangeAvatar={onChangeAvatar}
             onResetDemoData={onResetDemoData}
             onDeleteStore={onDeleteStore}
           />
