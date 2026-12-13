@@ -134,6 +134,10 @@ export interface LoginScreenCloudAuth {
   /** "Forgot password?": email a reset code, then reset with code + new password. */
   onRequestPasswordReset?: (email: string) => Promise<void>;
   onResetPasswordWithCode?: (email: string, code: string, newPassword: string) => Promise<void>;
+  /** "Sign in with Google" found no EPOS account for this Google email. */
+  noAccountEmail?: string | null;
+  onRegisterWithGoogle?: () => Promise<void>;
+  onDismissNoAccount?: () => void;
 }
 
 interface LoginScreenProps {
@@ -162,6 +166,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [roleTab, setRoleTab] = useState<LoginRoleTab>(() =>
     isCloudLoginMode ? 'manager' : initialTab
   );
+  useEffect(() => {
+    if (cloudAuth?.noAccountEmail) setRoleTab('manager');
+  }, [cloudAuth?.noAccountEmail]);
   const [deviceUnlockMode, setDeviceUnlockMode] = useState<'pin' | 'password'>(
     () => (cloudAuth?.managerPinConfigured ? 'pin' : 'password')
   );
@@ -704,6 +711,44 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             onReset={cloudAuth.onResetPasswordWithCode}
             onBack={() => setShowForgotPassword(false)}
           />
+        ) : roleTab === 'manager' && isCloudLoginMode && cloudAuth?.noAccountEmail ? (
+          <div className="space-y-3.5" role="alert">
+            <div className="rounded-2xl bg-[#1C1C1E] border border-[#FF9F0A]/40 px-4 py-3.5 space-y-1">
+              <p className="text-sm font-semibold text-white">No EPOS account found</p>
+              <p className="text-xs text-[#A1A1A6]">
+                There is no store registered with{' '}
+                <span className="text-white break-all">{cloudAuth.noAccountEmail}</span>. Register your
+                store to create one, or sign in with the account you registered with.
+              </p>
+            </div>
+            {cloudAuth.onRegisterWithGoogle && (
+              <button
+                type="button"
+                disabled={cloudBusy}
+                onClick={async () => {
+                  setCloudBusy(true);
+                  try {
+                    await cloudAuth.onRegisterWithGoogle?.();
+                  } catch (error) {
+                    setMgrError(error instanceof Error ? error.message : 'Unable to start Google sign-up.');
+                  } finally {
+                    setCloudBusy(false);
+                  }
+                }}
+                className="w-full rounded-full bg-[#0A84FF] hover:bg-[#0077ED] disabled:opacity-60 py-3 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
+              >
+                Register your store with Google
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => cloudAuth.onDismissNoAccount?.()}
+              className="w-full rounded-full bg-[#1C1C1E] hover:bg-[#252528] border border-white/[0.06] py-3 px-5 text-sm font-semibold text-white transition-colors"
+            >
+              Use a different account
+            </button>
+            {mgrError && <p className="text-xs font-medium text-[#FF453A]">{mgrError}</p>}
+          </div>
         ) : roleTab === 'manager' ? (
           <form onSubmit={handleManagerContinue} className="space-y-3.5 sm:space-y-4">
             <div>
@@ -957,7 +1002,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </form>
         )}
 
-        {roleTab === 'manager' && !isDeviceMode && !showForgotPassword && (
+        {roleTab === 'manager' && !isDeviceMode && !showForgotPassword && !cloudAuth?.noAccountEmail && (
           <>
             {/* Divider + real Google Sign-In (cloud only, managers) */}
             {isCloudLoginMode && (

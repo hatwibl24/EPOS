@@ -33,6 +33,8 @@ import { readJsonBody, requirePlainObject, validateUuid } from '../../_lib/valid
  *   POST device-revoke {deviceId}
  * Email
  *   POST email-sync               -> copy the email Supabase Auth confirmed
+ *   POST discard-unregistered     -> "Sign in with Google" with no EPOS account:
+ *                                    delete the empty login Google just created
  * Staff
  *   GET  staff-list?storeId=
  *   POST staff-create {branchId, fullName, role, contact?, pin}
@@ -48,6 +50,7 @@ const ACTIONS = [
   'devices',
   'device-revoke',
   'email-sync',
+  'discard-unregistered',
   'staff-list',
   'staff-create',
   'staff-update',
@@ -151,6 +154,37 @@ export default withApiHandler(
       }
       await trustManagerDevice(identity, req, cleanDeviceLabel(body.deviceLabel));
       res.status(200).json({ ok: true, trusted: true });
+      return;
+    }
+
+    if (action === 'discard-unregistered') {
+      // Only deletes a login that is Google-only, brand new (< 1 hour) and has
+      // no manager profile: i.e. the account Supabase auto-created when someone
+      // without an EPOS account pressed "Sign in with Google".
+      const admin = createSupabaseAdminClient();
+      const { data: profile } = await admin.from('managers').select('id').eq('id', identity.id).maybeSingle();
+      if (profile) {
+        res.status(200).json({ ok: true, deleted: false, reason: 'has_account' });
+        return;
+      }
+      const { data, error } = await admin.auth.admin.getUserById(identity.id);
+      const user = data?.user;
+      const providers = Array.isArray(user?.app_metadata?.providers)
+        ? (user.app_metadata.providers as unknown[]).filter((p): p is string => typeof p === 'string')
+        : [];
+      const createdAt = user?.created_at ? Date.parse(user.created_at) : Number.NaN;
+      const isFreshGoogleOnly =
+        !error &&
+        providers.length > 0 &&
+        providers.every((p) => p === 'google') &&
+        Number.isFinite(createdAt) &&
+        Date.now() - createdAt < 60 * 60 * 1000;
+      if (!isFreshGoogleOnly) {
+        res.status(200).json({ ok: true, deleted: false, reason: 'not_fresh_google' });
+        return;
+      }
+      const { error: delError } = await admin.auth.admin.deleteUser(identity.id);
+      res.status(200).json({ ok: true, deleted: !delError });
       return;
     }
 

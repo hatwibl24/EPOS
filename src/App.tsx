@@ -75,13 +75,19 @@ import {
   syncManagerEmail,
   updateStaffMember,
   verifyDeviceCode,
+  discardUnregisteredGoogleLogin,
   type StaffMemberDto,
   type BranchDto,
   type CreateBranchPayload,
   type ManagerWorkspaceDto,
   type OnboardingRecoveryDto,
 } from './lib/managerApi';
-import { isManagerEmailVerified } from './lib/supabaseAuthService';
+import {
+  clearGoogleIntent,
+  isManagerEmailVerified,
+  readGoogleIntent,
+  setGoogleIntent,
+} from './lib/supabaseAuthService';
 import {
   approveWithPin,
   clearWorkerSession,
@@ -3595,6 +3601,8 @@ function CloudPosApp({
   const [showChangeEmail, setShowChangeEmail] = useState(false);
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [resetInProgress, setResetInProgress] = useState(false);
+  const [noAccountEmail, setNoAccountEmail] = useState<string | null>(null);
+  const [checkingGoogleSignIn, setCheckingGoogleSignIn] = useState(false);
   const freshLoginRef = useRef(LOADED_FROM_AUTH_CALLBACK);
   const sawSignedOutRef = useRef(false);
   const lockEvaluatedRef = useRef<string | null>(null);
@@ -3803,6 +3811,28 @@ function CloudPosApp({
     });
   }, [workspaceError, loadWorkspace]);
 
+  // "Sign in with Google" but this Google email has no EPOS account.
+  useEffect(() => {
+    if (!workspace || !activeUserId) return;
+    const intent = readGoogleIntent();
+    if (!intent) return;
+    clearGoogleIntent();
+    if (intent !== 'signin' || workspace.profile) return;
+    const email = workspace.user.email || auth.user?.email || '';
+    setCheckingGoogleSignIn(true);
+    void (async () => {
+      await discardUnregisteredGoogleLogin();
+      try {
+        await auth.signOut();
+      } catch {
+        // already signed out locally
+      }
+      setNoAccountEmail(email);
+      setCloudAuthScreen('lock');
+      setCheckingGoogleSignIn(false);
+    })();
+  }, [workspace, activeUserId, auth]);
+
   const runStaffAction = useCallback(
     async (label: string, task: () => Promise<void>, success?: string) => {
       try {
@@ -3935,7 +3965,10 @@ function CloudPosApp({
               };
             },
             onResendVerification: handleResendVerification,
-            onGoogleSignUp: () => auth.signInWithGoogle(),
+            onGoogleSignUp: () => {
+              setGoogleIntent('signup');
+              return auth.signInWithGoogle();
+            },
             onVerifyEmailCode: async (email, code) => {
               await withLoading(() => auth.verifyEmailCode(email, code, 'email'), {
                 mode: 'blocking',
@@ -3976,6 +4009,13 @@ function CloudPosApp({
           isAuthenticated: false,
           initialEmail: lastAttemptedEmail,
           onWorkerSignedIn: handleWorkerSignedIn,
+          noAccountEmail,
+          onDismissNoAccount: () => setNoAccountEmail(null),
+          onRegisterWithGoogle: async () => {
+            setNoAccountEmail(null);
+            setGoogleIntent('signup');
+            await auth.signInWithGoogle();
+          },
           onRequestPasswordReset: async (email) => {
             await withLoading(() => auth.requestPasswordReset(email), {
               mode: 'bar',
@@ -4006,7 +4046,11 @@ function CloudPosApp({
               { mode: 'blocking', label: 'Signing in...' }
             );
           },
-          onGoogleSignIn: () => auth.signInWithGoogle(),
+          onGoogleSignIn: () => {
+            setNoAccountEmail(null);
+            setGoogleIntent('signin');
+            return auth.signInWithGoogle();
+          },
           onResendVerification: handleResendVerification,
           onOpenLocalPreview,
         }}
@@ -4138,6 +4182,10 @@ function CloudPosApp({
       );
     }
 
+    return <div className="min-h-dvh bg-black text-[#F5F5F7]" />;
+  }
+
+  if (checkingGoogleSignIn || (readGoogleIntent() === 'signin' && !workspace.profile)) {
     return <div className="min-h-dvh bg-black text-[#F5F5F7]" />;
   }
 

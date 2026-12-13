@@ -592,3 +592,15 @@ export async function setStaffPin(workerId: string, pin: string): Promise<void> 
     body: { workerId, pin },
   });
 }
+
+/** "Sign in with Google" without an EPOS account: remove the empty login Google just created. */
+export async function discardUnregisteredGoogleLogin(): Promise<void> {
+  try {
+    await requestManagerApi<{ ok: true }>('/api/manager/account/discard-unregistered', {
+      method: 'POST',
+      body: {},
+    });
+  } catch {
+    // Best effort: the user is signed out either way.
+  }
+}

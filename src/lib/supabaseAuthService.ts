@@ -293,17 +293,15 @@ export async function signOutManager(): Promise<void> {
   let result: Awaited<ReturnType<typeof client.auth.signOut>>;
   try {
     result = await client.auth.signOut({ scope: 'global' });
-  } catch (error) {
-    throw mapSupabaseAuthError(
-      error,
-      'Unable to sign out right now. Check your connection and retry.'
-    );
+  } catch {
+    result = { error: new Error('global sign-out failed') } as typeof result;
   }
   if (result.error) {
-    throw mapSupabaseAuthError(
-      result.error,
-      'Unable to sign out cleanly. Please retry.'
-    );
+    // Account already removed or server unreachable: still end the session on this device.
+    const local = await client.auth.signOut({ scope: 'local' });
+    if (local.error) {
+      throw mapSupabaseAuthError(local.error, 'Unable to sign out cleanly. Please retry.');
+    }
   }
 }
 
@@ -488,5 +486,35 @@ export async function changeManagerPasswordWithCode(password: string, rawCode: s
       throw new Error('Choose a password different from your current one.');
     }
     throw mapSupabaseAuthError(error, 'Unable to change your password. Please try again.');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Google: remember whether the person pressed "sign in" or "sign up"
+// ---------------------------------------------------------------------------
+const GOOGLE_INTENT_KEY = 'pos_google_intent_v1';
+
+export function setGoogleIntent(intent: 'signin' | 'signup'): void {
+  try {
+    sessionStorage.setItem(GOOGLE_INTENT_KEY, intent);
+  } catch {
+    // ignore
+  }
+}
+
+export function readGoogleIntent(): 'signin' | 'signup' | null {
+  try {
+    const v = sessionStorage.getItem(GOOGLE_INTENT_KEY);
+    return v === 'signin' || v === 'signup' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function clearGoogleIntent(): void {
+  try {
+    sessionStorage.removeItem(GOOGLE_INTENT_KEY);
+  } catch {
+    // ignore
   }
 }
