@@ -345,6 +345,14 @@ export async function fetchManagerWorkspace(
     branches: data.branches,
     onboardingComplete: data.onboardingComplete,
     pinConfigured: Boolean(data.pinConfigured),
+    // Slice 2 fields: without these, staff from the database never reach the app.
+    ...(data.staffByStore && typeof data.staffByStore === 'object'
+      ? { staffByStore: data.staffByStore }
+      : {}),
+    ...(typeof data.deviceTrusted === 'boolean' ? { deviceTrusted: data.deviceTrusted } : {}),
+    ...(typeof data.deviceVerificationRequired === 'boolean'
+      ? { deviceVerificationRequired: data.deviceVerificationRequired }
+      : {}),
   };
 }
 
