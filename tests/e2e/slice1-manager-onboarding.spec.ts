@@ -2870,18 +2870,18 @@ test.describe('Stage 4 – Slice 1: Section 4 – Restored Original POS UI Cloud
     await page.getByRole('button', { name: 'Close void or refund dialog' }).click();
     await page.getByRole('button', { name: 'Back to Dashboard' }).click();
 
-    // 7. Explicit local demo preview shows non-authoritative notice & returns cleanly.
+    // 7. The live (cloud) app never offers the browser-only demo workspace.
     await page.getByRole('button', { name: 'Settings' }).last().click();
-    await page.getByRole('button', { name: 'Open local demo workspace' }).click();
-    await expect(page.getByTestId('local-preview-banner')).toBeVisible();
-    expect(
-      await page.evaluate(() => document.documentElement.dataset.workspaceAuthority)
-    ).toBe('local-non-authoritative');
-    await page.getByRole('button', { name: 'Return to Manager Account' }).click();
-    await expect(page.getByText('Grace N. Mukasa').first()).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Open local demo workspace' })).toHaveCount(0);
 
-    // 8. Global sign out clears session & returns to original LoginScreen.
+    // 8. Sign Out locks the device for staff (manager stays signed in);
+    //    "Sign out of this device" on the Manager tab does the global sign out.
     await page.getByRole('button', { name: 'Sign Out' }).click();
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+    await expect(page.locator('#login-worker-shop')).toBeVisible();
+    expect(logoutCalledGlobally).toBe(false);
+    await page.getByRole('button', { name: 'Manager', exact: true }).click();
+    await page.getByRole('button', { name: 'Sign out of this device' }).click();
     await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
     expect(logoutCalledGlobally).toBe(true);
     await expect(page.getByText('Airport Outlet')).toHaveCount(0);

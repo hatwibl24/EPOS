@@ -279,19 +279,11 @@ function setDeviceLockedForStaff(userId: string, locked: boolean) {
 
 export default function App() {
   const auth = useAuth();
-  const [localPreviewOptIn, setLocalPreviewOptIn] = useState(false);
   const [preferences, setPreferences] = useState<AppPreferences>(() => loadPreferences());
-  const previousCloudUserIdRef = useRef<string | null>(null);
 
-  const cloudUserId = auth.user?.id ?? null;
-  useEffect(() => {
-    if (cloudUserId && previousCloudUserIdRef.current !== cloudUserId) {
-      setLocalPreviewOptIn(false);
-    }
-    previousCloudUserIdRef.current = cloudUserId;
-  }, [cloudUserId]);
-
-  const isCloudAuthoritativeView = auth.isConfigured && !localPreviewOptIn;
+  // With Supabase connected (the live site) the app is always the real cloud workspace.
+  // The browser-only demo workspace exists only when Supabase is not configured (local dev / tests).
+  const isCloudAuthoritativeView = auth.isConfigured;
 
   useEffect(() => {
     document.documentElement.dataset.workspaceAuthority = isCloudAuthoritativeView
@@ -336,11 +328,7 @@ export default function App() {
 
   if (isCloudAuthoritativeView) {
     return (
-      <CloudPosApp
-        preferences={preferences}
-        onChangePreferences={setPreferences}
-        onOpenLocalPreview={() => setLocalPreviewOptIn(true)}
-      />
+      <CloudPosApp preferences={preferences} onChangePreferences={setPreferences} />
     );
   }
 
@@ -348,8 +336,8 @@ export default function App() {
     <LocalPosApp
       preferences={preferences}
       onChangePreferences={setPreferences}
-      showCloudReturnBar={auth.isConfigured && localPreviewOptIn}
-      onReturnToCloud={() => setLocalPreviewOptIn(false)}
+      showCloudReturnBar={false}
+      onReturnToCloud={() => {}}
     />
   );
 }
@@ -2653,7 +2641,7 @@ function CloudPosApp({
 }: {
   preferences: AppPreferences;
   onChangePreferences: React.Dispatch<React.SetStateAction<AppPreferences>>;
-  onOpenLocalPreview: () => void;
+  onOpenLocalPreview?: () => void;
 }) {
   const auth = useAuth();
   const { withLoading, notifySuccess } = useLoading();
