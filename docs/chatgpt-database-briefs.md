@@ -1,5 +1,9 @@
 # Messages for ChatGPT (Supabase database work)
 
+> **Status (2026-12-13):** Claude now has direct Supabase access and has applied prompts 2, 4, 5, 6 and 7 itself
+> (migrations `202612130002`, `202612140001`–`202612140005`, verified by `supabase/verification/slice2_verification.sql`: 22/22 passed).
+> Only **Prompt 3** (Auth settings, SMTP, Google, templates) still needs doing — in the Supabase dashboard. ChatGPT is no longer needed.
+
 Send these **one at a time, in order**. After each one, paste ChatGPT's reply (and any SQL it gives back) to Claude, so the SQL is saved in the repo under `supabase/migrations/`.
 
 Before sending, replace `<YOUR-VERCEL-DOMAIN>` with your live site address.
