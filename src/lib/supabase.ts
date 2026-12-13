@@ -59,15 +59,27 @@ function isDisallowedPrivilegedKey(key: string): boolean {
   return false;
 }
 
-const rawSupabaseUrl = (
-  (import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? ''
-)
-  .trim()
-  .replace(/\/+$/, '');
+/**
+ * Public production project (pos-production). These two values are PUBLIC by
+ * design (they ship to every browser; access is enforced by RLS + the server).
+ * They are only a fallback for production builds, so the live site can never
+ * silently fall back to the offline demo if the Vercel VITE_* variables are
+ * missing. Local dev and tests keep using whatever VITE_* vars are set (or none).
+ */
+const PRODUCTION_PUBLIC_SUPABASE_URL = 'https://hwakghfquonfknmswsxy.supabase.co';
+const PRODUCTION_PUBLIC_PUBLISHABLE_KEY = 'sb_publishable_bhO30sP3Wge4IBQ62HhpVA_VJC-eshF';
 
-const rawPublishableKey = (
+const envSupabaseUrl = ((import.meta.env.VITE_SUPABASE_URL as string | undefined) ?? '').trim();
+const envPublishableKey = (
   (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined) ?? ''
 ).trim();
+
+const rawSupabaseUrl = (
+  envSupabaseUrl || (import.meta.env.PROD ? PRODUCTION_PUBLIC_SUPABASE_URL : '')
+).replace(/\/+$/, '');
+
+const rawPublishableKey =
+  envPublishableKey || (import.meta.env.PROD ? PRODUCTION_PUBLIC_PUBLISHABLE_KEY : '');
 
 const hasValidConfig =
   isValidSupabaseBrowserUrl(rawSupabaseUrl) &&
