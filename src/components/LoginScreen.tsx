@@ -3,6 +3,13 @@ import { ArrowRight, ChevronLeft, Lock, MapPin } from 'lucide-react';
 import { AssistantManager, Branch, StoreWorkspace, Worker } from '../types/pos';
 import { areSameStaffMember } from '../utils/posStoreHelpers';
 import { PinModal } from './PinModal';
+import {
+  lookupTerminal,
+  signInWorker,
+  TerminalApiError,
+  type StoredWorkerSession,
+  type TerminalBranch,
+} from '../lib/terminalApi';
 import { BrandMark } from './BrandMark';
 
 type LoginRoleTab = 'worker' | 'manager';
@@ -15,6 +22,8 @@ interface BranchStaffEntry {
   suspended: boolean;
   worker: Worker | null;
   assistant: AssistantManager | null;
+  /** Live site: database id of the staff member. */
+  workerId?: string;
 }
 
 const TERMINAL_SHOP_KEY = 'pos_terminal_shop_v1';
@@ -116,6 +125,11 @@ export interface LoginScreenCloudAuth {
   deviceAuthProvider?: 'email' | 'google';
   onVerifyManagerPin?: (pin: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   onUnlockManagerDevice?: () => void;
+  /**
+   * Live site: workers sign in through the server (works on any device). Called
+   * once the PIN is accepted and a worker session exists.
+   */
+  onWorkerSignedIn?: (stored: StoredWorkerSession) => void;
 }
 
 interface LoginScreenProps {
@@ -186,8 +200,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     return { store, branch, staff: buildBranchStaff(store, branch) };
   }, [selectedShop, stores]);
 
+  // Live site: shop found on the server
+  const serverWorkerMode = Boolean(cloudAuth?.enabled && cloudAuth.onWorkerSignedIn);
+  const [serverShop, setServerShop] = useState<{
+    branch: TerminalBranch;
+    staff: BranchStaffEntry[];
+  } | null>(null);
+  const [needsManagerName, setNeedsManagerName] = useState(false);
+  const [workerManagerName, setWorkerManagerName] = useState('');
+  const [workerBusy, setWorkerBusy] = useState(false);
+
+  const picker = serverShop
+    ? { branchName: serverShop.branch.branchName, location: serverShop.branch.location, staff: serverShop.staff }
+    : shopContext
+      ? { branchName: shopContext.branch.name, location: shopContext.branch.address, staff: shopContext.staff }
+      : null;
+
   const selectedStaff =
-    shopContext?.staff.find((entry) => entry.key === selectedStaffKey) ?? null;
+    picker?.staff.find((entry) => entry.key === selectedStaffKey) ?? null;
 
   useEffect(() => {
     setRoleTab(initialTab);
@@ -311,8 +341,94 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setMgrError('No manager account matches that email/number and shop name.');
   };
 
+  const handleServerWorkerContinue = async () => {
+    const shop = workerShopName.trim();
+    const location = workerLocation.trim();
+    if (!shop || !location) {
+      setWorkerError('Enter the shop name and location.');
+      return;
+    }
+    if (needsManagerName && !workerManagerName.trim()) {
+      setWorkerError("Enter your manager's full name.");
+      return;
+    }
+    setWorkerError('');
+    setWorkerBusy(true);
+    try {
+      const result = await lookupTerminal({
+        shopName: shop,
+        location,
+        ...(needsManagerName ? { managerName: workerManagerName } : {}),
+      });
+      if (result.status === 'found') {
+        const staff: BranchStaffEntry[] = result.staff.map((s) => ({
+          key: `s-${s.workerId}`,
+          fullName: s.fullName,
+          roleLabel: s.role === 'assistant_manager' ? 'Assistant Manager' : 'Cashier',
+          suspended: s.status === 'suspended',
+          worker: null,
+          assistant: null,
+          workerId: s.workerId,
+        }));
+        if (staff.length === 0) {
+          setWorkerError('No staff are registered at this shop yet. Ask your manager to add you.');
+          return;
+        }
+        saveTerminalShop(result.branch.branchName, result.branch.location);
+        setWorkerShopName(result.branch.branchName);
+        setWorkerLocation(result.branch.location);
+        setSelectedStaffKey(null);
+        setServerShop({ branch: result.branch, staff });
+        return;
+      }
+      if (result.status === 'needs_manager_name') {
+        setNeedsManagerName(true);
+        setWorkerError("More than one shop has this name and location. Enter your manager's full name too.");
+        return;
+      }
+      if (result.status === 'ambiguous') {
+        setWorkerError('Still more than one shop matches. Ask your manager for the exact shop details.');
+        return;
+      }
+      setWorkerError(
+        needsManagerName
+          ? 'No shop matches that name, location and manager. Check the spelling with your manager.'
+          : "This store doesn't exist. Check the shop name and location with your manager."
+      );
+    } catch (err) {
+      setWorkerError(err instanceof Error ? err.message : 'Could not reach the server. Try again.');
+    } finally {
+      setWorkerBusy(false);
+    }
+  };
+
+  const validateServerStaffPin = async (enteredPin: string): Promise<{ ok: boolean; error?: string }> => {
+    if (!serverShop || !selectedStaff?.workerId) return { ok: false, error: 'Pick your name first.' };
+    if (selectedStaff.suspended) return { ok: false, error: 'Account suspended. Contact your manager.' };
+    try {
+      const stored = await signInWorker({
+        branchId: serverShop.branch.branchId,
+        workerId: selectedStaff.workerId,
+        pin: enteredPin,
+      });
+      setSelectedStaffKey(null);
+      setServerShop(null);
+      cloudAuth?.onWorkerSignedIn?.(stored);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof TerminalApiError || err instanceof Error ? err.message : 'Could not sign in.',
+      };
+    }
+  };
+
   const handleWorkerContinue = (e: React.FormEvent) => {
     e.preventDefault();
+    if (serverWorkerMode) {
+      void handleServerWorkerContinue();
+      return;
+    }
     if (isCloudLoginMode) {
       setWorkerError(
         'This device is not set up yet. A manager needs to sign in here first.'
@@ -676,13 +792,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </form>
-        ) : shopContext ? (
+        ) : picker ? (
           <section aria-labelledby="staff-picker-title" className="space-y-3">
             <div className="flex items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={() => {
                   setSelectedShop(null);
+                  setServerShop(null);
                   setSelectedStaffKey(null);
                 }}
                 className="inline-flex items-center gap-1 text-xs font-semibold text-[#0A84FF] hover:text-[#409CFF] transition-colors -ml-1 py-1"
@@ -692,7 +809,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </button>
               <span className="inline-flex items-center gap-1 min-w-0 text-[11px] text-[#86868B]">
                 <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span className="truncate">{shopContext.branch.address}</span>
+                <span className="truncate">{picker.location}</span>
               </span>
             </div>
 
@@ -704,12 +821,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 Who's working?
               </h2>
               <p className="text-xs text-[#86868B] mt-0.5 truncate">
-                {shopContext.branch.name} · tap your name
+                {picker.branchName} · tap your name
               </p>
             </div>
 
             <ul className="grid grid-cols-2 gap-2.5 max-h-[52dvh] overflow-y-auto pr-0.5 -mr-0.5">
-              {shopContext.staff.map((entry) => (
+              {picker.staff.map((entry) => (
                 <li key={entry.key}>
                   <button
                     type="button"
@@ -777,15 +894,35 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               />
             </div>
 
+            {needsManagerName && (
+              <div>
+                <label
+                  htmlFor="login-worker-manager"
+                  className="block text-xs font-semibold text-white mb-1.5"
+                >
+                  Manager's Full Name
+                </label>
+                <input
+                  id="login-worker-manager"
+                  type="text"
+                  value={workerManagerName}
+                  onChange={(e) => setWorkerManagerName(e.target.value)}
+                  placeholder="Sarah Nakato"
+                  className={inputClass}
+                />
+              </div>
+            )}
+
             {workerError && (
-              <p className="text-xs font-medium text-[#FF453A]">{workerError}</p>
+              <p className="text-xs font-medium text-[#FF453A]" role="alert">{workerError}</p>
             )}
 
             <button
               type="submit"
-              className="w-full rounded-full bg-[#0A84FF] hover:bg-[#0077ED] active:scale-[0.99] py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2 mt-1"
+              disabled={workerBusy}
+              className="w-full rounded-full bg-[#0A84FF] hover:bg-[#0077ED] active:scale-[0.99] disabled:opacity-60 py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2 mt-1"
             >
-              <span>Sign in</span>
+              <span>{workerBusy ? 'Finding your shop…' : 'Sign in'}</span>
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </form>
@@ -913,12 +1050,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         isOpen={selectedStaff !== null}
         title={selectedStaff?.fullName ?? ''}
         subtitle={
-          selectedStaff && shopContext
-            ? `${selectedStaff.roleLabel} · ${shopContext.branch.name}`
+          selectedStaff && picker
+            ? `${selectedStaff.roleLabel} · ${picker.branchName}`
             : ''
         }
         avatarText={selectedStaff ? getInitials(selectedStaff.fullName) : undefined}
-        onValidatePin={validateStaffPin}
+        onValidatePin={serverWorkerMode ? validateServerStaffPin : validateStaffPin}
         onClose={() => setSelectedStaffKey(null)}
       />
 

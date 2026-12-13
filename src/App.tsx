@@ -15,6 +15,14 @@ import {
   type ManagerSetupCloudMeta,
   type ManagerSignupPayload,
 } from './components/ManagerSetupScreen';
+import {
+  ChangeEmailDialog,
+  DeviceVerificationScreen,
+  SetManagerPinScreen,
+} from './components/AccountSecurityScreens';
+import { PinModal } from './components/PinModal';
+import { getInitials } from './components/LoginScreen';
+import { clearCloudSignupDraft } from './components/ManagerSetupScreen';
 import { useAuth } from './contexts/AuthContext';
 import { useLoading } from './contexts/LoadingContext';
 import {
@@ -39,7 +47,11 @@ import {
   mapSignupPayloadToOnboardingPayload,
   mapWorkspaceDtoToStoreWorkspaces,
   saveCloudOpsOverlay,
+  readLegacyStaff,
+  stripLegacyStaffFromOverlay,
+  writeLegacyStaffBackup,
   useStableDraftKey,
+  type LegacyStaffSnapshot,
   type CloudOpsOverlay,
   type CloudOpsStoreOverlay,
 } from './lib/cloudWorkspaceAdapter';
@@ -54,12 +66,31 @@ import {
   submitManagerOnboarding,
   updateManagerProfile,
   verifyManagerPin,
+  bootstrapThisDevice,
+  createStaffMember,
+  requestDeviceCode,
+  setStaffPin,
+  syncManagerEmail,
+  updateStaffMember,
+  verifyDeviceCode,
+  type StaffMemberDto,
   type BranchDto,
   type CreateBranchPayload,
   type ManagerWorkspaceDto,
   type OnboardingRecoveryDto,
 } from './lib/managerApi';
 import { isManagerEmailVerified } from './lib/supabaseAuthService';
+import {
+  approveWithPin,
+  clearWorkerSession,
+  fetchWorkerSession,
+  loadWorkerSession,
+  saveWorkerSession,
+  signOutWorker,
+  touchWorkerSession,
+  unlockWorker,
+  type StoredWorkerSession,
+} from './lib/terminalApi';
 import {
   AppFont,
   AppScreen,
@@ -257,6 +288,151 @@ function getMetadataFullName(metadata: unknown): string {
   return raw.trim().slice(0, 120);
 }
 
+// -----------------------------------------------------------------------------
+// Slice 2 helpers: reopen/idle PIN lock, staff move-up to the database
+// -----------------------------------------------------------------------------
+
+/** True when this page load is the return from Google sign-in (a fresh login). */
+const LOADED_FROM_AUTH_CALLBACK =
+  typeof window !== 'undefined' && /[?&#](code|access_token)=/.test(window.location.href);
+
+const MANAGER_ACTIVE_KEY_PREFIX = 'pos_manager_last_active_v1:';
+const DEFAULT_LOCK_MINUTES = 5;
+
+function readManagerLastActive(userId: string): number {
+  try {
+    const raw = localStorage.getItem(MANAGER_ACTIVE_KEY_PREFIX + userId);
+    const n = raw ? Number(raw) : 0;
+    return Number.isFinite(n) ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeManagerLastActive(userId: string, at = Date.now()): void {
+  try {
+    localStorage.setItem(MANAGER_ACTIVE_KEY_PREFIX + userId, String(at));
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Staff created on a manager's browser before staff moved to the database are
+ * created in the database (same names, roles and PINs), then removed from the
+ * browser. Also used for staff entered during sign-up / add store.
+ * Returns true when anything was created or changed.
+ */
+async function pushLegacyStaffToCloud(
+  userId: string,
+  snapshot: ManagerWorkspaceDto
+): Promise<boolean> {
+  if (!snapshot.staffByStore) return false;
+  const legacy = readLegacyStaff(userId);
+  const storeIds = Object.keys(legacy).filter((id) => snapshot.stores.some((s) => s.id === id));
+  if (storeIds.length === 0) return false;
+  writeLegacyStaffBackup(userId, legacy);
+
+  let changed = false;
+  const remaining: Record<string, LegacyStaffSnapshot> = { ...legacy };
+  for (const storeId of storeIds) {
+    const snap = legacy[storeId];
+    const branches = snapshot.branches.filter((b) => b.storeId === storeId && b.status === 'active');
+    const primaryBranchId = branches.find((b) => b.isPrimary)?.id ?? branches[0]?.id;
+    const validBranch = (id: string | undefined) =>
+      id && branches.some((b) => b.id === id) ? id : primaryBranchId;
+    const existing: StaffMemberDto[] = snapshot.staffByStore[storeId] ?? [];
+    const key = (branchId: string, name: string) => `${branchId}|${name.trim().toLowerCase()}`;
+    const known = new Set(existing.map((s) => key(s.branchId, s.fullName)));
+    let failed = false;
+
+    const linkedAssistantIds = new Set<string>();
+    for (const w of snap.workers) {
+      const branchId = validBranch(w.branchId);
+      if (!branchId || !/^\d{4}$/.test(w.pin)) continue;
+      const linked = snap.assistantManagers.find(
+        (a) =>
+          a.workerId === w.id ||
+          (a.fullName.trim().toLowerCase() === w.fullName.trim().toLowerCase() &&
+            (!a.branchId || a.branchId === w.branchId))
+      );
+      if (linked) linkedAssistantIds.add(linked.id);
+      if (known.has(key(branchId, w.fullName))) continue;
+      try {
+        const created = await createStaffMember({
+          branchId,
+          fullName: w.fullName.trim(),
+          role: linked || w.role === 'Assistant Manager' ? 'assistant_manager' : 'cashier',
+          ...(linked?.contact ? { contact: linked.contact } : {}),
+          pin: w.pin,
+        });
+        known.add(key(branchId, w.fullName));
+        changed = true;
+        if (w.status === 'Suspended') {
+          await updateStaffMember({ workerId: created.id, status: 'suspended' });
+        }
+      } catch (err) {
+        if (!(err instanceof ManagerApiError && err.status === 409)) failed = true;
+      }
+    }
+    for (const a of snap.assistantManagers) {
+      if (linkedAssistantIds.has(a.id)) continue;
+      const branchId = validBranch(a.branchId);
+      if (!branchId || !/^\d{4}$/.test(a.pin)) continue;
+      if (known.has(key(branchId, a.fullName))) {
+        // Already in the database (e.g. a cashier promoted to assistant manager)
+        const match =
+          existing.find((e) => a.workerId && e.id === a.workerId) ??
+          existing.find((e) => key(e.branchId, e.fullName) === key(branchId, a.fullName));
+        if (match && match.role !== 'assistant_manager') {
+          try {
+            await updateStaffMember({
+              workerId: match.id,
+              role: 'assistant_manager',
+              ...(a.contact ? { contact: a.contact } : {}),
+            });
+            changed = true;
+          } catch {
+            failed = true;
+          }
+        }
+        continue;
+      }
+      try {
+        await createStaffMember({
+          branchId,
+          fullName: a.fullName.trim(),
+          role: 'assistant_manager',
+          ...(a.contact ? { contact: a.contact } : {}),
+          pin: a.pin,
+        });
+        known.add(key(branchId, a.fullName));
+        changed = true;
+      } catch (err) {
+        if (!(err instanceof ManagerApiError && err.status === 409)) failed = true;
+      }
+    }
+    if (!failed) {
+      delete remaining[storeId];
+      stripLegacyStaffFromOverlay(userId, [storeId]);
+    }
+  }
+  writeLegacyStaffBackup(userId, remaining);
+  return changed;
+}
+
+/** Hands staff typed during sign-up / add-store to the move-up routine. */
+function queueStaffForCloud(userId: string, storeId: string, staff: LegacyStaffSnapshot): void {
+  if (staff.workers.length === 0 && staff.assistantManagers.length === 0) return;
+  const pending = readLegacyStaff(userId);
+  const prev = pending[storeId] ?? { workers: [], assistantManagers: [] };
+  pending[storeId] = {
+    workers: [...prev.workers, ...staff.workers],
+    assistantManagers: [...prev.assistantManagers, ...staff.assistantManagers],
+  };
+  writeLegacyStaffBackup(userId, pending);
+}
+
 const DEVICE_LOCK_KEY_PREFIX = 'pos_device_locked_v1:';
 
 /** Whether this device was handed to staff (locked) by the signed-in manager. Survives reloads. */
@@ -392,6 +568,29 @@ interface PosWorkspaceShellProps {
     pin: string
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
   onUpdateManagerSecurityCloud?: (patch: { pin?: string }) => Promise<void>;
+  /** Live site: staff are created/edited in the database. */
+  cloudStaff?: {
+    add: (worker: Omit<Worker, 'id'>, targetStoreId?: string) => void;
+    update: (workerId: string, patch: Partial<Worker>, targetStoreId?: string) => void;
+    assignAssistants: (
+      assignments: Array<{
+        storeId: string;
+        branchId: string;
+        workerId?: string;
+        fullName: string;
+        contact: string;
+        pin: string;
+      }>
+    ) => void;
+  };
+  /** Live site: void/refund approval PIN is checked by the server. */
+  onApproveWithStaffPin?: (
+    pin: string
+  ) => Promise<
+    | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
+    | { ok: false; error: string }
+  >;
+  onChangeEmail?: () => void;
 }
 
 function PosWorkspaceShell({
@@ -433,6 +632,9 @@ function PosWorkspaceShell({
   isCloudAuthoritative = false,
   onVerifyManagerPinCloud,
   onUpdateManagerSecurityCloud,
+  cloudStaff,
+  onApproveWithStaffPin,
+  onChangeEmail,
 }: PosWorkspaceShellProps) {
   const activeStore = stores.find((s) => s.id === activeStoreId) ?? stores[0];
   const activeBranch =
@@ -1258,6 +1460,19 @@ function PosWorkspaceShell({
     const clean = pin.trim();
     if (!/^\d{4}$/.test(clean)) {
       return { ok: false, error: 'Enter a valid 4-digit PIN.' };
+    }
+
+    if (isCloudAuthoritative && onApproveWithStaffPin) {
+      const result = await onApproveWithStaffPin(clean);
+      if (!result.ok) return result;
+      if (
+        requesterRole === 'Cashier' &&
+        result.approver.role !== 'Manager' &&
+        result.approver.id === requesterId
+      ) {
+        return { ok: false, error: 'Cashiers cannot approve their own void or refund.' };
+      }
+      return result;
     }
 
     if (isCloudAuthoritative) {
@@ -2242,7 +2457,7 @@ function PosWorkspaceShell({
         onUpdateItemRequestStatus={handleUpdateItemRequestStatus}
         onAddCustomer={handleAddCustomer}
         onRecordCreditRepayment={handleRecordCreditRepayment}
-        onUpdateWorker={handleUpdateWorker}
+        onUpdateWorker={cloudStaff?.update ?? handleUpdateWorker}
         onAddHandoverNote={handleAddHandoverNote}
       />
     );
@@ -2345,8 +2560,8 @@ function PosWorkspaceShell({
         }}
         onExitToTerminal={onSignOut}
         onOpenTill={() => setManagerOnTill(true)}
-        onAddWorker={handleAddWorker}
-        onUpdateWorker={handleUpdateWorker}
+        onAddWorker={cloudStaff?.add ?? handleAddWorker}
+        onUpdateWorker={cloudStaff?.update ?? handleUpdateWorker}
         onAddProduct={handleAddProduct}
         onUpdateProduct={handleUpdateProduct}
         onRestockProduct={handleRestockProduct}
@@ -2363,7 +2578,8 @@ function PosWorkspaceShell({
         onAddBranchToStore={onAddBranchToStore}
         onOpenLocalPreview={onOpenLocalPreview}
         onRegisterNewStore={handleRegisterNewStoreFromDashboard}
-        onAssignAssistantManagers={handleAssignAssistantManagers}
+        onAssignAssistantManagers={cloudStaff?.assignAssistants ?? handleAssignAssistantManagers}
+        onChangeEmail={onChangeEmail}
         onUpdateStoreTarget={handleUpdateStoreTarget}
         onVerifyAuthorizerPin={verifyAuthorizerPin}
         onResolveApprovalRequest={handleResolveApprovalRequest}
@@ -2634,6 +2850,156 @@ function LocalPosApp({
   );
 }
 
+/**
+ * A worker signed in on a device where no manager is signed in. Store, branch
+ * and staff come from the worker session; till data (products, sales, shifts)
+ * stays on this device until it moves to the database in the next slice.
+ */
+function WorkerTerminal({
+  stored,
+  preferences,
+  onChangePreferences,
+  onLock,
+  onApproveWithStaffPin,
+}: {
+  stored: StoredWorkerSession;
+  preferences: AppPreferences;
+  onChangePreferences: React.Dispatch<React.SetStateAction<AppPreferences>>;
+  onLock: () => void;
+  onApproveWithStaffPin: PosWorkspaceShellProps['onApproveWithStaffPin'];
+}) {
+  const session = stored.session;
+  const storeId = session.store?.id ?? '';
+  const branchId = session.branch?.id ?? '';
+  const workerId = session.worker?.id ?? '';
+  const overlayKey = `terminal_${storeId}`;
+  const [overlay, setOverlay] = useState<CloudOpsOverlay>(() => loadCloudOpsOverlay(overlayKey));
+
+  const dto = useMemo<ManagerWorkspaceDto>(
+    () => ({
+      authoritative: true,
+      user: { id: 'terminal', email: '', emailVerified: true, signInProvider: null, lastSignInAt: null },
+      profile: null,
+      memberships: [],
+      businesses: [],
+      stores: [
+        {
+          id: storeId,
+          businessId: session.businessId ?? '',
+          storeName: session.store?.storeName ?? 'Store',
+          currency: session.store?.currency ?? 'UGX',
+          inactivityLockMinutes: session.store?.inactivityLockMinutes ?? DEFAULT_LOCK_MINUTES,
+          status: 'active',
+        },
+      ],
+      branches: [
+        {
+          id: branchId,
+          businessId: session.businessId ?? '',
+          storeId,
+          name: session.branch?.name ?? 'Branch',
+          location: session.branch?.location ?? '',
+          phone: null,
+          isPrimary: true,
+          status: 'active',
+        },
+      ],
+      onboardingComplete: true,
+      staffByStore: {
+        [storeId]: [
+          {
+            id: workerId,
+            businessId: session.businessId ?? '',
+            storeId,
+            branchId,
+            fullName: session.worker?.fullName ?? 'Staff',
+            role: session.worker?.role ?? 'cashier',
+            status: 'active',
+            contact: null,
+            createdAt: '',
+            updatedAt: '',
+          },
+        ],
+      },
+    }),
+    [session, storeId, branchId, workerId]
+  );
+
+  const stores = useMemo(() => mapWorkspaceDtoToStoreWorkspaces(dto, overlay).stores, [dto, overlay]);
+
+  const updateStores = useCallback(
+    (updater: (prev: StoreWorkspace[]) => StoreWorkspace[]) => {
+      setOverlay((prev) => {
+        const next = updater(mapWorkspaceDtoToStoreWorkspaces(dto, prev).stores);
+        const nextOverlay: CloudOpsOverlay = { stores: { ...prev.stores } };
+        for (const st of next) nextOverlay.stores[st.id] = extractStoreOpsOverlay(st);
+        saveCloudOpsOverlay(overlayKey, nextOverlay);
+        return nextOverlay;
+      });
+    },
+    [dto, overlayKey]
+  );
+
+  const isAssistant = session.worker?.role === 'assistant_manager';
+  const [screen, setScreenRaw] = useState<AppScreen>(isAssistant ? 'assistant' : 'worker');
+  const setScreen: React.Dispatch<React.SetStateAction<AppScreen>> = useCallback(
+    (next) => {
+      setScreenRaw((curr) => {
+        const value = typeof next === 'function' ? next(curr) : next;
+        if (value === 'worker' || value === 'assistant') return value;
+        onLock();
+        return curr;
+      });
+    },
+    [onLock]
+  );
+  const [loginRoleTab, setLoginRoleTab] = useState<'worker' | 'manager'>('worker');
+  const [activeStoreId, setActiveStoreId] = useState<string | null>(storeId);
+  const [activeBranchId, setActiveBranchId] = useState<string | null>(branchId);
+  const [activeWorkerId, setActiveWorkerId] = useState<string | null>(workerId);
+  const [activeAssistant, setActiveAssistant] = useState<AssistantManager | null>(
+    () => (isAssistant ? stores[0]?.assistantManagers?.[0] ?? null : null)
+  );
+  const [assistantPage, setAssistantPage] = useState<'checkout' | 'dashboard'>('checkout');
+  const [managerOnTill, setManagerOnTill] = useState(false);
+  const [registeringUnderManager, setRegisteringUnderManager] = useState(false);
+  const [signupGoogleEmail, setSignupGoogleEmail] = useState<string | undefined>(undefined);
+
+  return (
+    <PosWorkspaceShell
+      stores={stores}
+      updateStores={updateStores}
+      preferences={preferences}
+      onChangePreferences={onChangePreferences}
+      screen={screen}
+      setScreen={setScreen}
+      loginRoleTab={loginRoleTab}
+      setLoginRoleTab={setLoginRoleTab}
+      activeStoreId={activeStoreId}
+      setActiveStoreId={setActiveStoreId}
+      activeBranchId={activeBranchId}
+      setActiveBranchId={setActiveBranchId}
+      activeWorkerId={activeWorkerId}
+      setActiveWorkerId={setActiveWorkerId}
+      activeAssistant={activeAssistant}
+      setActiveAssistant={setActiveAssistant}
+      assistantPage={assistantPage}
+      setAssistantPage={setAssistantPage}
+      managerOnTill={managerOnTill}
+      setManagerOnTill={setManagerOnTill}
+      registeringUnderManager={registeringUnderManager}
+      setRegisteringUnderManager={setRegisteringUnderManager}
+      signupGoogleEmail={signupGoogleEmail}
+      setSignupGoogleEmail={setSignupGoogleEmail}
+      onCompleteSignup={async () => {}}
+      onGoToSignIn={onLock}
+      onSignOut={onLock}
+      isCloudAuthoritative={true}
+      onApproveWithStaffPin={onApproveWithStaffPin}
+    />
+  );
+}
+
 function CloudPosApp({
   preferences,
   onChangePreferences,
@@ -2644,7 +3010,7 @@ function CloudPosApp({
   onOpenLocalPreview?: () => void;
 }) {
   const auth = useAuth();
-  const { withLoading, notifySuccess } = useLoading();
+  const { withLoading, notifySuccess, notifyError } = useLoading();
 
   // Signed-out original navigation: defaults to original LoginScreen ('lock'), or ManagerSetupScreen ('signup')
   const [cloudAuthScreen, setCloudAuthScreen] = useState<'lock' | 'signup'>('lock');
@@ -2657,6 +3023,7 @@ function CloudPosApp({
     message: string;
     retryable: boolean;
     status: number;
+    code?: string;
   } | null>(null);
 
   // Scoped browser-local operational overlay keyed by verified user.id + store UUID (never pos_multi_store_state_v3)
@@ -2725,13 +3092,25 @@ function CloudPosApp({
       setWorkspaceLoading(true);
       setWorkspaceError(null);
       try {
-        const snapshot = await withLoading(
+        let snapshot = await withLoading(
           () => fetchManagerWorkspace(Boolean(options?.forceRefreshToken)),
           {
             mode: options?.mode ?? 'blocking',
             label: options?.label ?? 'Verifying your account...',
           }
         );
+        if (seq !== workspaceRequestSeqRef.current) return;
+        // Staff kept only in this browser (older versions, or just typed at sign-up)
+        // are created in the database once, then removed from the browser.
+        try {
+          const moved = await withLoading(() => pushLegacyStaffToCloud(snapshot.user.id, snapshot), {
+            mode: 'bar',
+            label: 'Saving your staff...',
+          });
+          if (moved) snapshot = await fetchManagerWorkspace();
+        } catch {
+          // Kept in the local backup; retried on the next load.
+        }
         if (seq !== workspaceRequestSeqRef.current) return;
         setWorkspace(snapshot);
         if (snapshot.stores.length > 0) {
@@ -2751,7 +3130,8 @@ function CloudPosApp({
           error instanceof Error && error.message.trim().length > 0
             ? error.message
             : 'Unable to load your manager workspace from the server.';
-        setWorkspaceError({ message, retryable, status });
+        const code = error instanceof ManagerApiError ? error.code : undefined;
+        setWorkspaceError({ message, retryable, status, code });
       } finally {
         if (seq === workspaceRequestSeqRef.current) {
           setWorkspaceLoading(false);
@@ -2906,6 +3286,10 @@ function CloudPosApp({
         result.store,
         result.branches
       );
+      queueStaffForCloud(activeUserId, result.store.id, {
+        workers: initialOps.workers ?? [],
+        assistantManagers: initialOps.assistantManagers ?? [],
+      });
       setOpsOverlay((prevOverlay) => {
         const nextOverlay: CloudOpsOverlay = {
           stores: {
@@ -2916,6 +3300,9 @@ function CloudPosApp({
         saveCloudOpsOverlay(activeUserId, nextOverlay);
         return nextOverlay;
       });
+      // The sign-up device was just verified with the emailed code: approve it.
+      void bootstrapThisDevice();
+      writeManagerLastActive(activeUserId);
 
       setWorkspace({
         authoritative: true,
@@ -2942,6 +3329,7 @@ function CloudPosApp({
       notifySuccess(
         `${result.business.name} and ${result.store.storeName} are ready.`
       );
+      void loadWorkspace({ mode: 'bar', label: 'Saving your staff...' });
     } catch (error) {
       if (error instanceof ManagerApiError && error.recovery) {
         setOnboardingRecovery(error.recovery);
@@ -3019,6 +3407,26 @@ function CloudPosApp({
         storeRes.store,
         serverStoreBranches.length > 0 ? serverStoreBranches : createdExtraBranches
       );
+      queueStaffForCloud(activeUserId, storeRes.store.id, {
+        workers: initialOps.workers ?? [],
+        assistantManagers: initialOps.assistantManagers ?? [],
+      });
+      for (const assignment of payload.assistantAssignments ?? []) {
+        if (assignment.storeId === 'NEW_STORE' || !/^\d{4}$/.test(assignment.pin)) continue;
+        queueStaffForCloud(activeUserId, assignment.storeId, {
+          workers: [],
+          assistantManagers: [
+            {
+              id: createUniqueId(`${assignment.storeId}-asst`),
+              ...(assignment.workerId ? { workerId: assignment.workerId } : {}),
+              fullName: assignment.fullName,
+              contact: assignment.contact,
+              pin: assignment.pin,
+              branchId: assignment.branchId,
+            },
+          ],
+        });
+      }
 
       setOpsOverlay((prevOverlay) => {
         const updatedStores: Record<string, CloudOpsStoreOverlay> = {
@@ -3056,6 +3464,7 @@ function CloudPosApp({
       setActiveBranchId(serverStoreBranches[0]?.id ?? null);
       setScreen('manager');
       notifySuccess(`Store "${storeRes.store.storeName}" is ready.`);
+      void loadWorkspace({ mode: 'bar', label: 'Saving your staff...' });
     } catch (error) {
       const message =
         error instanceof Error
@@ -3169,6 +3578,331 @@ function CloudPosApp({
     });
   };
 
+  // ---------------------------------------------------------------------------
+  // Slice 2: worker sessions, manager reopen/idle PIN lock, device approval
+  // ---------------------------------------------------------------------------
+  const [workerSession, setWorkerSession] = useState<StoredWorkerSession | null>(() =>
+    loadWorkerSession()
+  );
+  // Reopening the app always asks the remembered worker for their PIN.
+  const [workerLocked, setWorkerLocked] = useState<boolean>(() => Boolean(loadWorkerSession()));
+  const [managerLocked, setManagerLocked] = useState(false);
+  const [showChangeEmail, setShowChangeEmail] = useState(false);
+  const freshLoginRef = useRef(LOADED_FROM_AUTH_CALLBACK);
+  const sawSignedOutRef = useRef(false);
+  const lockEvaluatedRef = useRef<string | null>(null);
+  const bootstrapTriedRef = useRef(false);
+  const appliedWorkerSessionRef = useRef<string | null>(null);
+
+  // Check the remembered worker session with the server once.
+  useEffect(() => {
+    const stored = loadWorkerSession();
+    if (!stored) return;
+    let cancelled = false;
+    fetchWorkerSession(stored.token)
+      .then((info) => {
+        if (cancelled) return;
+        if (!info.valid) {
+          clearWorkerSession();
+          setWorkerSession(null);
+          setWorkerLocked(false);
+          return;
+        }
+        const next = { ...stored, session: info };
+        saveWorkerSession(next);
+        setWorkerSession(next);
+      })
+      .catch(() => {
+        // Offline: keep it; the PIN is checked by the server when back online.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // A sign-in that happens during this page load is "fresh": no PIN that time.
+  useEffect(() => {
+    if (!auth.isAuthReady) return;
+    if (!activeUserId) {
+      sawSignedOutRef.current = true;
+      lockEvaluatedRef.current = null;
+      bootstrapTriedRef.current = false;
+      setManagerLocked(false);
+      return;
+    }
+    if (sawSignedOutRef.current) freshLoginRef.current = true;
+  }, [auth.isAuthReady, activeUserId]);
+
+  const lockMinutes = Math.max(
+    1,
+    workspace?.stores?.[0]?.inactivityLockMinutes ?? DEFAULT_LOCK_MINUTES
+  );
+  const managerOnScreen =
+    Boolean(workspace?.onboardingComplete && workspace.pinConfigured) &&
+    (screen === 'manager' || screen === 'signup');
+
+  // Reopened after a while -> Manager PIN.
+  useEffect(() => {
+    if (!activeUserId || !workspace?.onboardingComplete || !workspace.pinConfigured) return;
+    if (lockEvaluatedRef.current === activeUserId) return;
+    lockEvaluatedRef.current = activeUserId;
+    if (freshLoginRef.current) {
+      freshLoginRef.current = false;
+      writeManagerLastActive(activeUserId);
+      return;
+    }
+    if (isDeviceLockedForStaff(activeUserId)) return;
+    const last = readManagerLastActive(activeUserId);
+    if (!last || Date.now() - last > lockMinutes * 60_000) setManagerLocked(true);
+    else writeManagerLastActive(activeUserId);
+  }, [activeUserId, workspace, lockMinutes]);
+
+  // Idle on the manager screens -> Manager PIN.
+  useEffect(() => {
+    if (!activeUserId || managerLocked || !managerOnScreen) return;
+    let lastWrite = 0;
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - lastWrite > 15_000) {
+        lastWrite = now;
+        writeManagerLastActive(activeUserId, now);
+      }
+    };
+    onActivity();
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart', 'wheel'];
+    events.forEach((ev) => window.addEventListener(ev, onActivity, { passive: true }));
+    const timer = window.setInterval(() => {
+      const last = readManagerLastActive(activeUserId);
+      if (last && Date.now() - last > lockMinutes * 60_000) setManagerLocked(true);
+    }, 15_000);
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, onActivity));
+      window.clearInterval(timer);
+    };
+  }, [activeUserId, managerLocked, managerOnScreen, lockMinutes]);
+
+  // Idle on the till -> worker PIN.
+  useEffect(() => {
+    if (!workerSession || workerLocked) return;
+    const minutes = Math.max(1, workerSession.session.store?.inactivityLockMinutes ?? DEFAULT_LOCK_MINUTES);
+    let lastWrite = 0;
+    const onActivity = () => {
+      const now = Date.now();
+      if (now - lastWrite > 15_000) {
+        lastWrite = now;
+        touchWorkerSession();
+      }
+    };
+    onActivity();
+    const events: Array<keyof WindowEventMap> = ['pointerdown', 'keydown', 'touchstart', 'wheel'];
+    events.forEach((ev) => window.addEventListener(ev, onActivity, { passive: true }));
+    const timer = window.setInterval(() => {
+      const current = loadWorkerSession();
+      if (current && Date.now() - current.lastActiveAt > minutes * 60_000) setWorkerLocked(true);
+    }, 15_000);
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, onActivity));
+      window.clearInterval(timer);
+    };
+  }, [workerSession, workerLocked]);
+
+  const handleWorkerSignedIn = useCallback((stored: StoredWorkerSession) => {
+    appliedWorkerSessionRef.current = null;
+    setWorkerSession(stored);
+    setWorkerLocked(false);
+  }, []);
+
+  const handleWorkerSwitch = useCallback(async () => {
+    const stored = loadWorkerSession();
+    clearWorkerSession();
+    setWorkerSession(null);
+    setWorkerLocked(false);
+    appliedWorkerSessionRef.current = null;
+    setActiveWorkerId(null);
+    setActiveAssistant(null);
+    setLoginRoleTab('worker');
+    setScreen('lock');
+    if (stored) await signOutWorker(stored.token);
+  }, []);
+
+  const validateWorkerUnlock = useCallback(
+    async (pin: string): Promise<{ ok: boolean; error?: string }> => {
+      const stored = loadWorkerSession();
+      if (!stored) return { ok: false, error: 'Pick your name and sign in again.' };
+      try {
+        const info = await unlockWorker(stored.token, pin);
+        const next = { ...stored, session: info, lastActiveAt: Date.now() };
+        saveWorkerSession(next);
+        setWorkerSession(next);
+        setWorkerLocked(false);
+        return { ok: true };
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 401) void handleWorkerSwitch();
+        return { ok: false, error: err instanceof Error ? err.message : 'Could not check the PIN.' };
+      }
+    },
+    [handleWorkerSwitch]
+  );
+
+  const approveWithStaffPin = useCallback(async (pin: string) => {
+    const stored = loadWorkerSession();
+    if (!stored) {
+      return { ok: false as const, error: 'Sign in as a worker to approve with a staff PIN.' };
+    }
+    try {
+      const approver = await approveWithPin(stored.token, pin);
+      return { ok: true as const, approver };
+    } catch (err) {
+      return { ok: false as const, error: err instanceof Error ? err.message : 'PIN not accepted.' };
+    }
+  }, []);
+
+  // Manager signed in on this device and a worker signs in: open their till.
+  useEffect(() => {
+    if (!workerSession || workerLocked || !mappedWorkspace) return;
+    const sessionId = workerSession.session.sessionId ?? workerSession.token.slice(0, 12);
+    if (appliedWorkerSessionRef.current === sessionId) return;
+    const st = mappedWorkspace.stores.find((x) => x.id === workerSession.session.store?.id);
+    if (!st) return;
+    appliedWorkerSessionRef.current = sessionId;
+    const wid = workerSession.session.worker?.id ?? null;
+    const asst = st.assistantManagers?.find((a) => a.workerId === wid) ?? null;
+    setActiveStoreId(st.id);
+    setActiveBranchId(workerSession.session.branch?.id ?? null);
+    setActiveWorkerId(wid);
+    setActiveAssistant(asst);
+    setAssistantPage('checkout');
+    setScreen(asst ? 'assistant' : 'worker');
+  }, [workerSession, workerLocked, mappedWorkspace]);
+
+  const handleShellSignOut = useCallback(() => {
+    if (workerSession && (screen === 'worker' || screen === 'assistant')) {
+      setWorkerLocked(true);
+      return;
+    }
+    handleLockDeviceForStaff();
+  }, [workerSession, screen, handleLockDeviceForStaff]);
+
+  // New device: a brand-new account approves its sign-up device automatically.
+  useEffect(() => {
+    if (workspaceError?.code !== 'DEVICE_NOT_VERIFIED' || bootstrapTriedRef.current) return;
+    bootstrapTriedRef.current = true;
+    void bootstrapThisDevice().then((ok) => {
+      if (ok) {
+        freshLoginRef.current = true;
+        void loadWorkspace({ mode: 'blocking', label: 'Opening your store...' });
+      }
+    });
+  }, [workspaceError, loadWorkspace]);
+
+  const runStaffAction = useCallback(
+    async (label: string, task: () => Promise<void>, success?: string) => {
+      try {
+        await withLoading(task, { mode: 'bar', label });
+        await loadWorkspace({ mode: 'bar', label: 'Refreshing staff...' });
+        if (success) notifySuccess(success);
+      } catch (err) {
+        notifyError(err instanceof Error ? err.message : 'Could not save the staff change.');
+      }
+    },
+    [withLoading, loadWorkspace, notifySuccess, notifyError]
+  );
+
+  const cloudStaff = useMemo<NonNullable<PosWorkspaceShellProps['cloudStaff']>>(
+    () => ({
+      add: (worker) => {
+        void runStaffAction(
+          'Adding staff...',
+          async () => {
+            await createStaffMember({
+              branchId: worker.branchId,
+              fullName: worker.fullName.trim(),
+              role: worker.role === 'Assistant Manager' ? 'assistant_manager' : 'cashier',
+              pin: worker.pin,
+            });
+          },
+          `${worker.fullName.trim()} added`
+        );
+      },
+      update: (workerId, patch) => {
+        void runStaffAction('Saving staff...', async () => {
+          if (patch.pin && /^\d{4}$/.test(patch.pin)) await setStaffPin(workerId, patch.pin);
+          const status =
+            patch.status === 'Suspended' ? 'suspended' : patch.status === 'Active' ? 'active' : undefined;
+          const role =
+            patch.role === 'Assistant Manager'
+              ? 'assistant_manager'
+              : patch.role === 'Cashier'
+                ? 'cashier'
+                : undefined;
+          if (patch.fullName !== undefined || status || role) {
+            await updateStaffMember({
+              workerId,
+              ...(patch.fullName !== undefined ? { fullName: patch.fullName.trim() } : {}),
+              ...(status ? { status } : {}),
+              ...(role ? { role } : {}),
+            });
+          }
+        });
+      },
+      assignAssistants: (assignments) => {
+        void runStaffAction(
+          'Saving assistant managers...',
+          async () => {
+            for (const a of assignments) {
+              const store = mappedWorkspace?.stores.find((st) => st.id === a.storeId);
+              // One assistant manager per store: demote the previous one.
+              for (const prev of store?.assistantManagers ?? []) {
+                if (prev.workerId && prev.workerId !== a.workerId) {
+                  await updateStaffMember({ workerId: prev.workerId, role: 'cashier' });
+                }
+              }
+              if (a.workerId && store?.workers.some((w) => w.id === a.workerId)) {
+                await updateStaffMember({ workerId: a.workerId, role: 'assistant_manager', contact: a.contact });
+                if (/^\d{4}$/.test(a.pin)) await setStaffPin(a.workerId, a.pin);
+              } else {
+                await createStaffMember({
+                  branchId: a.branchId || store?.branches[0]?.id || '',
+                  fullName: a.fullName.trim(),
+                  role: 'assistant_manager',
+                  contact: a.contact,
+                  pin: a.pin,
+                });
+              }
+            }
+          },
+          'Assistant manager saved'
+        );
+      },
+    }),
+    [runStaffAction, mappedWorkspace]
+  );
+
+  const workerLockOverlay =
+    workerSession && workerLocked ? (
+      <PinModal
+        isOpen
+        hideClose
+        title={workerSession.session.worker?.fullName ?? 'Staff'}
+        subtitle={`${
+          workerSession.session.worker?.role === 'assistant_manager' ? 'Assistant Manager' : 'Cashier'
+        } · ${workerSession.session.branch?.name ?? ''}`}
+        avatarText={getInitials(workerSession.session.worker?.fullName ?? 'S')}
+        onValidatePin={validateWorkerUnlock}
+        onClose={() => {}}
+        footer={
+          <button
+            type="button"
+            onClick={() => void handleWorkerSwitch()}
+            className="text-xs font-semibold text-[#0A84FF] hover:text-[#409CFF] transition-colors"
+          >
+            Not you? Switch worker
+          </button>
+        }
+      />
+    ) : null;
+
   // 1. Wait for Supabase auth hydration without loading local demo data
   if (!auth.isAuthReady) {
     return <div className="min-h-dvh bg-black text-[#F5F5F7]" />;
@@ -3195,6 +3929,13 @@ function CloudPosApp({
             },
             onResendVerification: handleResendVerification,
             onGoogleSignUp: () => auth.signInWithGoogle(),
+            onVerifyEmailCode: async (email, code) => {
+              await withLoading(() => auth.verifyEmailCode(email, code, 'email'), {
+                mode: 'blocking',
+                label: 'Checking code...',
+              });
+              freshLoginRef.current = true;
+            },
             onOpenLocalPreview,
           }}
           onCompleteSignup={handleCloudOnboardingSubmit}
@@ -3203,14 +3944,31 @@ function CloudPosApp({
       );
     }
 
+    if (workerSession) {
+      return (
+        <>
+          <WorkerTerminal
+            key={workerSession.token}
+            stored={workerSession}
+            preferences={preferences}
+            onChangePreferences={onChangePreferences}
+            onLock={() => setWorkerLocked(true)}
+            onApproveWithStaffPin={approveWithStaffPin}
+          />
+          {workerLockOverlay}
+        </>
+      );
+    }
+
     return (
       <LoginScreen
         stores={[]}
-        initialTab="manager"
+        initialTab="worker"
         cloudAuth={{
           enabled: true,
           isAuthenticated: false,
           initialEmail: lastAttemptedEmail,
+          onWorkerSignedIn: handleWorkerSignedIn,
           onPasswordSignIn: async (email, password) => {
             setLastAttemptedEmail(email.trim());
             await withLoading(
@@ -3241,6 +3999,13 @@ function CloudPosApp({
           initialPhase: 4,
           onResendVerification: handleResendVerification,
           onCheckVerification: handleCheckVerification,
+          onVerifyEmailCode: async (email, code) => {
+            await withLoading(() => auth.verifyEmailCode(email, code, 'email'), {
+              mode: 'blocking',
+              label: 'Checking code...',
+            });
+            freshLoginRef.current = true;
+          },
           onSignOut: handleCloudSignOut,
           onOpenLocalPreview,
         }}
@@ -3254,6 +4019,25 @@ function CloudPosApp({
 
   // 4. Signed in & verified -> Wait for authoritative workspace fetch or render retryable error
   if (workspace === null) {
+    if (workspaceError?.code === 'DEVICE_NOT_VERIFIED' && !workspaceLoading) {
+      return (
+        <DeviceVerificationScreen
+          email={auth.user.email ?? ''}
+          onSendCode={async () => {
+            await requestDeviceCode();
+          }}
+          onVerify={async (code) => {
+            await withLoading(() => verifyDeviceCode(code), {
+              mode: 'blocking',
+              label: 'Approving this device...',
+            });
+            freshLoginRef.current = true;
+            await loadWorkspace({ mode: 'blocking', label: 'Opening your store...' });
+          }}
+          onSignOut={() => void handleCloudSignOut()}
+        />
+      );
+    }
     if (workspaceError && !workspaceLoading) {
       return (
         <div className="min-h-dvh bg-black text-[#F5F5F7] flex flex-col items-center justify-center px-5 py-8">
@@ -3318,6 +4102,13 @@ function CloudPosApp({
           initialFullName:
             workspace.profile?.displayName ?? getMetadataFullName(auth.user.user_metadata),
           initialPhone: workspace.profile?.phone ?? '',
+          requirePasswordSetup: !auth.authProviders.includes('email'),
+          onSetPassword: async (password) => {
+            await withLoading(() => auth.setPassword(password), {
+              mode: 'blocking',
+              label: 'Saving password...',
+            });
+          },
           submitError: onboardingError,
           recoveryStepsText: describeCompletedRecoverySteps(
             onboardingRecovery ?? undefined
@@ -3329,6 +4120,22 @@ function CloudPosApp({
         onGoToSignIn={() => {
           void handleCloudSignOut();
         }}
+      />
+    );
+  }
+
+  // 5b. Account created before PINs moved to the server: create one now.
+  if (workspace.pinConfigured === false) {
+    return (
+      <SetManagerPinScreen
+        name={workspace.profile?.displayName ?? ''}
+        onSave={async (pin) => {
+          await withLoading(() => setManagerPin(pin), { mode: 'blocking', label: 'Saving PIN...' });
+          writeManagerLastActive(workspace.user.id);
+          setWorkspace((prev) => (prev ? { ...prev, pinConfigured: true } : prev));
+          notifySuccess('Manager PIN saved');
+        }}
+        onSignOut={() => void handleCloudSignOut()}
       />
     );
   }
@@ -3346,6 +4153,7 @@ function CloudPosApp({
   };
 
   return (
+    <>
     <PosWorkspaceShell
       stores={mappedWorkspace.stores}
       updateStores={updateCloudStores}
@@ -3377,8 +4185,12 @@ function CloudPosApp({
         setRegisteringUnderManager(false);
         setScreen('manager');
       }}
-      onSignOut={handleLockDeviceForStaff}
+      onSignOut={handleShellSignOut}
+      cloudStaff={cloudStaff}
+      onApproveWithStaffPin={workerSession ? approveWithStaffPin : undefined}
+      onChangeEmail={() => setShowChangeEmail(true)}
       loginCloudAuth={{
+        onWorkerSignedIn: handleWorkerSignedIn,
         enabled: true,
         isAuthenticated: true,
         deviceAccountName: workspace.profile?.displayName || undefined,
@@ -3404,5 +4216,48 @@ function CloudPosApp({
       onVerifyManagerPinCloud={handleCloudVerifyManagerPin}
       onUpdateManagerSecurityCloud={handleCloudUpdateManagerSecurity}
     />
+    {workerLockOverlay}
+    <PinModal
+      isOpen={managerLocked && !workerLocked && screen !== 'lock'}
+      hideClose
+      title={workspace.profile?.displayName || 'Manager'}
+      subtitle="Enter your Manager PIN to continue"
+      avatarText={getInitials(workspace.profile?.displayName || auth.user.email || 'M')}
+      onValidatePin={async (pin) => {
+        const result = await handleCloudVerifyManagerPin(pin);
+        if (!result.ok) return { ok: false, error: result.error };
+        writeManagerLastActive(workspace.user.id);
+        setManagerLocked(false);
+        return { ok: true };
+      }}
+      onClose={() => {}}
+      footer={
+        <button
+          type="button"
+          onClick={() => void handleCloudSignOut()}
+          className="text-xs font-semibold text-[#0A84FF] hover:text-[#409CFF] transition-colors"
+        >
+          Sign in with password instead
+        </button>
+      }
+    />
+    <ChangeEmailDialog
+      isOpen={showChangeEmail}
+      currentEmail={workspace.user.email || auth.user.email || ''}
+      onRequestChange={async (newEmail) => {
+        await auth.requestEmailChange(newEmail);
+      }}
+      onVerifyCode={async (email, code) => {
+        await auth.verifyEmailCode(email, code, 'email_change');
+      }}
+      onFinished={async () => {
+        await auth.refreshSession();
+        await syncManagerEmail();
+        await loadWorkspace({ mode: 'bar', label: 'Updating your email...' });
+        notifySuccess('Email updated');
+      }}
+      onClose={() => setShowChangeEmail(false)}
+    />
+    </>
   );
 }

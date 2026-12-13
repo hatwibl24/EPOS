@@ -372,3 +372,74 @@ export async function verifyManagerSessionWithApi(
 
   return data;
 }
+
+// ---------------------------------------------------------------------------
+// Slice 2: emailed 6-digit codes, passwords for Google accounts, email change
+// ---------------------------------------------------------------------------
+
+/** Auth methods linked to the account, e.g. ['google'] or ['email', 'google']. */
+export function getManagerAuthProviders(user: User | null | undefined): string[] {
+  const providers = user?.app_metadata?.providers;
+  if (Array.isArray(providers)) {
+    return providers.filter((p): p is string => typeof p === 'string');
+  }
+  const single = user?.app_metadata?.provider;
+  return typeof single === 'string' ? [single] : [];
+}
+
+/**
+ * Verifies a 6-digit code from email.
+ * - 'email': sign-up confirmation (signs the manager in on success)
+ * - 'email_change': confirms an email change (sent to the current and the new address)
+ */
+export async function verifyManagerEmailCode(
+  rawEmail: string,
+  rawCode: string,
+  type: 'email' | 'email_change'
+): Promise<Session | null> {
+  const client = requireSupabaseClient();
+  const email = normalizeEmail(rawEmail);
+  const token = rawCode.replace(/\D/g, '');
+  if (token.length !== 6) {
+    throw new Error('Enter the 6-digit code from your email.');
+  }
+  let result: Awaited<ReturnType<typeof client.auth.verifyOtp>>;
+  try {
+    result = await client.auth.verifyOtp({ email, token, type });
+  } catch (error) {
+    throw mapSupabaseAuthError(error, 'Unable to check the code. Check your connection and retry.');
+  }
+  if (result.error) {
+    const message = (result.error.message || '').toLowerCase();
+    if (message.includes('expired') || message.includes('invalid') || message.includes('token')) {
+      throw new Error('That code is wrong or has expired. Check your latest email or send a new code.');
+    }
+    throw mapSupabaseAuthError(result.error, 'Unable to verify the code. Please try again.');
+  }
+  return result.data.session ?? null;
+}
+
+/** Sets (or changes) the password of the signed-in manager. */
+export async function setManagerPassword(password: string): Promise<void> {
+  const client = requireSupabaseClient();
+  if (password.length < 8) throw new Error('Password must be at least 8 characters long.');
+  if (password.length > 128) throw new Error('Password must be 128 characters or fewer.');
+  const { error } = await client.auth.updateUser({ password });
+  if (error) {
+    throw mapSupabaseAuthError(error, 'Unable to save your password. Please try again.');
+  }
+}
+
+/** Starts an email change; Supabase emails a 6-digit code to the current and the new address. */
+export async function requestManagerEmailChange(rawNewEmail: string): Promise<void> {
+  const client = requireSupabaseClient();
+  const email = normalizeEmail(rawNewEmail);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('Enter a valid email address.');
+  }
+  const emailRedirectTo = typeof window !== 'undefined' ? window.location.origin : undefined;
+  const { error } = await client.auth.updateUser({ email }, { emailRedirectTo });
+  if (error) {
+    throw mapSupabaseAuthError(error, 'Unable to start the email change. Please try again.');
+  }
+}

@@ -7,6 +7,10 @@ interface PinModalProps {
   subtitle: string;
   /** Optional initials or short label shown in a round avatar above the title. */
   avatarText?: string;
+  /** Extra actions under the keypad, e.g. "Switch worker" or "Use password instead". */
+  footer?: React.ReactNode;
+  /** Lock screens cannot be dismissed. */
+  hideClose?: boolean;
   onValidatePin: (
     pin: string
   ) =>
@@ -27,6 +31,8 @@ export const PinModal: React.FC<PinModalProps> = ({
   title,
   subtitle,
   avatarText,
+  footer,
+  hideClose = false,
   onValidatePin,
   onClose,
 }) => {
@@ -154,7 +160,7 @@ export const PinModal: React.FC<PinModalProps> = ({
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        handleModalClose();
+        if (!hideClose) handleModalClose();
         return;
       }
       if (/^[0-9]$/.test(e.key)) {
@@ -177,7 +183,7 @@ export const PinModal: React.FC<PinModalProps> = ({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, handleDigit, handleBackspace, handleModalClose, submitPin]);
+  }, [isOpen, hideClose, handleDigit, handleBackspace, handleModalClose, submitPin]);
 
   if (!isOpen) return null;
 
@@ -197,19 +203,21 @@ export const PinModal: React.FC<PinModalProps> = ({
       aria-modal="true"
       aria-labelledby="pin-modal-title"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) handleModalClose();
+        if (!hideClose && e.target === e.currentTarget) handleModalClose();
       }}
     >
       <div className="pos-pop-in w-full max-w-[360px] max-h-[94dvh] overflow-y-auto rounded-[28px] bg-[#1C1C1E] border border-white/[0.08] shadow-2xl">
         <div className="relative px-6 pt-7 pb-1 text-center">
-          <button
-            type="button"
-            onClick={handleModalClose}
-            aria-label="Close PIN keypad"
-            className="absolute right-3.5 top-3.5 rounded-full p-2 text-[#86868B] hover:text-white transition-colors"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          {!hideClose && (
+            <button
+              type="button"
+              onClick={handleModalClose}
+              aria-label="Close PIN keypad"
+              className="absolute right-3.5 top-3.5 rounded-full p-2 text-[#86868B] hover:text-white transition-colors"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
 
           {avatarText && (
             <div
@@ -306,6 +314,7 @@ export const PinModal: React.FC<PinModalProps> = ({
               <Delete className="h-5 w-5" />
             </button>
           </div>
+          {footer && <div className="mt-5 flex flex-col items-center gap-2">{footer}</div>}
         </div>
       </div>
     </div>

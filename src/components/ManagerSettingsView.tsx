@@ -78,6 +78,8 @@ interface ManagerSettingsViewProps {
     branch: { name: string; location: string; phone?: string }
   ) => Promise<void> | void;
   onOpenLocalPreview?: () => void;
+  /** Live site: opens the change-email dialog (6-digit codes to current and new email). */
+  onChangeEmail?: () => void;
   onResetDemoData: () => void;
   onDeleteStore?: (storeId: string) => void;
 }
@@ -202,6 +204,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
   onUpdateManagerSecurity,
   isCloudMode = false,
   onUpdateManagerProfile,
+  onChangeEmail,
   onAddBranchToStore,
   onOpenLocalPreview,
   onResetDemoData,
@@ -1142,13 +1145,24 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
             </span>
           </div>
           {onUpdateManagerProfile ? (
-            <input
-              id="settings-manager-email"
-              type="text"
-              readOnly
-              value={manager.contact}
-              className="w-full rounded-xl bg-black/40 border border-white/[0.08] px-3.5 py-2.5 text-sm text-[#A1A1A6] focus:outline-none cursor-not-allowed"
-            />
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                id="settings-manager-email"
+                type="text"
+                readOnly
+                value={manager.contact}
+                className="flex-1 rounded-xl bg-black/40 border border-white/[0.08] px-3.5 py-2.5 text-sm text-[#A1A1A6] focus:outline-none cursor-not-allowed"
+              />
+              {onChangeEmail && (
+                <button
+                  type="button"
+                  onClick={onChangeEmail}
+                  className="rounded-xl border border-white/[0.14] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+                >
+                  Change Email
+                </button>
+              )}
+            </div>
           ) : (
             <div className="flex flex-col sm:flex-row gap-2.5">
               <input

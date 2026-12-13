@@ -9,10 +9,18 @@ import type {
   CreateStorePayload,
   ManagerWorkspaceDto,
   OnboardingRecoveryDto,
+  StaffMemberDto,
   StoreDto,
 } from './managerApi';
 import { generateIdempotencyKey } from './managerApi';
-import type { Branch, ManagerProfile, StoreConfig, StoreWorkspace } from '../types/pos';
+import type {
+  AssistantManager,
+  Branch,
+  ManagerProfile,
+  StoreConfig,
+  StoreWorkspace,
+  Worker,
+} from '../types/pos';
 import { buildNewStoreWorkspace, sortSalesNewestFirst } from '../utils/posStoreHelpers';
 
 const CLOUD_OPS_STORAGE_PREFIX = 'pos_cloud_ops_v1:';
@@ -123,6 +131,7 @@ export function loadCloudOpsOverlay(userId: string): CloudOpsOverlay {
     if (parsed && 'managerPin' in parsed) {
       window.localStorage.setItem(storageKey, JSON.stringify(cleanOverlay));
     }
+    backUpLegacyStaffOnce(userId, cleanOverlay);
     return cleanOverlay;
   } catch {
     return { stores: {} };
@@ -132,9 +141,13 @@ export function loadCloudOpsOverlay(userId: string): CloudOpsOverlay {
 export function saveCloudOpsOverlay(userId: string, overlay: CloudOpsOverlay): void {
   if (!userId || typeof window === 'undefined') return;
   try {
-    const cleanOverlay: CloudOpsOverlay = {
-      stores: overlay.stores ?? {},
-    };
+    const stores: Record<string, CloudOpsStoreOverlay> = {};
+    for (const [storeId, st] of Object.entries(overlay.stores ?? {})) {
+      // Staff and their PINs live in the database (slice 2), never in the browser.
+      const { workers: _w, assistantManagers: _a, ...rest } = st ?? {};
+      stores[storeId] = rest;
+    }
+    const cleanOverlay: CloudOpsOverlay = { stores };
     window.localStorage.setItem(
       `${CLOUD_OPS_STORAGE_PREFIX}${userId}`,
       JSON.stringify(cleanOverlay)
@@ -473,13 +486,17 @@ export function mapWorkspaceDtoToStoreWorkspaces(
       },
     };
 
+    // Staff live in the database now (slice 2). PINs never reach the browser.
+    const dbStaff = workspace.staffByStore?.[storeDto.id];
+    const staff = dbStaff ? mapStaffToWorkspace(dbStaff) : null;
+
     return {
       id: storeDto.id,
       storeConfig,
       manager,
-      assistantManagers: storeOverlay.assistantManagers ?? [],
+      assistantManagers: staff ? staff.assistantManagers : storeOverlay.assistantManagers ?? [],
       branches: finalBranches,
-      workers: storeOverlay.workers ?? [],
+      workers: staff ? staff.workers : storeOverlay.workers ?? [],
       products: storeOverlay.products ?? [],
       sales: sortSalesNewestFirst(storeOverlay.sales ?? []),
       expenses: storeOverlay.expenses ?? [],
@@ -602,4 +619,120 @@ export function describeCompletedRecoverySteps(
   return recovery.completedSteps
     .map((step) => RECOVERY_STEP_LABELS[step])
     .join(', ');
+}
+
+
+// ---------------------------------------------------------------------------
+// Slice 2: staff from the database
+// ---------------------------------------------------------------------------
+
+export function mapStaffToWorkspace(staff: StaffMemberDto[]): {
+  workers: Worker[];
+  assistantManagers: AssistantManager[];
+} {
+  const live = staff.filter((s) => s.status !== 'archived');
+  const workers: Worker[] = live.map((s) => ({
+    id: s.id,
+    fullName: s.fullName,
+    branchId: s.branchId,
+    role: s.role === 'assistant_manager' ? 'Assistant Manager' : 'Cashier',
+    pin: '',
+    status: s.status === 'suspended' ? 'Suspended' : 'Active',
+  }));
+  const assistantManagers: AssistantManager[] = live
+    .filter((s) => s.role === 'assistant_manager')
+    .map((s) => ({
+      id: s.id,
+      workerId: s.id,
+      fullName: s.fullName,
+      contact: s.contact ?? '',
+      pin: '',
+      branchId: s.branchId,
+    }));
+  return { workers, assistantManagers };
+}
+
+/** Staff created on this browser before staff moved to the database (with their PINs). */
+export interface LegacyStaffSnapshot {
+  workers: Worker[];
+  assistantManagers: AssistantManager[];
+}
+
+const LEGACY_STAFF_BACKUP_PREFIX = 'pos_legacy_staff_backup_v1:';
+
+/** Before staff move to the database, keep a copy so no save can lose them. */
+function backUpLegacyStaffOnce(userId: string, overlay: CloudOpsOverlay): void {
+  if (typeof window === 'undefined') return;
+  const key = `${LEGACY_STAFF_BACKUP_PREFIX}${userId}`;
+  try {
+    const existing = window.localStorage.getItem(key);
+    const backup: Record<string, LegacyStaffSnapshot> = existing ? JSON.parse(existing) : {};
+    let changed = false;
+    for (const [storeId, st] of Object.entries(overlay.stores)) {
+      if (backup[storeId]) continue;
+      const workers = (st.workers ?? []).filter((w) => /^\d{4}$/.test(w.pin ?? ''));
+      const assistantManagers = (st.assistantManagers ?? []).filter((a) => /^\d{4}$/.test(a.pin ?? ''));
+      if (workers.length > 0 || assistantManagers.length > 0) {
+        backup[storeId] = { workers, assistantManagers };
+        changed = true;
+      }
+    }
+    if (changed) window.localStorage.setItem(key, JSON.stringify(backup));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function readLegacyStaff(userId: string): Record<string, LegacyStaffSnapshot> {
+  const result: Record<string, LegacyStaffSnapshot> = {};
+  if (!userId || typeof window === 'undefined') return result;
+  try {
+    const rawBackup = window.localStorage.getItem(`${LEGACY_STAFF_BACKUP_PREFIX}${userId}`);
+    if (rawBackup) {
+      const parsed = JSON.parse(rawBackup) as Record<string, LegacyStaffSnapshot>;
+      for (const [storeId, snap] of Object.entries(parsed ?? {})) {
+        if (snap && Array.isArray(snap.workers)) result[storeId] = snap;
+      }
+    }
+  } catch {
+    // ignore corrupt backup
+  }
+  const overlay = loadCloudOpsOverlay(userId);
+  for (const [storeId, storeOverlay] of Object.entries(overlay.stores)) {
+    if (result[storeId]) continue;
+    const workers = (storeOverlay.workers ?? []).filter((w) => /^\d{4}$/.test(w.pin ?? ''));
+    const assistantManagers = (storeOverlay.assistantManagers ?? []).filter((a) =>
+      /^\d{4}$/.test(a.pin ?? '')
+    );
+    if (workers.length > 0 || assistantManagers.length > 0) {
+      result[storeId] = { workers, assistantManagers };
+    }
+  }
+  return result;
+}
+
+export function writeLegacyStaffBackup(userId: string, data: Record<string, LegacyStaffSnapshot>): void {
+  if (!userId || typeof window === 'undefined') return;
+  try {
+    const key = `${LEGACY_STAFF_BACKUP_PREFIX}${userId}`;
+    if (Object.keys(data).length === 0) window.localStorage.removeItem(key);
+    else window.localStorage.setItem(key, JSON.stringify(data));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+/** Removes staff (and their PINs) from the browser overlay once they are in the database. */
+export function stripLegacyStaffFromOverlay(userId: string, storeIds: string[]): void {
+  const overlay = loadCloudOpsOverlay(userId);
+  let changed = false;
+  for (const storeId of storeIds) {
+    const st = overlay.stores[storeId];
+    if (st && (st.workers || st.assistantManagers)) {
+      const { workers: _w, assistantManagers: _a, ...rest } = st;
+      overlay.stores[storeId] = rest;
+      changed = true;
+    }
+  }
+  if (changed) saveCloudOpsOverlay(userId, overlay);
 }

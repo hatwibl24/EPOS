@@ -1,4 +1,5 @@
 import { apiBaseUrl, getCurrentManagerAccessToken } from './supabaseAuthService';
+import { describeThisDevice, getDeviceToken } from './deviceToken';
 
 /**
  * Typed client for the authenticated Slice 1 manager onboarding & tenant API.
@@ -81,6 +82,25 @@ export interface ManagerWorkspaceDto {
   branches: BranchDto[];
   onboardingComplete: boolean;
   pinConfigured?: boolean;
+  /** Staff per store id, from the database (slice 2). */
+  staffByStore?: Record<string, StaffMemberDto[]>;
+  deviceTrusted?: boolean;
+  deviceVerificationRequired?: boolean;
+}
+
+export interface StaffMemberDto {
+  id: string;
+  businessId: string;
+  storeId: string;
+  branchId: string;
+  fullName: string;
+  role: 'cashier' | 'assistant_manager';
+  status: 'active' | 'suspended' | 'archived';
+  contact: string | null;
+  createdAt: string;
+  updatedAt: string;
+  pinConfigured?: boolean;
+  lockedUntil?: string | null;
 }
 
 export interface OnboardingRecoveryDto {
@@ -214,6 +234,7 @@ async function requestManagerApi<T>(
   const method = options?.method ?? 'GET';
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
+    'X-Device-Token': getDeviceToken(),
   };
   if (options?.body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -476,3 +497,98 @@ export async function verifyManagerPin(pin: string): Promise<{ verified: true }>
   return { verified: Boolean(data.verified) as true };
 }
 
+
+
+// ---------------------------------------------------------------------------
+// Slice 2: devices, email sync, staff
+// ---------------------------------------------------------------------------
+
+export interface DeviceStatusDto {
+  required: boolean;
+  trusted: boolean;
+}
+
+export async function fetchDeviceStatus(): Promise<DeviceStatusDto> {
+  const data = await requestManagerApi<{ ok: true; required: boolean; trusted: boolean }>(
+    '/api/manager/account/device-status'
+  );
+  return { required: Boolean(data.required), trusted: Boolean(data.trusted) };
+}
+
+export async function requestDeviceCode(): Promise<{ sentTo: string }> {
+  const data = await requestManagerApi<{ ok: true; sentTo: string }>('/api/manager/account/device-code', {
+    method: 'POST',
+    body: {},
+  });
+  return { sentTo: data.sentTo };
+}
+
+export async function verifyDeviceCode(code: string): Promise<void> {
+  await requestManagerApi<{ ok: true }>('/api/manager/account/device-verify', {
+    method: 'POST',
+    body: { code: code.replace(/\D/g, ''), deviceLabel: describeThisDevice() },
+  });
+}
+
+/** Trusts the device a brand-new account signed up on (server allows it only for fresh accounts). */
+export async function bootstrapThisDevice(): Promise<boolean> {
+  try {
+    await requestManagerApi<{ ok: true }>('/api/manager/account/device-bootstrap', {
+      method: 'POST',
+      body: { deviceLabel: describeThisDevice() },
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function syncManagerEmail(): Promise<{ email: string; changed: boolean }> {
+  const data = await requestManagerApi<{ ok: true; email: string; changed: boolean }>(
+    '/api/manager/account/email-sync',
+    { method: 'POST', body: {} }
+  );
+  return { email: data.email, changed: Boolean(data.changed) };
+}
+
+export async function listStaff(storeId: string): Promise<StaffMemberDto[]> {
+  const data = await requestManagerApi<{ ok: true; staff: StaffMemberDto[] }>(
+    `/api/manager/account/staff-list?storeId=${encodeURIComponent(storeId)}`
+  );
+  return data.staff ?? [];
+}
+
+export async function createStaffMember(input: {
+  branchId: string;
+  fullName: string;
+  role: 'cashier' | 'assistant_manager';
+  contact?: string;
+  pin: string;
+}): Promise<StaffMemberDto> {
+  const data = await requestManagerApi<{ ok: true; worker: StaffMemberDto }>(
+    '/api/manager/account/staff-create',
+    { method: 'POST', body: input }
+  );
+  return data.worker;
+}
+
+export async function updateStaffMember(input: {
+  workerId: string;
+  fullName?: string;
+  role?: 'cashier' | 'assistant_manager';
+  status?: 'active' | 'suspended' | 'archived';
+  contact?: string;
+}): Promise<StaffMemberDto> {
+  const data = await requestManagerApi<{ ok: true; worker: StaffMemberDto }>(
+    '/api/manager/account/staff-update',
+    { method: 'POST', body: input }
+  );
+  return data.worker;
+}
+
+export async function setStaffPin(workerId: string, pin: string): Promise<void> {
+  await requestManagerApi<{ ok: true }>('/api/manager/account/staff-pin', {
+    method: 'POST',
+    body: { workerId, pin },
+  });
+}

@@ -16,6 +16,10 @@ import {
   type SupabaseConnectionStatus,
 } from '../lib/supabase';
 import {
+  getManagerAuthProviders,
+  requestManagerEmailChange,
+  setManagerPassword,
+  verifyManagerEmailCode,
   isManagerEmailVerified,
   refreshManagerSession,
   resendManagerVerificationEmail,
@@ -54,6 +58,12 @@ export interface AuthContextValue {
   refreshSession: () => Promise<Session | null>;
   verifySession: (forceRefreshToken?: boolean) => Promise<VerifiedSessionResponse>;
   clearAuthError: () => void;
+  /** Auth methods on the account, e.g. ['google'] (no password yet) or ['email']. */
+  authProviders: string[];
+  /** Verify a 6-digit emailed code ('email' = sign-up, 'email_change' = email change). */
+  verifyEmailCode: (email: string, code: string, type: 'email' | 'email_change') => Promise<void>;
+  setPassword: (password: string) => Promise<void>;
+  requestEmailChange: (newEmail: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -236,6 +246,33 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setAuthError(null);
   }, []);
 
+  const handleVerifyEmailCode = useCallback(
+    async (email: string, code: string, type: 'email' | 'email_change') => {
+      setAuthError(null);
+      const nextSession = await verifyManagerEmailCode(email, code, type);
+      if (nextSession) setSession(nextSession);
+      else if (supabase) {
+        const { data } = await supabase.auth.getSession();
+        if (data.session) setSession(data.session);
+      }
+    },
+    []
+  );
+
+  const handleSetPassword = useCallback(async (password: string) => {
+    setAuthError(null);
+    await setManagerPassword(password);
+    if (supabase) {
+      const { data } = await supabase.auth.getSession();
+      if (data.session) setSession(data.session);
+    }
+  }, []);
+
+  const handleRequestEmailChange = useCallback(async (newEmail: string) => {
+    setAuthError(null);
+    await requestManagerEmailChange(newEmail);
+  }, []);
+
   const user = session?.user ?? null;
   const emailVerified = isManagerEmailVerified(user);
 
@@ -257,8 +294,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       refreshSession: handleRefreshSession,
       verifySession: handleVerifySession,
       clearAuthError,
+      authProviders: getManagerAuthProviders(user),
+      verifyEmailCode: handleVerifyEmailCode,
+      setPassword: handleSetPassword,
+      requestEmailChange: handleRequestEmailChange,
     }),
     [
+      handleVerifyEmailCode,
+      handleSetPassword,
+      handleRequestEmailChange,
       user,
       session,
       emailVerified,

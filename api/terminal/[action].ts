@@ -1,5 +1,7 @@
 import { ApiError, withApiHandler } from '../_lib/errors.ts';
-import type { AuthRequest } from '../_lib/supabaseAuth.ts';
+import { createSupabaseAdminClient, type AuthRequest } from '../_lib/supabaseAuth.ts';
+import { createSupabaseFoundationRepository } from '../_lib/dataAccess.ts';
+import { verifyManagerPinSnapshot } from '../_lib/managerPinService.ts';
 import {
   callSlice2,
   cleanDeviceLabel,
@@ -24,9 +26,11 @@ import { readJsonBody, requirePlainObject, validateUuid } from '../_lib/validati
  * GET  /api/terminal/session  (X-Worker-Session)
  * POST /api/terminal/unlock   { pin } (X-Worker-Session)  - lock screen re-entry
  * POST /api/terminal/signout  (X-Worker-Session)
+ * POST /api/terminal/approve  { pin } (X-Worker-Session)  - void/refund approval by an
+ *      assistant manager of the same branch or the store's manager
  */
 
-const ACTIONS = ['lookup', 'signin', 'session', 'unlock', 'signout'] as const;
+const ACTIONS = ['lookup', 'signin', 'session', 'unlock', 'signout', 'approve'] as const;
 
 interface StaffEntry {
   workerId: string;
@@ -89,6 +93,92 @@ async function verifyWorkerPin(workerId: string, branchId: string, pin: string):
   }
   const left = completion.remaining_attempts;
   throw new ApiError(403, 'PIN_INVALID', `Incorrect PIN · ${left} attempt${left === 1 ? '' : 's'} left`);
+}
+
+/**
+ * Finds who owns this PIN: an active assistant manager of the branch (not the
+ * cashier asking) or the store's manager. Failures count against every
+ * candidate so the PIN cannot be guessed; only the match is cleared.
+ */
+async function findApprover(
+  storeId: string,
+  branchId: string,
+  requesterWorkerId: string,
+  pin: string
+): Promise<{ id: string; name: string; role: 'Assistant Manager' | 'Manager' }> {
+  type Snapshot = { pin_hash: string; pin_salt: string; hash_algorithm: 'scrypt-v1' | 'scrypt-pepper-v1'; failed_attempts: number };
+  const staff = (await callSlice2<StaffEntry[]>('slice2_list_terminal_staff', { p_branch_id: branchId })) ?? [];
+  const assistants = staff.filter(
+    (s) => s.role === 'assistant_manager' && s.status === 'active' && s.workerId !== requesterWorkerId
+  );
+
+  const tried: string[] = [];
+  for (const a of assistants) {
+    let snapshot: Snapshot;
+    try {
+      snapshot = await callSlice2<Snapshot>('slice2_begin_worker_pin_verification', {
+        p_worker_id: a.workerId,
+        p_branch_id: branchId,
+        p_rate_limit_max: WORKER_PIN_POLICY.rateLimitMax,
+        p_rate_limit_window_seconds: WORKER_PIN_POLICY.rateLimitWindowSeconds,
+      });
+    } catch {
+      continue; // locked out or no PIN: cannot approve
+    }
+    if (await verifyWorkerPinSnapshot(branchId, pin, snapshot)) {
+      await callSlice2('slice2_complete_worker_pin_verification', {
+        p_worker_id: a.workerId,
+        p_succeeded: true,
+        p_max_failed_attempts: WORKER_PIN_POLICY.maxFailedAttempts,
+        p_lockout_seconds: WORKER_PIN_POLICY.lockoutSeconds,
+      });
+      return { id: a.workerId, name: a.fullName, role: 'Assistant Manager' };
+    }
+    tried.push(a.workerId);
+  }
+
+  // Store owner (manager) PIN
+  const { data: store } = await createSupabaseAdminClient()
+    .from('stores')
+    .select('owner_manager_id')
+    .eq('id', storeId)
+    .maybeSingle();
+  const ownerId = typeof store?.owner_manager_id === 'string' ? store.owner_manager_id : null;
+  const repo = createSupabaseFoundationRepository();
+  let managerChecked = false;
+  if (ownerId) {
+    try {
+      const snap = await repo.beginManagerPinVerification(ownerId, { rateLimitMax: 8, rateLimitWindowSeconds: 60 });
+      managerChecked = true;
+      if (await verifyManagerPinSnapshot(ownerId, pin, snap)) {
+        await repo.completeManagerPinVerification(ownerId, { succeeded: true, maxFailedAttempts: 5, lockoutSeconds: 900 });
+        const { data: mgr } = await createSupabaseAdminClient()
+          .from('managers')
+          .select('display_name')
+          .eq('id', ownerId)
+          .maybeSingle();
+        return { id: ownerId, name: typeof mgr?.display_name === 'string' ? mgr.display_name : 'Manager', role: 'Manager' };
+      }
+    } catch {
+      // manager PIN not set or locked: fall through
+    }
+  }
+
+  // No match: record a failure against every candidate that was checked.
+  await Promise.all([
+    ...tried.map((id) =>
+      callSlice2('slice2_complete_worker_pin_verification', {
+        p_worker_id: id,
+        p_succeeded: false,
+        p_max_failed_attempts: WORKER_PIN_POLICY.maxFailedAttempts,
+        p_lockout_seconds: WORKER_PIN_POLICY.lockoutSeconds,
+      }).catch(() => undefined)
+    ),
+    ...(ownerId && managerChecked
+      ? [repo.completeManagerPinVerification(ownerId, { succeeded: false, maxFailedAttempts: 5, lockoutSeconds: 900 }).catch(() => undefined)]
+      : []),
+  ]);
+  throw new ApiError(403, 'PIN_INVALID', 'That PIN does not belong to an assistant manager or the manager.');
 }
 
 export default withApiHandler(
@@ -165,6 +255,20 @@ export default withApiHandler(
         p_ttl_seconds: WORKER_PIN_POLICY.sessionTtlSeconds,
       });
       res.status(200).json({ ok: true, token, session });
+      return;
+    }
+
+    if (action === 'approve') {
+      await enforceRateLimit(`terminal:approve:${caller}`, 20, 60);
+      const pin = validateFourDigitPin(body.pin);
+      const session = await callSlice2<SessionJson & { store?: { id: string } }>('slice2_get_worker_session', {
+        p_token_hash: readWorkerSessionHash(req),
+      });
+      if (!session?.valid || !session.worker || !session.branch || !session.store) {
+        throw new ApiError(401, 'WORKER_SESSION_ENDED', 'Your session has ended. Sign in again.');
+      }
+      const approver = await findApprover(session.store.id, session.branch.id, session.worker.id, pin);
+      res.status(200).json({ ok: true, approver });
       return;
     }
 
