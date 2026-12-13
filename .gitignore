@@ -8,3 +8,6 @@ playwright-report/
 *.log
 .env*
 !.env.example
+
+# Google AI Studio scratch files
+.aistudio/
