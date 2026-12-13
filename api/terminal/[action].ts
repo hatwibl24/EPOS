@@ -1,0 +1,183 @@
+import { ApiError, withApiHandler } from '../_lib/errors.ts';
+import type { AuthRequest } from '../_lib/supabaseAuth.ts';
+import {
+  callSlice2,
+  cleanDeviceLabel,
+  clientFingerprint,
+  enforceRateLimit,
+  newOpaqueToken,
+  readRouteAction,
+  readWorkerSessionHash,
+  sha256Hex,
+  SLICE2_ALLOWED_HEADERS,
+  validateFourDigitPin,
+  verifyWorkerPinSnapshot,
+  WORKER_PIN_POLICY,
+} from '../_lib/slice2Service.ts';
+import { readJsonBody, requirePlainObject, validateUuid } from '../_lib/validation.ts';
+
+/**
+ * Worker sign-in on any device. No manager needs to be signed in.
+ *
+ * POST /api/terminal/lookup   { shopName, location, managerName? }
+ * POST /api/terminal/signin   { branchId, workerId, pin, deviceLabel? }
+ * GET  /api/terminal/session  (X-Worker-Session)
+ * POST /api/terminal/unlock   { pin } (X-Worker-Session)  - lock screen re-entry
+ * POST /api/terminal/signout  (X-Worker-Session)
+ */
+
+const ACTIONS = ['lookup', 'signin', 'session', 'unlock', 'signout'] as const;
+
+interface StaffEntry {
+  workerId: string;
+  fullName: string;
+  role: 'cashier' | 'assistant_manager';
+  status: 'active' | 'suspended';
+}
+
+interface SessionJson {
+  valid: boolean;
+  reason?: string;
+  worker?: { id: string; fullName: string; role: string };
+  branch?: { id: string; name: string; location: string };
+}
+
+function readText(body: Record<string, unknown>, field: string, max: number, required = true): string | null {
+  const raw = body[field];
+  if (raw === undefined || raw === null || raw === '') {
+    if (required) throw new ApiError(400, 'VALIDATION_ERROR', `${field} is required.`);
+    return null;
+  }
+  if (typeof raw !== 'string' || raw.trim().length === 0 || raw.length > max) {
+    throw new ApiError(400, 'VALIDATION_ERROR', `${field} is invalid.`);
+  }
+  return raw.trim();
+}
+
+async function verifyWorkerPin(workerId: string, branchId: string, pin: string): Promise<void> {
+  const snapshot = await callSlice2<{
+    pin_hash: string;
+    pin_salt: string;
+    hash_algorithm: 'scrypt-v1' | 'scrypt-pepper-v1';
+    failed_attempts: number;
+  }>('slice2_begin_worker_pin_verification', {
+    p_worker_id: workerId,
+    p_branch_id: branchId,
+    p_rate_limit_max: WORKER_PIN_POLICY.rateLimitMax,
+    p_rate_limit_window_seconds: WORKER_PIN_POLICY.rateLimitWindowSeconds,
+  });
+
+  const matched = await verifyWorkerPinSnapshot(branchId, pin, snapshot);
+  const completion = await callSlice2<{
+    verified: boolean;
+    remaining_attempts: number;
+    locked_until: string | null;
+    retry_after_seconds: number;
+  }>('slice2_complete_worker_pin_verification', {
+    p_worker_id: workerId,
+    p_succeeded: matched,
+    p_max_failed_attempts: WORKER_PIN_POLICY.maxFailedAttempts,
+    p_lockout_seconds: WORKER_PIN_POLICY.lockoutSeconds,
+  });
+
+  if (completion.verified) return;
+  if (completion.locked_until) {
+    const minutes = Math.ceil(Math.max(60, completion.retry_after_seconds) / 60);
+    throw new ApiError(429, 'PIN_LOCKED_OUT', `Too many incorrect PIN attempts. Try again in ${minutes} minutes.`, {
+      headers: { 'Retry-After': String(completion.retry_after_seconds) },
+    });
+  }
+  const left = completion.remaining_attempts;
+  throw new ApiError(403, 'PIN_INVALID', `Incorrect PIN · ${left} attempt${left === 1 ? '' : 's'} left`);
+}
+
+export default withApiHandler(
+  {
+    allowedMethods: ['GET', 'POST', 'OPTIONS'],
+    allowedHeaders: [...SLICE2_ALLOWED_HEADERS],
+  },
+  async (req, res) => {
+    const action = readRouteAction(req as AuthRequest, ACTIONS);
+    const method = (req.method ?? 'GET').toUpperCase();
+    const caller = clientFingerprint(req);
+
+    if (action === 'session') {
+      if (method !== 'GET') throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Use GET.');
+      const session = await callSlice2<SessionJson>('slice2_get_worker_session', {
+        p_token_hash: readWorkerSessionHash(req),
+      });
+      res.status(200).json({ ok: true, session });
+      return;
+    }
+
+    if (method !== 'POST') throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Use POST.');
+
+    if (action === 'signout') {
+      const result = await callSlice2<{ revoked: boolean }>('slice2_revoke_worker_session', {
+        p_token_hash: readWorkerSessionHash(req),
+      });
+      res.status(200).json({ ok: true, revoked: Boolean(result?.revoked) });
+      return;
+    }
+
+    const body = requirePlainObject(readJsonBody(req, { maxBytes: 2048 }));
+
+    if (action === 'lookup') {
+      await enforceRateLimit(`terminal:lookup:${caller}`, 30, 600);
+      const shopName = readText(body, 'shopName', 120)!;
+      const location = readText(body, 'location', 200)!;
+      const managerName = readText(body, 'managerName', 120, false);
+
+      const found = await callSlice2<{
+        status: 'found' | 'not_found' | 'needs_manager_name' | 'ambiguous';
+        branch?: { branchId: string; branchName: string; location: string; storeId: string; storeName: string };
+      }>('slice2_find_terminal_branch', {
+        p_shop_name: shopName,
+        p_location: location,
+        p_manager_name: managerName,
+      });
+
+      if (found.status !== 'found' || !found.branch) {
+        res.status(200).json({ ok: true, status: found.status });
+        return;
+      }
+
+      const staff = await callSlice2<StaffEntry[]>('slice2_list_terminal_staff', {
+        p_branch_id: found.branch.branchId,
+      });
+      res.status(200).json({ ok: true, status: 'found', branch: found.branch, staff: staff ?? [] });
+      return;
+    }
+
+    if (action === 'signin') {
+      await enforceRateLimit(`terminal:signin:${caller}`, 20, 60);
+      const branchId = validateUuid(body.branchId, 'branchId');
+      const workerId = validateUuid(body.workerId, 'workerId');
+      const pin = validateFourDigitPin(body.pin);
+
+      await verifyWorkerPin(workerId, branchId, pin);
+
+      const token = newOpaqueToken();
+      const session = await callSlice2<SessionJson>('slice2_create_worker_session', {
+        p_worker_id: workerId,
+        p_token_hash: sha256Hex(`worker-session:${token}`),
+        p_device_label: cleanDeviceLabel(body.deviceLabel),
+        p_ttl_seconds: WORKER_PIN_POLICY.sessionTtlSeconds,
+      });
+      res.status(200).json({ ok: true, token, session });
+      return;
+    }
+
+    // action === 'unlock': same worker re-enters PIN on the lock screen
+    await enforceRateLimit(`terminal:unlock:${caller}`, 20, 60);
+    const pin = validateFourDigitPin(body.pin);
+    const session = await callSlice2<SessionJson>('slice2_get_worker_session', {
+      p_token_hash: readWorkerSessionHash(req),
+    });
+    if (!session?.valid || !session.worker || !session.branch) {
+      throw new ApiError(401, 'WORKER_SESSION_ENDED', 'Your session has ended. Pick your name and sign in again.');
+    }
+    await verifyWorkerPin(session.worker.id, session.branch.id, pin);
+    res.status(200).json({ ok: true, session });
+  }
+);

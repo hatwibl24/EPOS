@@ -12,6 +12,8 @@ import managerPinHandler from './api/manager/pin.ts';
 import managerBusinessesHandler from './api/manager/businesses.ts';
 import managerStoresHandler from './api/manager/businesses/[businessId]/stores.ts';
 import managerBranchesHandler from './api/manager/businesses/[businessId]/stores/[storeId]/branches.ts';
+import managerAccountHandler from './api/manager/account/[action].ts';
+import terminalHandler from './api/terminal/[action].ts';
 import { applySecurityHeaders } from './api/_lib/httpSecurity.ts';
 
 dotenv.config({ path: '.env.local' });
@@ -96,6 +98,14 @@ async function startServer() {
 
   app.all('/api/manager/businesses', (req, res) => {
     void managerBusinessesHandler(req, res);
+  });
+
+  app.all('/api/manager/account/:action', (req, res) => {
+    void managerAccountHandler(req, res);
+  });
+
+  app.all('/api/terminal/:action', (req, res) => {
+    void terminalHandler(req, res);
   });
 
   app.all('/api/ai/ma-chat', (req, res) => {
