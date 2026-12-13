@@ -1,134 +1,260 @@
-# Messages for ChatGPT (Supabase work)
+# Messages for ChatGPT (Supabase database work)
 
-Send these to ChatGPT **one at a time, in order**. Wait for each one to finish and paste its reply back to Claude before sending the next.
+Send these **one at a time, in order**. After each one, paste ChatGPT's reply (and any SQL it gives back) to Claude, so the SQL is saved in the repo under `supabase/migrations/`.
 
-Replace `<YOUR-VERCEL-DOMAIN>` with your live site address (for example `epos-xyz.vercel.app`) before sending.
+Before sending, replace `<YOUR-VERCEL-DOMAIN>` with your live site address.
 
 ---
 
-## Message 1 — Ground rules (send first)
+## Prompt 1 — Ground rules
 
 ```
-You are helping on a retail Point of Sale app. The code lives in the GitHub repo hatwibl24/epos (public). The database is the Supabase project "pos-production" (ref hwakghfquonfknmswsxy, region eu-west-1). Another engineer (Claude) writes the app and API code; you handle the Supabase side.
+You are the database engineer for a retail Point of Sale app. Code: GitHub repo hatwibl24/epos (public). Database: Supabase project "pos-production", ref hwakghfquonfknmswsxy, region eu-west-1. Claude writes the app and the Node API (Vercel functions in /api); you own the Supabase side.
 
-Rules for everything I send you:
-1. Every schema change must be a migration. Before running anything, show me the exact SQL. After running it, give me the full SQL as one block so it can be saved in the repo under supabase/migrations/ with a name like 2026121X0001_short_name.sql.
-2. Read the existing migrations in the repo (supabase/migrations/*.sql) first and follow their style: tables in public have RLS enabled, sensitive tables live in the private schema with zero client grants, writes go through SECURITY DEFINER functions with a fixed search_path, and audit_logs is append-only.
-3. Never store a plaintext PIN, password or token anywhere. Only hashes. Hashing is done in the Node server (scrypt), not in SQL.
-4. Do not drop, rename or change existing tables or columns unless my message says so.
-5. Never paste secret keys (service role / sb_secret / database password) into chat replies.
-6. When done, reply with: what you ran, whether it succeeded, and the SQL block.
+Rules for everything I send:
+1. Every schema change is a migration file. Use the exact file names I give. Before running, show me the SQL. After running, give me the full file content as one SQL block so it can be committed to supabase/migrations/.
+2. Copy the conventions of supabase/migrations/202612130001_slice1_manager_pin_credentials.sql exactly:
+   - server-only tables live in schema private, with REVOKE ALL FROM PUBLIC, anon, authenticated, service_role; ENABLE + FORCE ROW LEVEL SECURITY; no policies.
+   - every function is in schema public, LANGUAGE plpgsql, SECURITY DEFINER, SET search_path = '', fully schema-qualified names inside, RETURNS jsonb, OWNER TO postgres, REVOKE ALL FROM PUBLIC, anon, authenticated, service_role, then GRANT EXECUTE TO service_role only.
+   - validation errors: RAISE EXCEPTION 'SLICE2_VALIDATION_ERROR: <message>' USING ERRCODE = 'check_violation'. Not-found: 'SLICE2_NOT_FOUND: <message>' USING ERRCODE = 'no_data_found'. Permission: 'SLICE2_FORBIDDEN: <message>' USING ERRCODE = 'insufficient_privilege'. Conflicts: 'SLICE2_CONFLICT: <message>' USING ERRCODE = 'unique_violation'.
+   - every write that changes business data inserts a row into public.audit_logs like the slice1 functions do.
+3. Never store a plaintext PIN, password, code or token. Only hashes. PIN hashing (scrypt) and token generation happen in the Node server; SQL only stores and compares what it is given.
+4. Do not drop, rename or alter existing tables, columns or functions unless my message says so explicitly.
+5. Never paste secret keys (service role / sb_secret / database password) into chat.
+6. After each task reply with: what you ran, success or failure, and the SQL file block.
 Reply "ready" if you understand.
 ```
 
 ---
 
-## Message 2 — Apply the pending manager PIN migration
+## Prompt 2 — Apply the pending manager PIN migration
 
 ```
-Task: apply an existing migration that has not been applied to production yet.
-
-1. Open supabase/migrations/202612130001_slice1_manager_pin_credentials.sql in hatwibl24/epos and apply it to the pos-production database exactly as written. Do not edit it.
-2. Then run the checks in supabase/verification/slice1_manager_pin_verification.sql and tell me every result (pass/fail per check).
-3. Confirm these exist afterwards: table private.manager_pin_credentials, and the slice1_*_manager_pin_* functions. Confirm anon and authenticated roles have NO direct access to private.manager_pin_credentials.
-
-No SQL block needed for this one since the file is already in the repo; just report the results.
+Apply supabase/migrations/202612130001_slice1_manager_pin_credentials.sql from hatwibl24/epos to pos-production exactly as written (do not edit it). Then run every check in supabase/verification/slice1_manager_pin_verification.sql and report pass/fail per check. Confirm private.manager_pin_credentials exists and that anon and authenticated cannot read it or execute the slice1_*_manager_pin_* functions. No SQL block needed; it is already in the repo.
 ```
 
 ---
 
-## Message 3 — Auth settings, email sending and email templates
+## Prompt 3 — Auth settings, email codes, SMTP, Google, templates
 
 ```
-Task: configure Supabase Auth for real users. Use the dashboard or the Management API, whichever you have.
+Configure Supabase Auth for production. Use the dashboard or Management API.
 
-A. URL configuration
+A. URLs
 - Site URL: https://<YOUR-VERCEL-DOMAIN>
-- Redirect URLs (allow list): https://<YOUR-VERCEL-DOMAIN>/**, http://localhost:3000/**, and Vercel preview URLs https://*-hatwibl24.vercel.app/**
+- Redirect URL allow list: https://<YOUR-VERCEL-DOMAIN>/**  and  http://localhost:3000/**
 
-B. Email + password provider
-- Email provider: enabled. "Confirm email": ON. "Secure email change": ON.
-- Minimum password length: 8.
-- Email OTP / link expiry: 3600 seconds.
+B. Email provider
+- Enable email provider: ON
+- Confirm email: ON
+- Secure email change: ON (the code goes to the CURRENT email as well as the new one)
+- Secure password change: ON
+- Email OTP length: 6
+- Email OTP expiration: 600 seconds
+- Minimum password length: 8, require letters and digits
 
 C. Google provider
-- Enabled. Tell me exactly which Authorized redirect URI I must paste into Google Cloud Console (it is the Supabase callback URL). Do not invent a Google client ID; ask me for it.
+- Enable Google. Tell me the exact "Authorized redirect URI" to paste into Google Cloud Console (the Supabase /auth/v1/callback URL). Ask me for the Google Client ID and Secret; do not invent them, and do not echo the secret back.
 
-D. Email sending (important)
-- Supabase's built-in email server only sends to project team members and at a very low rate, so real managers will not receive confirmation emails. Walk me through connecting a custom SMTP provider. Use Resend (free tier) unless you have a reason not to: sender name "Point of Sale", sender address no-reply@<my domain>. Tell me which values I need to get from Resend and where to paste them. Do not put the SMTP password in chat.
-- Set the auth email rate limit to a sensible production value once custom SMTP works (e.g. 30/hour).
+D. Custom SMTP (required: the built-in sender only reaches project team members)
+- Provider: Resend. Sender name: Point of Sale. Sender address: no-reply@<my domain>.
+- Tell me exactly which values to copy from Resend (host smtp.resend.com, port 465, username "resend", password = a Resend API key) and where they go. I will paste the key myself.
+- After SMTP works, set the email rate limit to 60 per hour.
 
-E. Email templates
-The repo has finished HTML templates in supabase/email-templates/. Paste each one in as-is (they use Supabase's Go template variables like {{ .ConfirmationURL }}, {{ .Email }}, {{ .NewEmail }}, {{ .Token }}):
-- Confirm signup -> confirm-signup.html, subject: "Confirm your email"
-- Reset password -> reset-password.html, subject: "Reset your password"
-- Magic link -> magic-link.html, subject: "Your sign-in link"
-- Change email address -> change-email.html, subject: "Confirm your new email"
-- Reauthentication -> reauthentication.html, subject: "Your verification code"
+E. Email templates: paste the HTML files from hatwibl24/epos supabase/email-templates/ exactly as they are:
+- Confirm signup        -> confirm-signup.html     subject: Your verification code
+- Magic Link            -> magic-link.html         subject: New device sign-in code
+- Change Email Address  -> change-email.html       subject: Confirm your email change
+- Reset Password        -> reset-password.html     subject: Reset your password
+- Reauthentication      -> reauthentication.html   subject: Your security code
+The app uses the 6-digit {{ .Token }} in these emails for: sign-up verification, new-device sign-in, and email change. Make sure each template keeps {{ .Token }}.
 
-Then send a test signup to an address I give you and tell me whether it arrived.
-Report each of A–E as done / needs my input.
+F. Send a test signup to an address I give you and confirm the email arrives with a 6-digit code.
+Report A–F as done / needs my input.
 ```
 
 ---
 
-## Message 4 — Staff (workers) and registered devices tables
+## Prompt 4 — Migration 202612140001_slice2_rate_limits.sql
 
 ```
-Task: create the database tables for shop staff and for devices (tills/phones) that a manager has set up. Today staff and their PINs live only in the browser; this moves them to the database. Make one migration.
+Create migration supabase/migrations/202612140001_slice2_rate_limits.sql:
 
-How login works now (design the tables for this):
-- A manager signs in on a device with email+password. That device is now "registered" to their business.
-- The manager locks the device for staff. A worker types the shop name + location, sees the list of staff at that branch, taps their own name, then enters their 4-digit PIN.
-- Because the person is picked FIRST, PINs no longer need to be unique inside a store.
+1. Table private.api_rate_limits
+   - bucket_key text PRIMARY KEY, CHECK char_length(bucket_key) BETWEEN 3 AND 200
+   - window_started_at timestamptz NOT NULL DEFAULT now()
+   - hit_count integer NOT NULL DEFAULT 0 CHECK (hit_count BETWEEN 0 AND 1000000)
+   - updated_at timestamptz NOT NULL DEFAULT now()
+   - index on (updated_at)
+   - private-table rules from Prompt 1.
 
-1. New table public.workers
-   - id uuid PK default gen_random_uuid()
-   - business_id uuid, store_id uuid, branch_id uuid, with a composite FK (branch_id, store_id, business_id) -> public.branches(id, store_id, business_id) ON DELETE RESTRICT, same pattern as other tables
-   - full_name text, 1–120 chars after trim
-   - role text check in ('cashier', 'assistant_manager')
-   - status text default 'active' check in ('active', 'suspended', 'archived')
-   - contact text null (email or phone, used for assistant managers), max 160 chars
-   - created_by_manager_id uuid -> public.managers(id)
-   - created_at, updated_at timestamptz default now(), with the same updated_at trigger the other tables use
-   - index on (branch_id, status)
-   - RLS ON. SELECT policy: allowed only when the signed-in user is an active member of that business in public.business_memberships. No INSERT/UPDATE/DELETE policies for clients (writes will go through server functions).
-   - No PIN column of any kind.
+2. Function public.slice2_hit_rate_limit(p_bucket_key text, p_max integer, p_window_seconds integer) RETURNS jsonb
+   - validate: p_bucket_key 3–200 chars, p_max 1–10000, p_window_seconds 1–86400.
+   - atomically (INSERT ... ON CONFLICT DO UPDATE, or SELECT ... FOR UPDATE): if now() >= window_started_at + window, reset window_started_at = now(), hit_count = 1; else hit_count = hit_count + 1.
+   - return {"allowed": hit_count <= p_max, "remaining": greatest(p_max - hit_count, 0), "retryAfterSeconds": seconds until the window ends when not allowed, else 0}.
 
-2. Change private.worker_pin_credentials
-   - Drop the unique constraint worker_pin_store_lookup_unique and the column pin_lookup_hmac (no longer needed since the worker is picked by name first; keeping a unique PIN-lookup leaks whether a PIN is already taken).
-   - Add FK worker_id -> public.workers(id) ON DELETE RESTRICT.
-   - Keep zero client grants.
+3. Function public.slice2_purge_rate_limits(p_older_than_seconds integer DEFAULT 86400) RETURNS jsonb: deletes rows whose updated_at is older than that; returns {"deleted": n}.
 
-3. Change private.worker_sessions
-   - Add FK worker_id -> public.workers(id) ON DELETE RESTRICT.
-   - Add column device_id uuid null -> private.registered_devices(id) (create that table first, see 3b).
-
-3b. New table private.registered_devices
-   - id uuid PK, business_id uuid -> public.businesses(id), registered_by_manager_id uuid -> public.managers(id)
-   - label text null (e.g. "Front till"), max 80 chars
-   - token_hash text not null unique, at least 32 chars (only the hash of a device token; never the token)
-   - last_seen_at timestamptz, revoked_at timestamptz null, created_at timestamptz default now()
-   - index on (business_id) where revoked_at is null
-   - Zero client grants (private schema).
-
-4. Every new or changed table gets the same audit-log trigger pattern the existing migrations use, if they have one for this kind of table.
-
-5. Do NOT write the login/PIN functions yet. Claude will write the server API and the SECURITY DEFINER functions next and will send you that migration to apply.
-
-When done: give me the full migration SQL as one block, plus a list showing RLS status and policies for public.workers, and confirm anon cannot select from it.
+Grants per Prompt 1. Return the SQL block.
 ```
 
 ---
 
-## Message 5 — Final check (after 1–4)
+## Prompt 5 — Migration 202612140002_slice2_manager_trusted_devices.sql
 
 ```
-Run a read-only health check on pos-production and report:
-1. Every table in public and private, with RLS on/off and row counts.
-2. Every RLS policy (table, name, command, using/with check).
-3. Every function in public and private that is SECURITY DEFINER, and whether its search_path is set.
-4. Any table in public that has RLS off (there should be none).
-5. Which migrations from hatwibl24/epos supabase/migrations/ are applied, and whether any applied change is missing from the repo.
-Do not change anything in this step.
+Create migration supabase/migrations/202612140002_slice2_manager_trusted_devices.sql.
+
+Purpose: a manager signs in with email + password. On a device we have never seen, the app emails a 6-digit code (sent and checked by Supabase Auth, not by SQL). After the code is correct, the server creates a random device token, keeps it on the device, and stores only its SHA-256 hash here. Manager API calls from devices not in this table are refused.
+
+1. Table private.manager_trusted_devices
+   - id uuid PRIMARY KEY DEFAULT gen_random_uuid()
+   - manager_id uuid NOT NULL REFERENCES public.managers(id) ON DELETE RESTRICT
+   - device_token_hash text NOT NULL UNIQUE, CHECK (device_token_hash ~ '^[a-f0-9]{64}$')
+   - device_label text NULL, CHECK (device_label IS NULL OR char_length(device_label) <= 120)
+   - created_at timestamptz NOT NULL DEFAULT now()
+   - last_seen_at timestamptz NOT NULL DEFAULT now()
+   - revoked_at timestamptz NULL
+   - index manager_trusted_devices_active_idx ON (manager_id) WHERE revoked_at IS NULL
+   - private-table rules from Prompt 1.
+
+2. public.slice2_trust_manager_device(p_manager_id uuid, p_device_token_hash text, p_device_label text) RETURNS jsonb
+   - validate the hash format; manager must exist in public.managers.
+   - insert the row. If the manager now has more than 20 non-revoked devices, set revoked_at = now() on the oldest by last_seen_at until 20 remain.
+   - audit_logs: actor_type 'manager', action 'manager.device_trusted', entity_type 'manager_device', entity_id = new id. business_id: use the manager's first active business from public.business_memberships; if the manager has none yet, skip the audit row.
+   - return {"deviceId", "createdAt"}.
+
+3. public.slice2_check_manager_device(p_manager_id uuid, p_device_token_hash text) RETURNS jsonb
+   - returns {"trusted": true, "deviceId"} only if a row matches manager_id + hash with revoked_at IS NULL; also sets last_seen_at = now() (at most once per minute). Otherwise {"trusted": false}.
+
+4. public.slice2_list_manager_devices(p_manager_id uuid) RETURNS jsonb
+   - array of {"deviceId", "label", "createdAt", "lastSeenAt"} for non-revoked devices, newest last_seen first. Never return the hash.
+
+5. public.slice2_revoke_manager_device(p_manager_id uuid, p_device_id uuid) RETURNS jsonb
+   - sets revoked_at = now() only if the device belongs to that manager; SLICE2_NOT_FOUND otherwise. Audit 'manager.device_revoked'. Returns {"revoked": true}.
+
+6. public.slice2_sync_manager_email(p_manager_id uuid, p_email text) RETURNS jsonb
+   - called by the server after Supabase Auth confirms an email change. Validate email (lowercased, trimmed, 3–254 chars, contains @). Update public.managers.email (normalized the same way the slice1 code normalizes it) and updated_at. Audit 'manager.email_changed' with metadata {"previous_domain", "new_domain"} only (no full addresses). Returns {"email"}.
+
+Grants per Prompt 1. Also write supabase/verification/slice2_manager_devices_verification.sql with checks that: anon/authenticated cannot select the table or execute the functions; an invalid hash is rejected; the 21st device revokes the oldest; revoke of another manager's device fails. Return both SQL blocks.
+```
+
+---
+
+## Prompt 6 — Migration 202612140003_slice2_workers.sql
+
+```
+Create migration supabase/migrations/202612140003_slice2_workers.sql.
+
+Purpose: shop staff (cashiers and assistant managers) move from the browser into the database. Managers create and edit them; staff never sign up themselves. A worker signs in on ANY device: shop name + location -> list of staff at that branch -> tap own name -> 4-digit PIN. Because the person is picked first, PINs do NOT need to be unique.
+
+STEP 0 (safety): private.worker_pin_credentials and private.worker_sessions were created in slice 0C but never used. Check both have 0 rows. If either has rows, STOP and tell me. If both are empty: DROP TABLE private.worker_sessions; DROP TABLE private.worker_pin_credentials; (they are recreated below in a new shape).
+
+1. Table public.workers
+   - id uuid PRIMARY KEY DEFAULT gen_random_uuid()
+   - business_id uuid NOT NULL, store_id uuid NOT NULL, branch_id uuid NOT NULL
+   - CONSTRAINT workers_branch_fkey FOREIGN KEY (branch_id, store_id, business_id) REFERENCES public.branches(id, store_id, business_id) ON DELETE RESTRICT
+   - full_name text NOT NULL, CHECK char_length(btrim(full_name)) BETWEEN 1 AND 120
+   - role text NOT NULL, CHECK (role IN ('cashier', 'assistant_manager'))
+   - status text NOT NULL DEFAULT 'active', CHECK (status IN ('active', 'suspended', 'archived'))
+   - contact text NULL, CHECK (contact IS NULL OR char_length(contact) <= 160)
+   - created_by_manager_id uuid NOT NULL REFERENCES public.managers(id) ON DELETE RESTRICT
+   - created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now() (+ the same updated_at trigger other tables use)
+   - UNIQUE INDEX workers_branch_name_active_uidx ON (branch_id, lower(btrim(full_name))) WHERE status <> 'archived'   (two people with the same name in one branch would be confusing in the picker)
+   - INDEX workers_branch_status_idx ON (branch_id, status)
+   - RLS ENABLED. One policy workers_select_members: FOR SELECT TO authenticated USING the signed-in user (auth.uid()) is an active member of business_id in public.business_memberships (copy how existing policies check membership). No insert/update/delete policies. GRANT SELECT TO authenticated only.
+
+2. Table private.worker_pin_credentials (new shape, mirrors private.manager_pin_credentials)
+   - worker_id uuid PRIMARY KEY REFERENCES public.workers(id) ON DELETE RESTRICT
+   - pin_hash text NOT NULL CHECK (pin_hash ~ '^[a-f0-9]{128}$')
+   - pin_salt text NOT NULL CHECK (pin_salt ~ '^[a-f0-9]{32}$')
+   - hash_algorithm text NOT NULL CHECK (hash_algorithm IN ('scrypt-v1', 'scrypt-pepper-v1'))
+   - failed_attempts integer NOT NULL DEFAULT 0 CHECK (failed_attempts BETWEEN 0 AND 1000)
+   - locked_until timestamptz NULL
+   - attempt_window_started_at timestamptz NOT NULL DEFAULT now()
+   - attempt_window_count integer NOT NULL DEFAULT 0 CHECK (attempt_window_count BETWEEN 0 AND 10000)
+   - created_at, updated_at timestamptz NOT NULL DEFAULT now()
+   - private-table rules.
+
+3. Manager-side functions (server passes the verified manager id; every one must check that p_manager_id is an active member of the worker's/branch's business in public.business_memberships, else SLICE2_FORBIDDEN):
+   a. public.slice2_create_worker(p_manager_id uuid, p_branch_id uuid, p_full_name text, p_role text, p_contact text, p_pin_hash text, p_pin_salt text, p_hash_algorithm text) RETURNS jsonb
+      - look up store_id and business_id from public.branches (branch must be status 'active').
+      - insert public.workers + private.worker_pin_credentials in one transaction. Duplicate active name in the branch -> SLICE2_CONFLICT 'A staff member with this name already works at this branch.'
+      - audit 'worker.created' (metadata: role, branch_id; never the PIN).
+      - return the worker as {"id","businessId","storeId","branchId","fullName","role","status","contact","createdAt"}.
+   b. public.slice2_update_worker(p_manager_id uuid, p_worker_id uuid, p_full_name text, p_role text, p_status text, p_contact text) RETURNS jsonb
+      - any NULL parameter means "leave unchanged". Same duplicate-name rule. Audit 'worker.updated' with which fields changed. Return the worker object.
+      - when status changes to 'suspended' or 'archived', also revoke all of that worker's sessions (table from Prompt 7; if Prompt 7 is not applied yet, add this in Prompt 7 instead).
+   c. public.slice2_set_worker_pin(p_manager_id uuid, p_worker_id uuid, p_pin_hash text, p_pin_salt text, p_hash_algorithm text) RETURNS jsonb
+      - upsert the credential, reset failed_attempts = 0, locked_until = NULL, window counters. Audit 'worker.pin_reset'. Return {"updated": true}.
+   d. public.slice2_list_workers(p_manager_id uuid, p_store_id uuid) RETURNS jsonb
+      - all non-archived workers of that store (all branches), with "pinConfigured" boolean and "lockedUntil". Never hashes.
+
+Grants per Prompt 1. Also write supabase/verification/slice2_workers_verification.sql: anon cannot select public.workers; an authenticated user who is not a member sees 0 rows; a member sees their workers; no column anywhere is named like '%pin%' in public.workers; duplicate active name is rejected; a non-member manager calling slice2_create_worker gets SLICE2_FORBIDDEN. Return both SQL blocks.
+```
+
+---
+
+## Prompt 7 — Migration 202612140004_slice2_terminal_signin.sql
+
+```
+Create migration supabase/migrations/202612140004_slice2_terminal_signin.sql: everything a worker needs to sign in on any device, without a manager being signed in. These functions are called only by the Node server (service_role); the server rate-limits by IP using slice2_hit_rate_limit.
+
+1. Table private.worker_sessions (new shape)
+   - id uuid PRIMARY KEY DEFAULT gen_random_uuid()
+   - worker_id uuid NOT NULL REFERENCES public.workers(id) ON DELETE RESTRICT
+   - business_id uuid NOT NULL, store_id uuid NOT NULL, branch_id uuid NOT NULL, FK (branch_id, store_id, business_id) -> public.branches(id, store_id, business_id)
+   - token_hash text NOT NULL UNIQUE CHECK (token_hash ~ '^[a-f0-9]{64}$')
+   - device_label text NULL CHECK (device_label IS NULL OR char_length(device_label) <= 120)
+   - created_at timestamptz NOT NULL DEFAULT now(), last_activity_at timestamptz NOT NULL DEFAULT now()
+   - expires_at timestamptz NOT NULL, CHECK (expires_at > created_at)
+   - revoked_at timestamptz NULL
+   - INDEX worker_sessions_worker_active_idx ON (worker_id) WHERE revoked_at IS NULL
+   - private-table rules.
+
+2. public.slice2_find_terminal_branch(p_shop_name text, p_location text, p_manager_name text DEFAULT NULL) RETURNS jsonb
+   - normalize all inputs: lower(btrim(regexp_replace(x, '\s+', ' ', 'g'))). Shop name 1–120 chars, location 1–200, manager name optional 1–120.
+   - candidates: active branches (b.status='active') of active stores (s.status='active') where (normalized b.name = shop OR normalized s.store_name = shop) AND normalized b.location = location.
+   - 0 candidates -> {"status": "not_found"}
+   - 1 candidate -> {"status": "found", "branch": {"branchId","branchName","location","storeId","storeName"}}
+   - more than 1 and p_manager_name IS NULL -> {"status": "needs_manager_name"} (do NOT reveal how many or which)
+   - more than 1 and p_manager_name given -> filter by normalized public.managers.display_name of s.owner_manager_id = manager name; then 0 -> not_found, 1 -> found, >1 -> {"status": "ambiguous"}.
+
+3. public.slice2_list_terminal_staff(p_branch_id uuid) RETURNS jsonb
+   - branch must be active, else SLICE2_NOT_FOUND.
+   - array of {"workerId","fullName","role","status"} for workers of that branch with status IN ('active','suspended'), ordered active first then full_name. Only these four fields.
+
+4. public.slice2_begin_worker_pin_verification(p_worker_id uuid, p_branch_id uuid, p_rate_limit_max integer DEFAULT 8, p_rate_limit_window_seconds integer DEFAULT 60) RETURNS jsonb
+   - same behaviour as public.slice1_begin_manager_pin_verification, but for private.worker_pin_credentials, and the worker must belong to p_branch_id and have status 'active' (suspended -> SLICE2_FORBIDDEN 'Account suspended. Contact your manager.'; archived/missing -> SLICE2_NOT_FOUND).
+   - returns the same snapshot shape slice1 returns (pinHash, pinSalt, hashAlgorithm, lockedUntil, retryAfterSeconds, etc.) so the Node code can share the scrypt verifier.
+
+5. public.slice2_complete_worker_pin_verification(p_worker_id uuid, p_succeeded boolean, p_max_failed_attempts integer DEFAULT 5, p_lockout_seconds integer DEFAULT 900) RETURNS jsonb
+   - same behaviour and return shape as public.slice1_complete_manager_pin_verification (verified, remainingAttempts, lockedUntil, retryAfterSeconds). Audit 'worker.pin_failed_lockout' when a lockout starts (actor_type 'cashier' or 'assistant_manager', actor_id = worker id).
+
+6. public.slice2_create_worker_session(p_worker_id uuid, p_token_hash text, p_device_label text, p_ttl_seconds integer DEFAULT 1209600) RETURNS jsonb
+   - worker must be active. TTL 3600–2592000 seconds. Insert session with expires_at = now() + ttl. Audit 'worker.signed_in'.
+   - return {"sessionId","expiresAt","worker":{"id","fullName","role"},"branch":{"id","name","location"},"store":{"id","storeName","currency","inactivityLockMinutes"},"businessId"}.
+
+7. public.slice2_get_worker_session(p_token_hash text) RETURNS jsonb
+   - valid only if revoked_at IS NULL, expires_at > now(), and the worker is still status 'active'. If valid, set last_activity_at = now() (at most once per minute) and return the same object shape as 6. Otherwise return {"valid": false, "reason": "expired" | "revoked" | "suspended" | "not_found"}.
+
+8. public.slice2_revoke_worker_session(p_token_hash text) RETURNS jsonb -> sets revoked_at = now(); audit 'worker.signed_out'; returns {"revoked": true|false}.
+
+9. public.slice2_revoke_worker_sessions_for_worker(p_worker_id uuid) RETURNS jsonb -> revokes all active sessions of that worker; returns {"revoked": n}. Make slice2_update_worker call this when status becomes 'suspended' or 'archived' (CREATE OR REPLACE slice2_update_worker in this migration if needed).
+
+Grants per Prompt 1 (service_role only). Also write supabase/verification/slice2_terminal_verification.sql covering: not_found / found / needs_manager_name / ambiguous cases; staff list never contains any pin or hash field; suspended worker cannot begin verification; 5 failed completions lock the worker; expired and revoked sessions return valid=false; anon and authenticated cannot execute any of these functions. Return both SQL blocks.
+```
+
+---
+
+## Prompt 8 — Final read-only health check
+
+```
+Read-only check of pos-production; change nothing. Report:
+1. Every table in public and private: RLS on/off, FORCE RLS on/off, row count.
+2. Every RLS policy (table, name, roles, command, using, with check).
+3. Every function in public: SECURITY DEFINER yes/no, search_path set yes/no, and which roles can EXECUTE it.
+4. Any public table with RLS off (should be none) and any function executable by anon (should be none).
+5. Which migrations from hatwibl24/epos supabase/migrations/ are applied, and anything applied that is missing from the repo.
+6. Results of every file in supabase/verification/.
 ```
