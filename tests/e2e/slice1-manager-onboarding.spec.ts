@@ -14,10 +14,18 @@ import {
   type FoundationAuditLogRecord,
   type FoundationDataRepository,
   type IdempotencyExecutionInput,
+  type ManagerPinCompletionResult,
+  type ManagerPinCredentialSnapshot,
+  type ManagerPinStatusRecord,
   type ManagerProfileRecord,
+  type PinHashAlgorithm,
   type StoreRecord,
 } from '../../api/_lib/dataAccess.ts';
 import { ApiError } from '../../api/_lib/errors.ts';
+import {
+  createManagerPinService,
+  MANAGER_PIN_POLICY,
+} from '../../api/_lib/managerPinService.ts';
 import {
   createIdempotencyRuntimeCache,
   createManagerService,
@@ -113,6 +121,21 @@ function createInMemoryFoundationRepo(hooks: FailureHook = {}) {
   const branches = new Map<string, BranchRecord>();
   const auditLogs: FoundationAuditLogRecord[] = [];
   const idempotencyRecords = new Map<string, ManagerIdempotencyLedgerRow>();
+  const pinCredentials = new Map<
+    string,
+    {
+      managerId: string;
+      pinHash: string;
+      pinSalt: string;
+      hashAlgorithm: PinHashAlgorithm;
+      failedAttempts: number;
+      lockedUntilMs: number | null;
+      attemptWindowStartedMs: number;
+      attemptWindowCount: number;
+      createdAt: string;
+      updatedAt: string;
+    }
+  >();
   const advisoryLocks = new Map<string, Promise<void>>();
 
   const membershipKey = (businessId: string, managerId: string) =>
@@ -646,6 +669,168 @@ function createInMemoryFoundationRepo(hooks: FailureHook = {}) {
           log.metadata.requestKeyHash === requestKeyHash
       );
     },
+
+    async getManagerPinStatus(managerId): Promise<ManagerPinStatusRecord> {
+      const cred = pinCredentials.get(managerId);
+      if (!cred) {
+        return { configured: false, lockedUntil: null, failedAttempts: 0 };
+      }
+      const nowMs = Date.now();
+      return {
+        configured: true,
+        lockedUntil:
+          cred.lockedUntilMs !== null && cred.lockedUntilMs > nowMs
+            ? new Date(cred.lockedUntilMs).toISOString()
+            : null,
+        failedAttempts: cred.failedAttempts,
+      };
+    },
+
+    async setManagerPinCredential(managerId, input) {
+      if (!managers.has(managerId)) {
+        throw new ApiError(409, 'PROFILE_REQUIRED', 'Manager profile is required before saving an override PIN.');
+      }
+      return withAdvisoryXactLock(`pin::${managerId}`, async () => {
+        const ts = nowIso();
+        const nowMs = Date.now();
+        const existing = pinCredentials.get(managerId);
+        const rotated = Boolean(existing);
+        pinCredentials.set(managerId, {
+          managerId,
+          pinHash: input.pinHash.toLowerCase(),
+          pinSalt: input.pinSalt.toLowerCase(),
+          hashAlgorithm: input.hashAlgorithm,
+          failedAttempts: 0,
+          lockedUntilMs: null,
+          attemptWindowStartedMs: nowMs,
+          attemptWindowCount: 0,
+          createdAt: existing?.createdAt ?? ts,
+          updatedAt: ts,
+        });
+        const firstActiveMembership = Array.from(memberships.values()).find(
+          (m) => m.managerId === managerId && m.status === 'active'
+        );
+        if (firstActiveMembership) {
+          auditLogs.push({
+            id: crypto.randomUUID(),
+            businessId: firstActiveMembership.businessId,
+            storeId: null,
+            branchId: null,
+            actorType: 'manager',
+            actorId: managerId,
+            action: rotated ? 'manager.pin.updated' : 'manager.pin.configured',
+            entityType: 'manager',
+            entityId: managerId,
+            metadata: { hashAlgorithm: input.hashAlgorithm },
+            createdAt: ts,
+          });
+        }
+        return { configured: true, rotated };
+      });
+    },
+
+    async beginManagerPinVerification(managerId, options): Promise<ManagerPinCredentialSnapshot> {
+      return withAdvisoryXactLock(`pin::${managerId}`, async () => {
+        const cred = pinCredentials.get(managerId);
+        if (!cred) {
+          throw new ApiError(409, 'PIN_NOT_CONFIGURED', 'Manager override PIN has not been set yet.');
+        }
+        const nowMs = Date.now();
+        if (cred.lockedUntilMs !== null && cred.lockedUntilMs > nowMs) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((cred.lockedUntilMs - nowMs) / 1000));
+          throw new ApiError(
+            429,
+            'PIN_LOCKED_OUT',
+            'Too many incorrect manager PIN attempts. Try again later.',
+            { headers: { 'Retry-After': String(retryAfterSeconds) } }
+          );
+        }
+        const windowExpiresMs = cred.attemptWindowStartedMs + options.rateLimitWindowSeconds * 1000;
+        if (windowExpiresMs <= nowMs) {
+          cred.attemptWindowStartedMs = nowMs;
+          cred.attemptWindowCount = 1;
+        } else if (cred.attemptWindowCount >= options.rateLimitMax) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((windowExpiresMs - nowMs) / 1000));
+          throw new ApiError(
+            429,
+            'PIN_RATE_LIMITED',
+            'Too many manager PIN attempts. Wait before trying again.',
+            { headers: { 'Retry-After': String(retryAfterSeconds) } }
+          );
+        } else {
+          cred.attemptWindowCount += 1;
+        }
+        cred.updatedAt = nowIso();
+        return {
+          pinHash: cred.pinHash,
+          pinSalt: cred.pinSalt,
+          hashAlgorithm: cred.hashAlgorithm,
+          failedAttempts: cred.failedAttempts,
+        };
+      });
+    },
+
+    async completeManagerPinVerification(managerId, input): Promise<ManagerPinCompletionResult> {
+      return withAdvisoryXactLock(`pin::${managerId}`, async () => {
+        const cred = pinCredentials.get(managerId);
+        if (!cred) {
+          throw new ApiError(409, 'PIN_NOT_CONFIGURED', 'Manager override PIN has not been set yet.');
+        }
+        const nowMs = Date.now();
+        const ts = nowIso();
+        let lockedUntilIso: string | null = null;
+        let retryAfterSeconds = 0;
+        let remainingAttempts = input.maxFailedAttempts;
+        if (input.succeeded) {
+          cred.failedAttempts = 0;
+          cred.lockedUntilMs = null;
+        } else {
+          cred.failedAttempts += 1;
+          if (cred.failedAttempts >= input.maxFailedAttempts) {
+            cred.lockedUntilMs = nowMs + input.lockoutSeconds * 1000;
+            lockedUntilIso = new Date(cred.lockedUntilMs).toISOString();
+            retryAfterSeconds = input.lockoutSeconds;
+            remainingAttempts = 0;
+          } else {
+            cred.lockedUntilMs = null;
+            remainingAttempts = Math.max(0, input.maxFailedAttempts - cred.failedAttempts);
+          }
+        }
+        cred.updatedAt = ts;
+        const firstActiveMembership = Array.from(memberships.values()).find(
+          (m) => m.managerId === managerId && m.status === 'active'
+        );
+        if (firstActiveMembership) {
+          auditLogs.push({
+            id: crypto.randomUUID(),
+            businessId: firstActiveMembership.businessId,
+            storeId: null,
+            branchId: null,
+            actorType: 'manager',
+            actorId: managerId,
+            action: input.succeeded
+              ? 'manager.pin.verified'
+              : lockedUntilIso
+              ? 'manager.pin.locked'
+              : 'manager.pin.failed',
+            entityType: 'manager',
+            entityId: managerId,
+            metadata: {
+              failedAttempts: cred.failedAttempts,
+              locked: Boolean(lockedUntilIso),
+            },
+            createdAt: ts,
+          });
+        }
+        return {
+          verified: input.succeeded,
+          failedAttempts: cred.failedAttempts,
+          lockedUntil: lockedUntilIso,
+          remainingAttempts,
+          retryAfterSeconds,
+        };
+      });
+    },
   };
 
   return {
@@ -657,6 +842,7 @@ function createInMemoryFoundationRepo(hooks: FailureHook = {}) {
     branches,
     auditLogs,
     idempotencyRecords,
+    pinCredentials,
   };
 }
 
@@ -1571,6 +1757,124 @@ test.describe('Stage 4 – Slice 1: Section 2 – Server managerService contract
       code: 'IDEMPOTENCY_KEY_REUSED',
     });
   });
+
+  test('2H. Server-side manager PIN credentials use scrypt hashing, never expose plaintext, reject invalid PINs, and enforce rate limiting & lockout', async () => {
+    const state = createInMemoryFoundationRepo();
+    const service = createManagerService(state.repo, createIdempotencyRuntimeCache());
+    const pinService = createManagerPinService(state.repo, {
+      maxFailedAttempts: 5,
+      lockoutSeconds: 900,
+      rateLimitMax: 8,
+      rateLimitWindowSeconds: 60,
+    });
+
+    await service.completeOnboarding(
+      MANAGER_A,
+      validOnboardingBody,
+      'onboard-pin-sec-001'
+    );
+
+    // 1. Before configuration, status is unconfigured and verify fails closed.
+    expect(await pinService.getPinStatus(MANAGER_A)).toEqual({
+      configured: false,
+      lockedUntil: null,
+      failedAttempts: 0,
+    });
+    await expect(
+      pinService.verifyPin(MANAGER_A, { pin: '1234' })
+    ).rejects.toMatchObject({ status: 409, code: 'PIN_NOT_CONFIGURED' });
+
+    // 2. Setting PIN stores scrypt digest + 32-char hex salt, never plaintext.
+    const setRes = await pinService.setPin(MANAGER_A, { pin: '1234' });
+    expect(setRes).toEqual({ configured: true, rotated: false });
+
+    const stored = state.pinCredentials.get(MANAGER_A.id);
+    expect(stored).toBeTruthy();
+    expect(stored?.pinHash).toMatch(/^[a-f0-9]{128}$/);
+    expect(stored?.pinSalt).toMatch(/^[a-f0-9]{32}$/);
+    expect(['scrypt-v1', 'scrypt-pepper-v1']).toContain(stored?.hashAlgorithm);
+    expect(JSON.stringify(stored)).not.toContain('1234');
+    expect(JSON.stringify(state.auditLogs)).not.toContain('1234');
+
+    const statusAfterSet = await pinService.getPinStatus(MANAGER_A);
+    expect(statusAfterSet).toEqual({
+      configured: true,
+      lockedUntil: null,
+      failedAttempts: 0,
+    });
+    assertNoSensitiveKeysDeep(statusAfterSet);
+
+    // 3. Invalid PIN attempts fail and decrement remaining attempts; valid PIN succeeds & resets counter.
+    await expect(
+      pinService.verifyPin(MANAGER_A, { pin: '9999' })
+    ).rejects.toMatchObject({ status: 403, code: 'PIN_INVALID' });
+    expect(state.pinCredentials.get(MANAGER_A.id)?.failedAttempts).toBe(1);
+
+    expect(await pinService.verifyPin(MANAGER_A, { pin: '1234' })).toEqual({
+      verified: true,
+    });
+    expect(state.pinCredentials.get(MANAGER_A.id)?.failedAttempts).toBe(0);
+
+    // 4. Five consecutive wrong attempts lock out manager; subsequent VALID PIN is also rejected with Retry-After.
+    for (let attempt = 1; attempt < MANAGER_PIN_POLICY.maxFailedAttempts; attempt++) {
+      await expect(
+        pinService.verifyPin(MANAGER_A, { pin: '0000' })
+      ).rejects.toMatchObject({ status: 403, code: 'PIN_INVALID' });
+    }
+    try {
+      await pinService.verifyPin(MANAGER_A, { pin: '0000' });
+      throw new Error('Expected 5th wrong attempt to lock out.');
+    } catch (err) {
+      expect(err).toMatchObject({
+        status: 429,
+        code: 'PIN_LOCKED_OUT',
+        headers: { 'Retry-After': '900' },
+      });
+    }
+
+    await expect(
+      pinService.verifyPin(MANAGER_A, { pin: '1234' })
+    ).rejects.toMatchObject({ status: 429, code: 'PIN_LOCKED_OUT' });
+
+    // 5. Rotating PIN uses a fresh salt, clears lockout, invalidates old PIN, accepts new PIN.
+    const prevSalt = stored?.pinSalt;
+    const rotated = await pinService.setPin(MANAGER_A, { pin: '5678' });
+    expect(rotated).toEqual({ configured: true, rotated: true });
+    expect(state.pinCredentials.get(MANAGER_A.id)?.pinSalt).not.toBe(prevSalt);
+    await expect(
+      pinService.verifyPin(MANAGER_A, { pin: '1234' })
+    ).rejects.toMatchObject({ status: 403, code: 'PIN_INVALID' });
+    expect(await pinService.verifyPin(MANAGER_A, { pin: '5678' })).toEqual({
+      verified: true,
+    });
+
+    // 6. Sliding-window rate limit triggers independently of lockout threshold.
+    const rateLimitedPinService = createManagerPinService(state.repo, {
+      maxFailedAttempts: 20,
+      lockoutSeconds: 900,
+      rateLimitMax: 2,
+      rateLimitWindowSeconds: 60,
+    });
+    await rateLimitedPinService.setPin(MANAGER_A, { pin: '5678' });
+    await expect(
+      rateLimitedPinService.verifyPin(MANAGER_A, { pin: '5678' })
+    ).resolves.toEqual({ verified: true });
+    await expect(
+      rateLimitedPinService.verifyPin(MANAGER_A, { pin: '5678' })
+    ).resolves.toEqual({ verified: true });
+    try {
+      await rateLimitedPinService.verifyPin(MANAGER_A, { pin: '5678' });
+      throw new Error('Expected 3rd request in window to hit rate limit.');
+    } catch (err) {
+      expect(err).toMatchObject({ status: 429, code: 'PIN_RATE_LIMITED' });
+      expect(Number((err as ApiError).headers?.['Retry-After'])).toBeGreaterThan(0);
+    }
+
+    // 7. Reject cross-user / client-supplied ID tampering on PIN endpoints.
+    await expect(
+      pinService.setPin(MANAGER_A, { pin: '5678', managerId: MANAGER_B.id })
+    ).rejects.toMatchObject({ status: 400, code: 'FORBIDDEN_CLIENT_FIELD' });
+  });
 });
 
 const LIVE_URL = (
@@ -1691,18 +1995,240 @@ test.describe('Stage 4 – Slice 1: Section 3 – Live Supabase project probes (
     expect(invalidLogin.data.session).toBeNull();
   });
 
-  test('3E. Live privileged two-manager repository CRUD & isolation', async () => {
+  test('3E. Live privileged two-manager repository CRUD, isolation, idempotency, concurrency, and PIN security', async () => {
     test.skip(
       !LIVE_SECRET_KEY,
-      'SUPABASE_SECRET_KEY is unset; privileged two-manager live CRUD and global sign-out revocation test skipped honestly.'
+      'SUPABASE_SECRET_KEY is unset; live two-manager Supabase integration test skipped honestly.'
     );
     expect(LIVE_SECRET_KEY.length).toBeGreaterThan(0);
+
+    const prevUrl = process.env.SUPABASE_URL;
+    const prevPub = process.env.SUPABASE_PUBLISHABLE_KEY;
+    const prevSecret = process.env.SUPABASE_SECRET_KEY;
+    process.env.SUPABASE_URL = LIVE_URL;
+    process.env.SUPABASE_PUBLISHABLE_KEY = LIVE_PUBLISHABLE_KEY;
+    process.env.SUPABASE_SECRET_KEY = LIVE_SECRET_KEY;
+
+    const { createSupabaseAdminClient, verifySupabaseAccessToken } = await import(
+      '../../api/_lib/supabaseAuth.ts'
+    );
     const { createSupabaseFoundationRepository } = await import(
       '../../api/_lib/dataAccess.ts'
     );
+
+    const adminClient = createSupabaseAdminClient();
+    const anonClient = createClient(LIVE_URL, LIVE_PUBLISHABLE_KEY, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
     const repo = createSupabaseFoundationRepository();
-    const missing = await repo.getManagerProfile(crypto.randomUUID());
-    expect(missing).toBeNull();
+    const runTag = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const qaUsers: Array<{
+      id: string;
+      email: string;
+      password: string;
+      identity: VerifiedManagerIdentity;
+    }> = [];
+
+    try {
+      // Missing manager lookup stays clean before QA account provisioning.
+      expect(await repo.getManagerProfile(crypto.randomUUID())).toBeNull();
+
+      for (const label of ['qa-mgr-a', 'qa-mgr-b']) {
+        const email = `slice1-${label}-${runTag}@example.com`;
+        const password = `QaPass!${crypto.randomBytes(12).toString('hex')}`;
+        const created = await adminClient.auth.admin.createUser({
+          email,
+          password,
+          email_confirm: true,
+          user_metadata: { qa_run: runTag },
+        });
+        expect(created.error).toBeNull();
+        expect(created.data.user?.id).toBeTruthy();
+
+        const signedIn = await anonClient.auth.signInWithPassword({
+          email,
+          password,
+        });
+        expect(signedIn.error).toBeNull();
+        const accessToken = signedIn.data.session?.access_token ?? '';
+        expect(accessToken.length).toBeGreaterThan(20);
+
+        const verified = await verifySupabaseAccessToken(accessToken);
+        expect(verified.emailVerified).toBe(true);
+        expect(verified.email).toBe(email.toLowerCase());
+        qaUsers.push({
+          id: verified.id,
+          email: verified.email!,
+          password,
+          identity: {
+            id: verified.id,
+            email: verified.email!,
+            emailVerified: true,
+            signInProvider: verified.signInProvider,
+            lastSignInAt: verified.lastSignInAt,
+          },
+        });
+      }
+
+      const [mgrA, mgrB] = qaUsers;
+      const serviceA = createManagerService(repo, createIdempotencyRuntimeCache());
+      const serviceB = createManagerService(repo, createIdempotencyRuntimeCache());
+
+      // Manager A completes onboarding cleanly.
+      const onboardA = await serviceA.completeOnboarding(
+        mgrA.identity,
+        {
+          fullName: `QA Manager A ${runTag}`,
+          phone: '+256700000101',
+          businessName: `QA Biz A ${runTag}`,
+          storeName: `QA Store A ${runTag}`,
+          currency: 'UGX',
+          inactivityLockMinutes: 5,
+          primaryBranchName: 'QA Branch A1',
+          primaryBranchLocation: 'Plot 1 QA Road',
+        },
+        `qa-live-onboard-a-${runTag}`
+      );
+      expect(onboardA.replayed).toBe(false);
+      expect(onboardA.business.ownerManagerId).toBe(mgrA.id);
+
+      // Manager B completes independent onboarding cleanly.
+      const onboardB = await serviceB.completeOnboarding(
+        mgrB.identity,
+        {
+          fullName: `QA Manager B ${runTag}`,
+          phone: '+256700000202',
+          businessName: `QA Biz B ${runTag}`,
+          storeName: `QA Store B ${runTag}`,
+          currency: 'USD',
+          inactivityLockMinutes: 10,
+          primaryBranchName: 'QA Branch B1',
+          primaryBranchLocation: 'Plot 2 QA Road',
+        },
+        `qa-live-onboard-b-${runTag}`
+      );
+      expect(onboardB.business.id).not.toBe(onboardA.business.id);
+
+      // Cross-tenant isolation: Manager B cannot read or mutate Manager A's records.
+      const mgrBWorkspace = await serviceB.getWorkspace(mgrB.identity);
+      expect(mgrBWorkspace.businesses.some((b) => b.id === onboardA.business.id)).toBe(false);
+      await expect(
+        serviceB.listStores(mgrB.identity, onboardA.business.id)
+      ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+      await expect(
+        serviceB.createStore(
+          mgrB.identity,
+          onboardA.business.id,
+          { storeName: 'Intruder Store', currency: 'UGX', inactivityLockMinutes: 5 },
+          `qa-live-xtenant-store-${runTag}`
+        )
+      ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+      await expect(
+        serviceB.createBranch(
+          mgrB.identity,
+          onboardA.business.id,
+          onboardA.store.id,
+          { name: 'Intruder Branch', location: 'Nowhere', isPrimary: false },
+          `qa-live-xtenant-branch-${runTag}`
+        )
+      ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+
+      // Durable idempotency replay & payload mismatch conflict on live DB.
+      const bizKey = `qa-live-biz-idem-${runTag}`;
+      const bizCreate1 = await serviceA.createBusiness(
+        mgrA.identity,
+        { name: `QA Second Biz ${runTag}` },
+        bizKey
+      );
+      const bizCreateReplay = await createManagerService(
+        repo,
+        createIdempotencyRuntimeCache()
+      ).createBusiness(
+        mgrA.identity,
+        { name: `QA Second Biz ${runTag}` },
+        bizKey
+      );
+      expect(bizCreateReplay.replayed).toBe(true);
+      expect(bizCreateReplay.business.id).toBe(bizCreate1.business.id);
+
+      await expect(
+        serviceA.createBusiness(
+          mgrA.identity,
+          { name: `QA Conflicting Biz ${runTag}` },
+          bizKey
+        )
+      ).rejects.toMatchObject({ status: 409, code: 'IDEMPOTENCY_KEY_REUSED' });
+
+      // Concurrent identical createStore across separate service instances creates only 1 row.
+      const concStoreKey = `qa-live-conc-store-${runTag}`;
+      const concStorePayload = {
+        storeName: `QA Concurrent Store ${runTag}`,
+        currency: 'UGX',
+        inactivityLockMinutes: 5,
+        primaryBranch: { name: 'Conc Primary', location: 'Plot 3 QA Way' },
+      };
+      const [conc1, conc2] = await Promise.all([
+        createManagerService(repo, createIdempotencyRuntimeCache()).createStore(
+          mgrA.identity,
+          bizCreate1.business.id,
+          concStorePayload,
+          concStoreKey
+        ),
+        createManagerService(repo, createIdempotencyRuntimeCache()).createStore(
+          mgrA.identity,
+          bizCreate1.business.id,
+          concStorePayload,
+          concStoreKey
+        ),
+      ]);
+      expect(conc1.store.id).toBe(conc2.store.id);
+      const listedStores = await serviceA.listStores(mgrA.identity, bizCreate1.business.id);
+      expect(listedStores).toHaveLength(1);
+
+      // Invalid cross-business store-branch request leaves zero partial branch records.
+      await expect(
+        serviceA.createBranch(
+          mgrA.identity,
+          onboardA.business.id,
+          onboardB.store.id,
+          { name: 'Mismatched Store', location: 'Nowhere', isPrimary: false },
+          `qa-live-mismatch-${runTag}`
+        )
+      ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+      const bBranches = await serviceB.listBranches(
+        mgrB.identity,
+        onboardB.business.id,
+        onboardB.store.id
+      );
+      expect(bBranches.some((br) => br.name === 'Mismatched Store')).toBe(false);
+
+      // Server-side manager PIN credentials live verification (when 202612130001 is applied).
+      const pinService = createManagerPinService(repo);
+      const setPinResult = await pinService.setPin(mgrA.identity, { pin: '4321' });
+      expect(setPinResult.configured).toBe(true);
+      await expect(
+        pinService.verifyPin(mgrA.identity, { pin: '9999' })
+      ).rejects.toMatchObject({ status: 403, code: 'PIN_INVALID' });
+      expect(await pinService.verifyPin(mgrA.identity, { pin: '4321' })).toEqual({
+        verified: true,
+      });
+    } finally {
+      // Preserve audit_logs immutability and FK integrity; sign-out QA sessions cleanly and
+      // remove auth users only where FK constraints allow it without altering non-test rows.
+      for (const u of qaUsers) {
+        try {
+          await adminClient.auth.admin.deleteUser(u.id);
+        } catch {
+          // Immutable manager/audit history intentionally retains RESTRICT references when present.
+        }
+      }
+      if (prevUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = prevUrl;
+      if (prevPub === undefined) delete process.env.SUPABASE_PUBLISHABLE_KEY;
+      else process.env.SUPABASE_PUBLISHABLE_KEY = prevPub;
+      if (prevSecret === undefined) delete process.env.SUPABASE_SECRET_KEY;
+      else process.env.SUPABASE_SECRET_KEY = prevSecret;
+    }
   });
 });
 
@@ -1716,7 +2242,15 @@ test.describe('Stage 4 – Slice 1: Section 4 – Restored Original POS UI Cloud
     const viteBin = path.resolve(process.cwd(), 'node_modules/vite/bin/vite.js');
     viteProc = spawn(
       process.execPath,
-      [viteBin, '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+      [
+        viteBin,
+        '--host',
+        '127.0.0.1',
+        '--port',
+        String(port),
+        '--strictPort',
+        '--bypass-lock',
+      ],
       {
         cwd: process.cwd(),
         env: {
@@ -1755,6 +2289,7 @@ test.describe('Stage 4 – Slice 1: Section 4 – Restored Original POS UI Cloud
   test('4A. Restored original LoginScreen -> ManagerSetupScreen -> ManagerDashboard -> ManagerSettingsView with signup recovery, email verification, loading overlay, onboarding retry with stable Idempotency-Key, multi-tenant creation, reload persistence, local preview isolation, and global sign out', async ({
     page,
   }) => {
+    test.setTimeout(90_000);
     const managerId = MANAGER_A.id;
     const managerEmail = 'grace.owner@example.com';
     const fakeJwt = makeFakeJwt(managerId, managerEmail);
@@ -1767,6 +2302,40 @@ test.describe('Stage 4 – Slice 1: Section 4 – Restored Original POS UI Cloud
 
     const db = createInMemoryFoundationRepo();
     const service = createManagerService(db.repo, createIdempotencyRuntimeCache());
+    const pinService = createManagerPinService(db.repo, {
+      maxFailedAttempts: 5,
+      lockoutSeconds: 900,
+      rateLimitMax: 20,
+      rateLimitWindowSeconds: 60,
+    });
+
+    const assertNoPlaintextPinInBrowserStorage = async (
+      disallowedPins: string[]
+    ) => {
+      const dump = await page.evaluate(() => {
+        const entries: Record<string, string> = {};
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i);
+          if (k) {
+            entries[k] = window.localStorage.getItem(k) ?? '';
+          }
+        }
+        return entries;
+      });
+      const serialized = JSON.stringify(dump);
+      expect(serialized).not.toContain('managerPin');
+      for (const secretPin of disallowedPins) {
+        for (const [storageKey, storageValue] of Object.entries(dump)) {
+          if (storageKey.startsWith('pos_cloud_ops_v1:')) {
+            expect(
+              storageValue,
+              `Cloud persistence entry ${storageKey} must never store plaintext manager PIN`
+            ).not.toContain(`"pin":"${secretPin}"`);
+            expect(storageValue).not.toContain(`"managerPin"`);
+          }
+        }
+      }
+    };
 
     const makeAuthUser = () => ({
       id: managerId,
@@ -1897,7 +2466,7 @@ test.describe('Stage 4 – Slice 1: Section 4 – Restored Original POS UI Cloud
       });
     });
 
-    // Stub same-origin /api/manager/* backed by the real createManagerService().
+    // Stub same-origin /api/manager/* backed by real createManagerService() + createManagerPinService().
     await page.route(`${viteBaseUrl}/api/manager/**`, async (route) => {
       const req = route.request();
       const url = new URL(req.url());
@@ -1933,6 +2502,37 @@ test.describe('Stage 4 – Slice 1: Section 4 – Restored Original POS UI Cloud
             status: 200,
             contentType: 'application/json',
             body: JSON.stringify({ ok: true, profile }),
+          });
+          return;
+        }
+
+        if (url.pathname === '/api/manager/pin' && method === 'GET') {
+          const pinStatus = await pinService.getPinStatus(verifiedIdentity);
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, pinStatus }),
+          });
+          return;
+        }
+
+        if (url.pathname === '/api/manager/pin' && method === 'PUT') {
+          const result = await pinService.setPin(verifiedIdentity, body);
+          const pinStatus = await pinService.getPinStatus(verifiedIdentity);
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, ...result, pinStatus }),
+          });
+          return;
+        }
+
+        if (url.pathname === '/api/manager/pin' && method === 'POST') {
+          const result = await pinService.verifyPin(verifiedIdentity, body);
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ ok: true, ...result }),
           });
           return;
         }
@@ -2032,11 +2632,14 @@ test.describe('Stage 4 – Slice 1: Section 4 – Restored Original POS UI Cloud
         });
       } catch (error) {
         const status = error instanceof ApiError ? error.status : 500;
+        const code = error instanceof ApiError ? error.code : 'INTERNAL_ERROR';
         const message = error instanceof Error ? error.message : 'Server error';
+        const headers = error instanceof ApiError && error.headers ? error.headers : undefined;
         await route.fulfill({
           status,
+          headers,
           contentType: 'application/json',
-          body: JSON.stringify({ ok: false, error: message }),
+          body: JSON.stringify({ ok: false, code, error: message }),
         });
       }
     });
@@ -2154,11 +2757,118 @@ test.describe('Stage 4 – Slice 1: Section 4 – Restored Original POS UI Cloud
     await page.getByRole('button', { name: 'Save Profile' }).click();
     await expect(page.getByText('Grace N. Mukasa').first()).toBeVisible();
 
-    // 6. Reload page -> session and server records persist cleanly inside restored ManagerDashboard.
+    // 5B. Server-side PIN is hashed (never plaintext) and absent from localStorage; verify Void/Refund + PIN rotation + lockout.
+    expect(db.pinCredentials.get(managerId)?.pinHash).toMatch(/^[a-f0-9]{128}$/);
+    expect(JSON.stringify(db.pinCredentials.get(managerId))).not.toContain('1234');
+    await assertNoPlaintextPinInBrowserStorage(['1234', '5678', '9999']);
+    await expect(page.locator('#settings-manager-pin')).toHaveValue('');
+
+    // Open Till, ring a sale, and verify server-side Manager PIN on Void/Refund (invalid rejected, valid approved).
+    await page.getByRole('button', { name: 'Overview', exact: true }).click();
+    await page.getByRole('button', { name: 'Open Till / Sell' }).click();
+    await page.getByRole('button', { name: 'Open Shift to Start Selling' }).click();
+    await page.getByRole('button', { name: 'Start Shift' }).click();
+    await page.getByRole('button', { name: /\+ Unlisted/ }).click();
+    await page.locator('#unlisted-name').fill('Sugar');
+    await page.locator('#unlisted-price').fill('3500');
+    await page.getByRole('button', { name: 'Add Item' }).click();
+    await page.getByRole('button', { name: 'Exact', exact: true }).first().click();
+    await page.getByRole('button', { name: /Complete Sale/ }).first().click();
+    await page.getByRole('button', { name: 'New Sale' }).click();
+    await page.getByRole('navigation', { name: 'Register sections' }).getByRole('button', { name: /^Receipts/ }).click();
+    await page.getByRole('button', { name: 'Void / Refund' }).first().click();
+    await page.getByRole('button', { name: 'Void Entire Sale' }).click();
+    await page.getByRole('button', { name: 'Approve with Manager PIN' }).click();
+
+    const pinDialog = page.getByRole('dialog', { name: 'Manager Authorization' });
+    await expect(pinDialog).toBeVisible();
+    for (const d of '9999') {
+      await pinDialog.getByRole('button', { name: d, exact: true }).click();
+    }
+    await expect(pinDialog.getByText(/Incorrect Manager PIN/i)).toBeVisible();
+    for (const d of '1234') {
+      await pinDialog.getByRole('button', { name: d, exact: true }).click();
+    }
+    await expect(pinDialog).toHaveCount(0);
+    await expect(page.getByText('VOIDED').first()).toBeVisible();
+    await page.getByRole('button', { name: 'Back to Dashboard' }).click();
+
+    // Rotate Manager Override PIN to 5678 in Settings -> input stays clear & absent from localStorage.
+    await page.getByRole('button', { name: 'Settings' }).last().click();
+    await page.locator('#settings-manager-pin').fill('5678');
+    await page.getByRole('button', { name: 'Update PIN' }).click();
+    await expect(page.getByText(/Manager override PIN updated/i)).toBeVisible();
+    await expect(page.locator('#settings-manager-pin')).toHaveValue('');
+    await assertNoPlaintextPinInBrowserStorage(['1234', '5678', '9999']);
+
+    // 6. Reload page -> session and server records persist cleanly, still zero plaintext PIN in localStorage.
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.getByText('Grace N. Mukasa').first()).toBeVisible();
     await expect(page.getByLabel('Switch store')).toContainText('Kampala Flagship');
     await expect(page.getByLabel('Switch store')).toContainText('Airport Outlet');
+    await assertNoPlaintextPinInBrowserStorage(['1234', '5678', '9999']);
+
+    // Verify rotated PIN 5678 works & old PIN 1234 fails on Void/Refund, and test lockout after 5 wrong attempts.
+    await page.getByRole('button', { name: 'Open Till / Sell' }).click();
+    const openShiftBtnPostReload = page.getByRole('button', {
+      name: 'Open Shift to Start Selling',
+    });
+    if (await openShiftBtnPostReload.isVisible().catch(() => false)) {
+      await openShiftBtnPostReload.click();
+      await page.getByRole('button', { name: 'Start Shift' }).click();
+    }
+    await page.getByRole('button', { name: /\+ Unlisted/ }).click();
+    await page.locator('#unlisted-name').fill('Bread');
+    await page.locator('#unlisted-price').fill('4000');
+    await page.getByRole('button', { name: 'Add Item' }).click();
+    await page.getByRole('button', { name: 'Exact', exact: true }).first().click();
+    await page.getByRole('button', { name: /Complete Sale/ }).first().click();
+    await page.getByRole('button', { name: 'New Sale' }).click();
+    await page.getByRole('navigation', { name: 'Register sections' }).getByRole('button', { name: /^Receipts/ }).click();
+    await page.getByRole('button', { name: 'Void / Refund' }).first().click();
+    await page.getByRole('button', { name: 'Void Entire Sale' }).click();
+    await page.getByRole('button', { name: 'Approve with Manager PIN' }).click();
+
+    const pinDialog2 = page.getByRole('dialog', { name: 'Manager Authorization' });
+    for (const d of '1234') {
+      await pinDialog2.getByRole('button', { name: d, exact: true }).click();
+    }
+    await expect(pinDialog2.getByText(/Incorrect Manager PIN/i)).toBeVisible();
+    for (const d of '5678') {
+      await pinDialog2.getByRole('button', { name: d, exact: true }).click();
+    }
+    await expect(pinDialog2).toHaveCount(0);
+
+    // Trigger 5 wrong PIN attempts on a 3rd sale to verify UI lockout error message.
+    await page.getByRole('button', { name: 'Register', exact: true }).click();
+    await page.getByRole('button', { name: /\+ Unlisted/ }).click();
+    await page.locator('#unlisted-name').fill('Milk');
+    await page.locator('#unlisted-price').fill('2500');
+    await page.getByRole('button', { name: 'Add Item' }).click();
+    await page.getByRole('button', { name: 'Exact', exact: true }).first().click();
+    await page.getByRole('button', { name: /Complete Sale/ }).first().click();
+    await page.getByRole('button', { name: 'New Sale' }).click();
+    await page.getByRole('navigation', { name: 'Register sections' }).getByRole('button', { name: /^Receipts/ }).click();
+    await page.getByRole('button', { name: 'Void / Refund' }).first().click();
+    await page.getByRole('button', { name: 'Void Entire Sale' }).click();
+    await page.getByRole('button', { name: 'Approve with Manager PIN' }).click();
+
+    const pinDialog3 = page.getByRole('dialog', { name: 'Manager Authorization' });
+    for (let wrongTry = 0; wrongTry < 5; wrongTry += 1) {
+      for (const d of '0000') {
+        await pinDialog3.getByRole('button', { name: d, exact: true }).click();
+      }
+      if (wrongTry < 4) {
+        await expect(pinDialog3.getByText(/Incorrect Manager PIN/i)).toBeVisible();
+      } else {
+        await expect(
+          pinDialog3.getByText(/Too many incorrect manager PIN attempts/i)
+        ).toBeVisible();
+      }
+    }
+    await pinDialog3.getByRole('button', { name: 'Close PIN keypad' }).click();
+    await page.getByRole('button', { name: 'Close void or refund dialog' }).click();
+    await page.getByRole('button', { name: 'Back to Dashboard' }).click();
 
     // 7. Explicit local demo preview shows non-authoritative notice & returns cleanly.
     await page.getByRole('button', { name: 'Settings' }).last().click();
@@ -2175,6 +2885,7 @@ test.describe('Stage 4 – Slice 1: Section 4 – Restored Original POS UI Cloud
     await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
     expect(logoutCalledGlobally).toBe(true);
     await expect(page.getByText('Airport Outlet')).toHaveCount(0);
+    await assertNoPlaintextPinInBrowserStorage(['1234', '5678', '9999']);
   });
 });
 

@@ -67,7 +67,8 @@ interface ManagerSettingsViewProps {
   onUpdateManagerSecurity?: (patch: {
     email?: string;
     pin?: string;
-  }) => void;
+  }) => Promise<void> | void;
+  isCloudMode?: boolean;
   onUpdateManagerProfile?: (patch: {
     displayName: string;
     phone?: string;
@@ -199,6 +200,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
   onUpdateStoreCheckoutRules,
   onUpdateStoreHardwareSetup,
   onUpdateManagerSecurity,
+  isCloudMode = false,
   onUpdateManagerProfile,
   onAddBranchToStore,
   onOpenLocalPreview,
@@ -248,8 +250,12 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
-  const [pinDraft, setPinDraft] = useState(manager.pin);
+  const isCloudSecurityMode = Boolean(isCloudMode || onUpdateManagerProfile);
+  const [pinDraft, setPinDraft] = useState(() =>
+    isCloudSecurityMode ? '' : manager.pin
+  );
   const [showOverridePin, setShowOverridePin] = useState(false);
+  const [pinSaving, setPinSaving] = useState(false);
   const [pinStatus, setPinStatus] = useState<{
     type: 'ok' | 'err';
     text: string;
@@ -312,10 +318,10 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
 
   useEffect(() => {
     setEmailDraft(manager.contact);
-    setPinDraft(manager.pin);
+    setPinDraft(isCloudSecurityMode ? '' : manager.pin);
     setProfileNameDraft(manager.fullName);
     setProfilePhoneDraft(manager.phone ?? '');
-  }, [manager.contact, manager.pin, manager.fullName, manager.phone]);
+  }, [manager.contact, manager.pin, manager.fullName, manager.phone, isCloudSecurityMode]);
 
   const handleSaveManagerProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -440,8 +446,9 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
     showSaved('Manager email updated');
   };
 
-  const handleUpdatePin = (e: React.FormEvent) => {
+  const handleUpdatePin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pinSaving) return;
     const cleanPin = pinDraft.trim();
     if (!/^\d{4}$/.test(cleanPin)) {
       setPinStatus({
@@ -450,9 +457,27 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
       });
       return;
     }
-    onUpdateManagerSecurity?.({ pin: cleanPin });
-    setPinStatus({ type: 'ok', text: 'Override PIN updated' });
-    showSaved('Manager override PIN updated');
+    setPinSaving(true);
+    setPinStatus(null);
+    try {
+      await onUpdateManagerSecurity?.({ pin: cleanPin });
+      if (isCloudSecurityMode) {
+        setPinDraft('');
+        setShowOverridePin(false);
+      }
+      setPinStatus({ type: 'ok', text: 'Override PIN updated' });
+      showSaved('Manager override PIN updated');
+    } catch (err) {
+      setPinStatus({
+        type: 'err',
+        text:
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message
+            : 'Unable to update override PIN.',
+      });
+    } finally {
+      setPinSaving(false);
+    }
   };
 
   const currentPaymentMethods = storeConfig.acceptedPaymentMethods ?? [
@@ -1201,9 +1226,10 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
             </div>
             <button
               type="submit"
-              className="rounded-xl border border-white/[0.14] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+              disabled={pinSaving}
+              className="rounded-xl border border-white/[0.14] bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-60 px-4 py-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
             >
-              Update PIN
+              {pinSaving ? 'Updating...' : 'Update PIN'}
             </button>
           </div>
           {pinStatus && (

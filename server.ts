@@ -8,6 +8,7 @@ import maChatHandler from './api/ai/ma-chat.ts';
 import managerWorkspaceHandler from './api/manager/workspace.ts';
 import managerProfileHandler from './api/manager/profile.ts';
 import managerOnboardingHandler from './api/manager/onboarding.ts';
+import managerPinHandler from './api/manager/pin.ts';
 import managerBusinessesHandler from './api/manager/businesses.ts';
 import managerStoresHandler from './api/manager/businesses/[businessId]/stores.ts';
 import managerBranchesHandler from './api/manager/businesses/[businessId]/stores/[storeId]/branches.ts';
@@ -79,6 +80,10 @@ async function startServer() {
 
   app.all('/api/manager/onboarding', (req, res) => {
     void managerOnboardingHandler(req, res);
+  });
+
+  app.all('/api/manager/pin', (req, res) => {
+    void managerPinHandler(req, res);
   });
 
   app.all('/api/manager/businesses/:businessId/stores/:storeId/branches', (req, res) => {

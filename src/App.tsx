@@ -50,8 +50,10 @@ import {
   fetchManagerWorkspace,
   generateIdempotencyKey,
   ManagerApiError,
+  setManagerPin,
   submitManagerOnboarding,
   updateManagerProfile,
+  verifyManagerPin,
   type BranchDto,
   type CreateBranchPayload,
   type ManagerWorkspaceDto,
@@ -377,6 +379,11 @@ interface PosWorkspaceShellProps {
     branch: { name: string; location: string; phone?: string }
   ) => Promise<void> | void;
   onOpenLocalPreview?: () => void;
+  isCloudAuthoritative?: boolean;
+  onVerifyManagerPinCloud?: (
+    pin: string
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onUpdateManagerSecurityCloud?: (patch: { pin?: string }) => Promise<void>;
 }
 
 function PosWorkspaceShell({
@@ -415,6 +422,9 @@ function PosWorkspaceShell({
   onUpdateManagerProfile,
   onAddBranchToStore,
   onOpenLocalPreview,
+  isCloudAuthoritative = false,
+  onVerifyManagerPinCloud,
+  onUpdateManagerSecurityCloud,
 }: PosWorkspaceShellProps) {
   const activeStore = stores.find((s) => s.id === activeStoreId) ?? stores[0];
   const activeBranch =
@@ -1165,11 +1175,33 @@ function PosWorkspaceShell({
     );
   };
 
-  const handleUpdateManagerSecurity = (patch: {
+  const handleUpdateManagerSecurity = async (patch: {
     email?: string;
     pin?: string;
   }) => {
     if (!activeStore) return;
+    if (isCloudAuthoritative) {
+      if (patch.pin !== undefined && /^\d{4}$/.test(patch.pin)) {
+        await onUpdateManagerSecurityCloud?.({ pin: patch.pin });
+        updateActiveStore((st) => ({
+          ...st,
+          activityLog: [
+            createActivityEntry({
+              branchId: st.branches[0]?.id ?? '',
+              branchName: st.storeConfig.storeName,
+              type: 'security',
+              actorId: st.manager.id,
+              actorName: st.manager.fullName,
+              actorRole: 'Manager',
+              summary: 'Updated manager override PIN',
+            }),
+            ...(st.activityLog ?? []),
+          ].slice(0, 250),
+        }));
+      }
+      return;
+    }
+
     const currentMgrContact = activeStore.manager.contact.trim().toLowerCase();
     updateStores((prevStores) =>
       prevStores.map((st) => {
@@ -1204,13 +1236,14 @@ function PosWorkspaceShell({
     );
   };
 
-  const verifyAuthorizerPin = (
+  const verifyAuthorizerPin = async (
     pin: string,
     requesterId: string,
     requesterRole: WorkerRole = 'Cashier'
-  ):
+  ): Promise<
     | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
-    | { ok: false; error: string } => {
+    | { ok: false; error: string }
+  > => {
     if (!activeStore || !activeBranch) {
       return { ok: false, error: 'Store context not active.' };
     }
@@ -1218,6 +1251,51 @@ function PosWorkspaceShell({
     if (!/^\d{4}$/.test(clean)) {
       return { ok: false, error: 'Enter a valid 4-digit PIN.' };
     }
+
+    if (isCloudAuthoritative) {
+      const matchedAsst = (activeStore.assistantManagers ?? []).find(
+        (am) =>
+          am.pin === clean &&
+          (!am.branchId || am.branchId === activeBranch.id)
+      );
+      if (matchedAsst) {
+        if (
+          requesterRole === 'Cashier' &&
+          (matchedAsst.id === requesterId ||
+            (matchedAsst.workerId && matchedAsst.workerId === requesterId))
+        ) {
+          return {
+            ok: false,
+            error: 'Cashiers cannot approve their own void or refund.',
+          };
+        }
+        return {
+          ok: true,
+          approver: {
+            id: matchedAsst.workerId ?? matchedAsst.id,
+            name: matchedAsst.fullName,
+            role: 'Assistant Manager',
+          },
+        };
+      }
+
+      if (!onVerifyManagerPinCloud) {
+        return { ok: false, error: 'Server PIN verification is unavailable.' };
+      }
+      const serverCheck = await onVerifyManagerPinCloud(clean);
+      if (serverCheck.ok) {
+        return {
+          ok: true,
+          approver: {
+            id: activeStore.manager.id,
+            name: activeStore.manager.fullName,
+            role: 'Manager',
+          },
+        };
+      }
+      return { ok: false, error: serverCheck.error };
+    }
+
     if (activeStore.manager.pin === clean) {
       return {
         ok: true,
@@ -2272,6 +2350,7 @@ function PosWorkspaceShell({
         onUpdateStoreCheckoutRules={handleUpdateStoreCheckoutRules}
         onUpdateStoreHardwareSetup={handleUpdateStoreHardwareSetup}
         onUpdateManagerSecurity={handleUpdateManagerSecurity}
+        isCloudMode={isCloudAuthoritative}
         onUpdateManagerProfile={onUpdateManagerProfile}
         onAddBranchToStore={onAddBranchToStore}
         onOpenLocalPreview={onOpenLocalPreview}
@@ -2700,18 +2779,13 @@ function CloudPosApp({
           prevOverlay
         );
         const nextStores = updater(prevStores);
-        let nextManagerPin = prevOverlay.managerPin;
         const nextStoreOverlays: Record<string, CloudOpsStoreOverlay> = {
           ...prevOverlay.stores,
         };
         for (const st of nextStores) {
           nextStoreOverlays[st.id] = extractStoreOpsOverlay(st);
-          if (st.manager.pin && st.manager.pin !== '0000') {
-            nextManagerPin = st.manager.pin;
-          }
         }
         const nextOverlay: CloudOpsOverlay = {
-          ...(nextManagerPin ? { managerPin: nextManagerPin } : {}),
           stores: nextStoreOverlays,
         };
         saveCloudOpsOverlay(activeUserId, nextOverlay);
@@ -2787,6 +2861,10 @@ function CloudPosApp({
         () => submitManagerOnboarding(onboardingPayload, idemKey),
         { mode: 'blocking', label: 'Setting up your store workspace...' }
       );
+      await withLoading(() => setManagerPin(payload.pin.trim()), {
+        mode: 'blocking',
+        label: 'Securing manager PIN...',
+      });
       onboardingDraftKey.resetKey();
       setOnboardingRecovery(null);
       setOnboardingError(null);
@@ -2798,7 +2876,6 @@ function CloudPosApp({
       );
       setOpsOverlay((prevOverlay) => {
         const nextOverlay: CloudOpsOverlay = {
-          managerPin: payload.pin,
           stores: {
             ...prevOverlay.stores,
             [result.store.id]: initialOps,
@@ -2823,6 +2900,7 @@ function CloudPosApp({
         stores: result.workspace.stores,
         branches: result.workspace.branches,
         onboardingComplete: result.workspace.onboardingComplete,
+        pinConfigured: true,
       });
       setActiveStoreId(result.store.id);
       setActiveBranchId(result.branches[0]?.id ?? null);
@@ -2995,6 +3073,36 @@ function CloudPosApp({
     );
     notifySuccess(`Branch "${result.branch.name}" added`);
   };
+
+  const handleCloudVerifyManagerPin = useCallback(
+    async (pin: string): Promise<{ ok: true } | { ok: false; error: string }> => {
+      try {
+        await verifyManagerPin(pin);
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error:
+            error instanceof Error && error.message.trim().length > 0
+              ? error.message
+              : 'Incorrect Manager PIN.',
+        };
+      }
+    },
+    []
+  );
+
+  const handleCloudUpdateManagerSecurity = useCallback(
+    async (patch: { pin?: string }) => {
+      if (!patch.pin) return;
+      await withLoading(() => setManagerPin(patch.pin!), {
+        mode: 'bar',
+        label: 'Updating override PIN...',
+      });
+      setWorkspace((prev) => (prev ? { ...prev, pinConfigured: true } : prev));
+    },
+    [withLoading]
+  );
 
   const handleCloudResetStoreOps = (storeId: string) => {
     if (!activeUserId) return;
@@ -3244,6 +3352,9 @@ function CloudPosApp({
       onUpdateManagerProfile={handleCloudUpdateManagerProfile}
       onAddBranchToStore={handleCloudAddBranchToStore}
       onOpenLocalPreview={onOpenLocalPreview}
+      isCloudAuthoritative={true}
+      onVerifyManagerPinCloud={handleCloudVerifyManagerPin}
+      onUpdateManagerSecurityCloud={handleCloudUpdateManagerSecurity}
     />
   );
 }

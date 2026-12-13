@@ -5,7 +5,11 @@ interface PinModalProps {
   isOpen: boolean;
   title: string;
   subtitle: string;
-  onValidatePin: (pin: string) => { ok: boolean; error?: string };
+  onValidatePin: (
+    pin: string
+  ) =>
+    | { ok: boolean; error?: string }
+    | Promise<{ ok: boolean; error?: string }>;
   onClose: () => void;
 }
 
@@ -18,9 +22,11 @@ export const PinModal: React.FC<PinModalProps> = ({
 }) => {
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
+  const [verifying, setVerifying] = useState(false);
 
   const pinRef = useRef('');
   const submittingRef = useRef(false);
+  const openSessionRef = useRef(0);
   const submitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const validateRef = useRef(onValidatePin);
   const closeRef = useRef(onClose);
@@ -36,38 +42,50 @@ export const PinModal: React.FC<PinModalProps> = ({
   }, []);
 
   useEffect(() => {
+    openSessionRef.current += 1;
     cancelPendingSubmit();
     submittingRef.current = false;
-    if (isOpen) {
-      pinRef.current = '';
-      setPin('');
-      setError('');
-    } else {
-      pinRef.current = '';
-      setPin('');
-      setError('');
-    }
+    setVerifying(false);
+    pinRef.current = '';
+    setPin('');
+    setError('');
     return () => {
       cancelPendingSubmit();
     };
   }, [isOpen, title, subtitle, cancelPendingSubmit]);
 
   const submitPin = useCallback(
-    (candidate: string) => {
+    async (candidate: string) => {
       cancelPendingSubmit();
       if (submittingRef.current || candidate.length !== 4) return;
       submittingRef.current = true;
-      const result = validateRef.current(candidate);
-      if (result.ok) {
-        setError('');
+      setVerifying(true);
+      const sessionToken = openSessionRef.current;
+      try {
+        const result = await validateRef.current(candidate);
+        if (sessionToken !== openSessionRef.current) return;
+        if (result.ok) {
+          setError('');
+          pinRef.current = '';
+          setPin('');
+        } else {
+          setError(result.error || 'Incorrect PIN');
+          pinRef.current = '';
+          setPin('');
+        }
+      } catch (err) {
+        if (sessionToken !== openSessionRef.current) return;
+        setError(
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message
+            : 'Unable to verify PIN. Try again.'
+        );
         pinRef.current = '';
         setPin('');
-      } else {
-        setError(result.error || 'Incorrect PIN');
-        pinRef.current = '';
-        setPin('');
+      } finally {
+        submittingRef.current = false;
+        setVerifying(false);
       }
-      submittingRef.current = false;
     },
     [cancelPendingSubmit]
   );
@@ -108,8 +126,10 @@ export const PinModal: React.FC<PinModalProps> = ({
   }, [cancelPendingSubmit]);
 
   const handleModalClose = useCallback(() => {
+    openSessionRef.current += 1;
     cancelPendingSubmit();
     submittingRef.current = false;
+    setVerifying(false);
     pinRef.current = '';
     setPin('');
     setError('');
@@ -203,6 +223,10 @@ export const PinModal: React.FC<PinModalProps> = ({
           <div className="min-h-6 flex items-center justify-center mb-5">
             {error ? (
               <p className="text-xs font-medium text-[#FF453A] text-center">{error}</p>
+            ) : verifying ? (
+              <p className="text-xs text-[#86868B] text-center">
+                Verifying PIN...
+              </p>
             ) : (
               <p className="text-xs text-[#86868B] text-center">
                 Enter your 4-digit PIN

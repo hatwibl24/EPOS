@@ -75,6 +75,7 @@ export interface ManagerWorkspaceSnapshot {
   stores: StoreRecord[];
   branches: BranchRecord[];
   onboardingComplete: boolean;
+  pinConfigured?: boolean;
 }
 
 export interface OnboardingResult {
@@ -453,6 +454,18 @@ export function createManagerService(
       stores.length > 0 &&
       branches.some((branch) => branch.isPrimary && branch.status === 'active');
 
+    let pinConfigured = false;
+    if (profile !== null) {
+      try {
+        const pinStatus = await repo.getManagerPinStatus(identity.id);
+        pinConfigured = pinStatus.configured;
+      } catch (err) {
+        if (!(err instanceof ApiError && err.code === 'SCHEMA_NOT_READY')) {
+          throw err;
+        }
+      }
+    }
+
     return {
       authoritative: true,
       profile,
@@ -461,6 +474,7 @@ export function createManagerService(
       stores,
       branches,
       onboardingComplete,
+      pinConfigured,
     };
   }
 

@@ -103,7 +103,11 @@ interface AssistantManagerDashboardProps {
     requesterRole?: WorkerRole
   ) =>
     | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
-    | { ok: false; error: string };
+    | { ok: false; error: string }
+    | Promise<
+        | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
+        | { ok: false; error: string }
+      >;
   onResolveApprovalRequest?: (
     requestId: string,
     decision: 'Approved' | 'Rejected',
@@ -2235,8 +2239,8 @@ export const AssistantManagerDashboard: React.FC<
           isOpen={Boolean(approvalPinTarget)}
           title="Approve Void / Refund"
           subtitle={`Enter Manager or Assistant Manager PIN to approve ${approvalPinTarget.receiptNumber}`}
-          onValidatePin={(pin) => {
-            const res = onVerifyAuthorizerPin(
+          onValidatePin={async (pin) => {
+            const res = await onVerifyAuthorizerPin(
               pin,
               approvalPinTarget.requestedById,
               'Cashier'

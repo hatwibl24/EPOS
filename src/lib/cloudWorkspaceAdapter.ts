@@ -75,7 +75,6 @@ export interface CloudOpsStoreOverlay {
 }
 
 export interface CloudOpsOverlay {
-  managerPin?: string;
   stores: Record<string, CloudOpsStoreOverlay>;
 }
 
@@ -111,16 +110,20 @@ export function loadCloudOpsOverlay(userId: string): CloudOpsOverlay {
     return { stores: {} };
   }
   try {
-    const raw = window.localStorage.getItem(`${CLOUD_OPS_STORAGE_PREFIX}${userId}`);
+    const storageKey = `${CLOUD_OPS_STORAGE_PREFIX}${userId}`;
+    const raw = window.localStorage.getItem(storageKey);
     if (!raw) return { stores: {} };
-    const parsed = JSON.parse(raw) as Partial<CloudOpsOverlay>;
-    return {
-      ...(typeof parsed.managerPin === 'string' && /^\d{4}$/.test(parsed.managerPin)
-        ? { managerPin: parsed.managerPin }
-        : {}),
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const cleanOverlay: CloudOpsOverlay = {
       stores:
-        parsed.stores && typeof parsed.stores === 'object' ? parsed.stores : {},
+        parsed && typeof parsed.stores === 'object' && parsed.stores !== null
+          ? (parsed.stores as Record<string, CloudOpsStoreOverlay>)
+          : {},
     };
+    if (parsed && 'managerPin' in parsed) {
+      window.localStorage.setItem(storageKey, JSON.stringify(cleanOverlay));
+    }
+    return cleanOverlay;
   } catch {
     return { stores: {} };
   }
@@ -129,9 +132,12 @@ export function loadCloudOpsOverlay(userId: string): CloudOpsOverlay {
 export function saveCloudOpsOverlay(userId: string, overlay: CloudOpsOverlay): void {
   if (!userId || typeof window === 'undefined') return;
   try {
+    const cleanOverlay: CloudOpsOverlay = {
+      stores: overlay.stores ?? {},
+    };
     window.localStorage.setItem(
       `${CLOUD_OPS_STORAGE_PREFIX}${userId}`,
-      JSON.stringify(overlay)
+      JSON.stringify(cleanOverlay)
     );
   } catch {
     // Ignore storage quota errors
@@ -320,7 +326,7 @@ export function mapWorkspaceDtoToStoreWorkspaces(
     contact: workspace.profile?.email || workspace.user.email,
     ...(workspace.profile?.phone ? { phone: workspace.profile.phone } : {}),
     title: 'Manager',
-    pin: overlay.managerPin ?? '0000',
+    pin: '',
   };
 
   const storeToBusinessMap: Record<string, string> = {};

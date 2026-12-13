@@ -136,6 +136,29 @@ export interface IdempotencyExecutionInput {
   operation?: string;
 }
 
+export type PinHashAlgorithm = 'scrypt-v1' | 'scrypt-pepper-v1';
+
+export interface ManagerPinStatusRecord {
+  configured: boolean;
+  lockedUntil: string | null;
+  failedAttempts: number;
+}
+
+export interface ManagerPinCredentialSnapshot {
+  pinHash: string;
+  pinSalt: string;
+  hashAlgorithm: PinHashAlgorithm;
+  failedAttempts: number;
+}
+
+export interface ManagerPinCompletionResult {
+  verified: boolean;
+  failedAttempts: number;
+  lockedUntil: string | null;
+  remainingAttempts: number;
+  retryAfterSeconds: number;
+}
+
 export interface FoundationDataRepository {
   getManagerProfile(managerId: string): Promise<ManagerProfileRecord | null>;
   upsertOwnManagerProfile(
@@ -202,6 +225,30 @@ export interface FoundationDataRepository {
     actorId: string,
     requestKeyHash: string
   ): Promise<FoundationAuditLogRecord[]>;
+  getManagerPinStatus(managerId: string): Promise<ManagerPinStatusRecord>;
+  setManagerPinCredential(
+    managerId: string,
+    input: {
+      pinHash: string;
+      pinSalt: string;
+      hashAlgorithm: PinHashAlgorithm;
+    }
+  ): Promise<{ configured: boolean; rotated: boolean }>;
+  beginManagerPinVerification(
+    managerId: string,
+    options: {
+      rateLimitMax: number;
+      rateLimitWindowSeconds: number;
+    }
+  ): Promise<ManagerPinCredentialSnapshot>;
+  completeManagerPinVerification(
+    managerId: string,
+    input: {
+      succeeded: boolean;
+      maxFailedAttempts: number;
+      lockoutSeconds: number;
+    }
+  ): Promise<ManagerPinCompletionResult>;
 }
 
 const MAX_LIST_LIMIT = 100;
@@ -219,11 +266,51 @@ const BRANCH_COLUMNS =
 const AUDIT_LOG_COLUMNS =
   'id, business_id, store_id, branch_id, actor_type, actor_id, action, entity_type, entity_id, metadata, created_at';
 
+function extractRetryAfterSeconds(message: string, fallbackSeconds: number): number {
+  const match = message.match(/RETRY_AFTER=(\d+)/);
+  if (!match) return fallbackSeconds;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallbackSeconds;
+}
+
+function formatWaitDuration(seconds: number): string {
+  if (seconds >= 60) {
+    const mins = Math.ceil(seconds / 60);
+    return `${mins} ${mins === 1 ? 'minute' : 'minutes'}`;
+  }
+  return `${seconds}s`;
+}
+
 export function mapDatabaseError(
   error: { code?: string | null; message?: string | null },
   conflictMessage = 'A conflicting record already exists.'
 ): never {
   const message = typeof error.message === 'string' ? error.message : '';
+  if (message.includes('SLICE1_PIN_LOCKED_OUT:')) {
+    const retryAfter = extractRetryAfterSeconds(message, 900);
+    throw new ApiError(
+      429,
+      'PIN_LOCKED_OUT',
+      `Too many incorrect manager PIN attempts. Try again in ${formatWaitDuration(retryAfter)}.`,
+      { headers: { 'Retry-After': String(retryAfter) } }
+    );
+  }
+  if (message.includes('SLICE1_PIN_RATE_LIMITED:')) {
+    const retryAfter = extractRetryAfterSeconds(message, 60);
+    throw new ApiError(
+      429,
+      'PIN_RATE_LIMITED',
+      `Too many PIN verification attempts. Wait ${formatWaitDuration(retryAfter)} before trying again.`,
+      { headers: { 'Retry-After': String(retryAfter) } }
+    );
+  }
+  if (message.includes('SLICE1_PIN_NOT_CONFIGURED:')) {
+    throw new ApiError(
+      409,
+      'PIN_NOT_CONFIGURED',
+      'Set a manager override PIN in Manager Settings before using manager PIN authorization.'
+    );
+  }
   if (message.includes('SLICE1_IDEMPOTENCY_KEY_REUSED:')) {
     throw new ApiError(
       409,
@@ -917,6 +1004,161 @@ export function createSupabaseFoundationRepository(): FoundationDataRepository {
 
       if (error) mapDatabaseError(error);
       return (data ?? []).map((row) => mapAuditLogRow(row as Record<string, unknown>));
+    },
+
+    async getManagerPinStatus(managerId) {
+      const safeManagerId = validateUuid(managerId, 'managerId');
+      const client = createSupabaseAdminClient();
+      const { data, error } = await client.rpc('slice1_get_manager_pin_status', {
+        p_manager_id: safeManagerId,
+      });
+
+      if (error) mapDatabaseError(error);
+      if (!data || typeof data !== 'object') {
+        throw new ApiError(
+          503,
+          'DATABASE_ERROR',
+          'Unexpected response from manager PIN status RPC.'
+        );
+      }
+      const record = data as Record<string, unknown>;
+      return {
+        configured: Boolean(record.configured),
+        lockedUntil:
+          typeof record.locked_until === 'string' ? record.locked_until : null,
+        failedAttempts:
+          typeof record.failed_attempts === 'number' ? record.failed_attempts : 0,
+      };
+    },
+
+    async setManagerPinCredential(managerId, input) {
+      const safeManagerId = validateUuid(managerId, 'managerId');
+      const pinHash = validateString(input.pinHash, 'pinHash', {
+        minLength: 128,
+        maxLength: 128,
+        pattern: /^[a-f0-9]{128}$/i,
+      }).toLowerCase();
+      const pinSalt = validateString(input.pinSalt, 'pinSalt', {
+        minLength: 32,
+        maxLength: 32,
+        pattern: /^[a-f0-9]{32}$/i,
+      }).toLowerCase();
+      const hashAlgorithm = validateEnum(
+        input.hashAlgorithm,
+        ['scrypt-v1', 'scrypt-pepper-v1'] as const,
+        'hashAlgorithm'
+      );
+
+      const client = createSupabaseAdminClient();
+      const { data, error } = await client.rpc('slice1_set_manager_pin_credential', {
+        p_manager_id: safeManagerId,
+        p_pin_hash: pinHash,
+        p_pin_salt: pinSalt,
+        p_hash_algorithm: hashAlgorithm,
+      });
+
+      if (error) mapDatabaseError(error);
+      if (!data || typeof data !== 'object') {
+        throw new ApiError(
+          503,
+          'DATABASE_ERROR',
+          'Unexpected response from set manager PIN RPC.'
+        );
+      }
+      const record = data as Record<string, unknown>;
+      return {
+        configured: Boolean(record.configured),
+        rotated: Boolean(record.rotated),
+      };
+    },
+
+    async beginManagerPinVerification(managerId, options) {
+      const safeManagerId = validateUuid(managerId, 'managerId');
+      const rateLimitMax = validateInteger(options.rateLimitMax, 'rateLimitMax', {
+        min: 1,
+        max: 100,
+      });
+      const rateLimitWindowSeconds = validateInteger(
+        options.rateLimitWindowSeconds,
+        'rateLimitWindowSeconds',
+        { min: 10, max: 3600 }
+      );
+
+      const client = createSupabaseAdminClient();
+      const { data, error } = await client.rpc('slice1_begin_manager_pin_verification', {
+        p_manager_id: safeManagerId,
+        p_rate_limit_max: rateLimitMax,
+        p_rate_limit_window_seconds: rateLimitWindowSeconds,
+      });
+
+      if (error) mapDatabaseError(error);
+      if (!data || typeof data !== 'object') {
+        throw new ApiError(
+          503,
+          'DATABASE_ERROR',
+          'Unexpected response from begin PIN verification RPC.'
+        );
+      }
+      const record = data as Record<string, unknown>;
+      return {
+        pinHash: String(record.pin_hash ?? ''),
+        pinSalt: String(record.pin_salt ?? ''),
+        hashAlgorithm: validateEnum(
+          record.hash_algorithm,
+          ['scrypt-v1', 'scrypt-pepper-v1'] as const,
+          'hash_algorithm'
+        ),
+        failedAttempts:
+          typeof record.failed_attempts === 'number' ? record.failed_attempts : 0,
+      };
+    },
+
+    async completeManagerPinVerification(managerId, input) {
+      const safeManagerId = validateUuid(managerId, 'managerId');
+      const succeeded = validateBoolean(input.succeeded, 'succeeded');
+      const maxFailedAttempts = validateInteger(
+        input.maxFailedAttempts,
+        'maxFailedAttempts',
+        { min: 1, max: 100 }
+      );
+      const lockoutSeconds = validateInteger(input.lockoutSeconds, 'lockoutSeconds', {
+        min: 10,
+        max: 86400,
+      });
+
+      const client = createSupabaseAdminClient();
+      const { data, error } = await client.rpc(
+        'slice1_complete_manager_pin_verification',
+        {
+          p_manager_id: safeManagerId,
+          p_succeeded: succeeded,
+          p_max_failed_attempts: maxFailedAttempts,
+          p_lockout_seconds: lockoutSeconds,
+        }
+      );
+
+      if (error) mapDatabaseError(error);
+      if (!data || typeof data !== 'object') {
+        throw new ApiError(
+          503,
+          'DATABASE_ERROR',
+          'Unexpected response from complete PIN verification RPC.'
+        );
+      }
+      const record = data as Record<string, unknown>;
+      return {
+        verified: Boolean(record.verified),
+        failedAttempts:
+          typeof record.failed_attempts === 'number' ? record.failed_attempts : 0,
+        lockedUntil:
+          typeof record.locked_until === 'string' ? record.locked_until : null,
+        remainingAttempts:
+          typeof record.remaining_attempts === 'number' ? record.remaining_attempts : 0,
+        retryAfterSeconds:
+          typeof record.retry_after_seconds === 'number'
+            ? record.retry_after_seconds
+            : 0,
+      };
     },
   };
 }

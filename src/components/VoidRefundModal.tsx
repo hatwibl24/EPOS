@@ -21,7 +21,11 @@ interface VoidRefundModalProps {
     requesterRole?: WorkerRole
   ) =>
     | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
-    | { ok: false; error: string };
+    | { ok: false; error: string }
+    | Promise<
+        | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
+        | { ok: false; error: string }
+      >;
   onApproveNow: (payload: {
     saleId: string;
     type: 'void' | 'refund';
@@ -416,8 +420,8 @@ export const VoidRefundModal: React.FC<VoidRefundModalProps> = ({
         isOpen={showPinPrompt}
         title="Manager Authorization"
         subtitle={`Enter Manager or Assistant Manager PIN to approve ${actionType}`}
-        onValidatePin={(pin) => {
-          const res = onVerifyPin(pin, requester.id, requester.role);
+        onValidatePin={async (pin) => {
+          const res = await onVerifyPin(pin, requester.id, requester.role);
           if (!res.ok) {
             return { ok: false, error: res.error };
           }

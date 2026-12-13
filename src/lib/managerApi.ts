@@ -80,6 +80,7 @@ export interface ManagerWorkspaceDto {
   stores: StoreDto[];
   branches: BranchDto[];
   onboardingComplete: boolean;
+  pinConfigured?: boolean;
 }
 
 export interface OnboardingRecoveryDto {
@@ -322,6 +323,7 @@ export async function fetchManagerWorkspace(
     stores: data.stores,
     branches: data.branches,
     onboardingComplete: data.onboardingComplete,
+    pinConfigured: Boolean(data.pinConfigured),
   };
 }
 
@@ -427,3 +429,50 @@ export async function createManagerBranch(
   );
   return { replayed: data.replayed, branch: data.branch };
 }
+
+export interface ManagerPinStatusDto {
+  configured: boolean;
+  lockedUntil: string | null;
+  failedAttempts: number;
+}
+
+export async function fetchManagerPinStatus(): Promise<ManagerPinStatusDto> {
+  const data = await requestManagerApi<ManagerPinStatusDto & { ok: true }>(
+    '/api/manager/pin',
+    { method: 'GET' }
+  );
+  return {
+    configured: Boolean(data.configured),
+    lockedUntil: data.lockedUntil ?? null,
+    failedAttempts: Number(data.failedAttempts ?? 0),
+  };
+}
+
+export async function setManagerPin(
+  pin: string
+): Promise<{ configured: boolean; rotated: boolean }> {
+  const data = await requestManagerApi<{
+    ok: true;
+    configured: boolean;
+    rotated: boolean;
+  }>('/api/manager/pin', {
+    method: 'PUT',
+    body: { pin: pin.trim() },
+  });
+  return {
+    configured: Boolean(data.configured),
+    rotated: Boolean(data.rotated),
+  };
+}
+
+export async function verifyManagerPin(pin: string): Promise<{ verified: true }> {
+  const data = await requestManagerApi<{ ok: true; verified: true }>(
+    '/api/manager/pin',
+    {
+      method: 'POST',
+      body: { action: 'verify', pin: pin.trim() },
+    }
+  );
+  return { verified: Boolean(data.verified) as true };
+}
+

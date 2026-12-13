@@ -125,7 +125,11 @@ interface CashierRegisterProps {
     requesterRole?: WorkerRole
   ) =>
     | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
-    | { ok: false; error: string };
+    | { ok: false; error: string }
+    | Promise<
+        | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
+        | { ok: false; error: string }
+      >;
   onOpenShift?: (
     branchId: string,
     worker: { id: string; fullName: string; role?: WorkerRole },

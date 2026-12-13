@@ -156,7 +156,8 @@ interface ManagerDashboardProps {
   onUpdateManagerSecurity?: (patch: {
     email?: string;
     pin?: string;
-  }) => void;
+  }) => Promise<void> | void;
+  isCloudMode?: boolean;
   onUpdateManagerProfile?: (patch: {
     displayName: string;
     phone?: string;
@@ -199,7 +200,11 @@ interface ManagerDashboardProps {
     requesterRole?: WorkerRole
   ) =>
     | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
-    | { ok: false; error: string };
+    | { ok: false; error: string }
+    | Promise<
+        | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
+        | { ok: false; error: string }
+      >;
   onResolveApprovalRequest?: (
     requestId: string,
     decision: 'Approved' | 'Rejected',
@@ -274,6 +279,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   onUpdateStoreDetails,
   onUpdateStoreCheckoutRules,
   onUpdateManagerSecurity,
+  isCloudMode = false,
   onUpdateManagerProfile,
   onAddBranchToStore,
   onOpenLocalPreview,
@@ -3994,6 +4000,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             onUpdateStoreCheckoutRules={onUpdateStoreCheckoutRules}
             onUpdateStoreHardwareSetup={onUpdateStoreHardwareSetup}
             onUpdateManagerSecurity={onUpdateManagerSecurity}
+            isCloudMode={isCloudMode}
             onUpdateManagerProfile={onUpdateManagerProfile}
             onAddBranchToStore={onAddBranchToStore}
             onOpenLocalPreview={onOpenLocalPreview}
