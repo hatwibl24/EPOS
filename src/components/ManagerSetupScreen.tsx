@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useAuthScreenScale } from '../lib/useAuthScreenScale';
 import {
   AlertCircle,
   ArrowRight,
@@ -356,6 +357,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   onGoToSignIn,
   onCancelToDashboard,
 }) => {
+  useAuthScreenScale();
   const isAddingStoreByManager = Boolean(existingManager);
   const isCloudMode = Boolean(cloudAuth?.enabled);
   const isCloudAuthenticated = Boolean(cloudAuth?.enabled && cloudAuth.isAuthenticated);

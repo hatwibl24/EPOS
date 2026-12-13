@@ -24,6 +24,7 @@ import {
 } from './components/AccountSecurityScreens';
 import { PinModal } from './components/PinModal';
 import { AvatarIcon, AvatarPicker, MANAGER_AVATARS } from './components/Avatars';
+import { TriangleSplash } from './components/TriangleLoader';
 import { getInitials } from './components/LoginScreen';
 import { clearCloudSignupDraft } from './components/ManagerSetupScreen';
 import { useAuth } from './contexts/AuthContext';
@@ -4009,7 +4010,7 @@ function CloudPosApp({
 
   // 1. Wait for Supabase auth hydration without loading local demo data
   if (!auth.isAuthReady) {
-    return <div className="min-h-dvh bg-black text-[#F5F5F7]" />;
+    return <TriangleSplash />;
   }
 
   // 2. Signed out -> Render original LoginScreen or original ManagerSetupScreen
@@ -4250,11 +4251,11 @@ function CloudPosApp({
       );
     }
 
-    return <div className="min-h-dvh bg-black text-[#F5F5F7]" />;
+    return <TriangleSplash />;
   }
 
   if (checkingGoogleSignIn || (readGoogleIntent() === 'signin' && !workspace.profile)) {
-    return <div className="min-h-dvh bg-black text-[#F5F5F7]" />;
+    return <TriangleSplash />;
   }
 
   // 5. Verified Manager with Incomplete Onboarding -> Render original ManagerSetupScreen (Phases 1–3)
@@ -4366,6 +4367,7 @@ function CloudPosApp({
         isAuthenticated: true,
         deviceAccountName: workspace.profile?.displayName || undefined,
         deviceAccountEmail: workspace.user.email || auth.user.email || '',
+        deviceAccountAvatarKey: workspace.managerAvatarKey ?? null,
         managerPinConfigured: Boolean(workspace.pinConfigured),
         deviceAuthProvider: workspace.profile?.authProvider,
         onPasswordSignIn: async (email, password) => {

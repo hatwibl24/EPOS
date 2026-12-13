@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { AvatarIcon } from './Avatars';
 import {
   AlertTriangle,
   Award,
@@ -3642,14 +3643,17 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
                               key={w.id}
                               className="rounded-xl border border-white/[0.08] bg-[#141416] p-3 flex flex-col justify-between gap-2"
                             >
-                              <div className="min-w-0">
-                                <p className="text-xs font-semibold text-white truncate">
-                                  {w.fullName}
-                                </p>
-                                <p className="text-[10px] text-[#86868B] truncate">
-                                  Cashier
-                                  {isAssignedAssistant ? ' · Asst Mgr' : ''}
-                                </p>
+                              <div className="min-w-0 flex items-center gap-2.5">
+                                <AvatarIcon avatarKey={w.avatarKey} name={w.fullName} size={32} />
+                                <div className="min-w-0">
+                                  <p className="text-xs font-semibold text-white truncate">
+                                    {w.fullName}
+                                  </p>
+                                  <p className="text-[10px] text-[#86868B] truncate">
+                                    Cashier
+                                    {isAssignedAssistant ? ' · Asst Mgr' : ''}
+                                  </p>
+                                </div>
                               </div>
 
                               <div className="flex items-center justify-between gap-1 text-[10px]">

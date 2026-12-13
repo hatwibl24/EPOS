@@ -638,6 +638,7 @@ export function mapStaffToWorkspace(staff: StaffMemberDto[]): {
     role: s.role === 'assistant_manager' ? 'Assistant Manager' : 'Cashier',
     pin: '',
     status: s.status === 'suspended' ? 'Suspended' : 'Active',
+    avatarKey: s.avatarKey ?? null,
   }));
   const assistantManagers: AssistantManager[] = live
     .filter((s) => s.role === 'assistant_manager')

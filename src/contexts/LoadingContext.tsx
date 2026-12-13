@@ -8,7 +8,8 @@ import React, {
   useState,
   type ReactNode,
 } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
+import { TriangleSpinner } from '../components/TriangleLoader';
 
 export type LoadingMode = 'bar' | 'blocking';
 
@@ -156,6 +157,22 @@ export const LoadingProvider: React.FC<{ children: ReactNode }> = ({ children })
   const activeLabel =
     blockingEntry?.label ?? (entries.length > 0 ? entries[entries.length - 1].label : null);
 
+  // Blocking overlay stays mounted briefly so it can fade out smoothly.
+  const [overlayMounted, setOverlayMounted] = useState(false);
+  const [overlayVisible, setOverlayVisible] = useState(false);
+  const lastOverlayLabelRef = useRef<string | null>(null);
+  if (isBlocking) lastOverlayLabelRef.current = blockingEntry?.label ?? null;
+  useEffect(() => {
+    if (isBlocking) {
+      setOverlayMounted(true);
+      const raf = requestAnimationFrame(() => setOverlayVisible(true));
+      return () => cancelAnimationFrame(raf);
+    }
+    setOverlayVisible(false);
+    const timer = window.setTimeout(() => setOverlayMounted(false), 280);
+    return () => window.clearTimeout(timer);
+  }, [isBlocking]);
+
   const value = useMemo<LoadingContextValue>(
     () => ({
       isLoading,
@@ -184,34 +201,36 @@ export const LoadingProvider: React.FC<{ children: ReactNode }> = ({ children })
   return (
     <LoadingContext.Provider value={value}>
       {children}
-      {(isLoading || notice !== null) && (
+      {(isLoading || overlayMounted || notice !== null) && (
         <div className="no-print pointer-events-none fixed inset-0 z-50">
-          {isLoading && (
-            <div
-              role={isBlocking ? undefined : 'status'}
-              aria-live={isBlocking ? undefined : 'polite'}
-              aria-label={activeLabel ?? 'Loading'}
-              data-testid="global-loading-bar"
-              className="fixed inset-x-0 top-0 h-1 overflow-hidden bg-white/10"
-            >
-              <div className="animate-global-loading-bar h-full w-2/5 rounded-full bg-[#0A84FF]" />
-            </div>
-          )}
-
-          {isBlocking && (
+          {isLoading && !isBlocking && !overlayMounted && (
             <div
               role="status"
               aria-live="polite"
-              aria-busy="true"
-              data-testid="global-loading-overlay"
-              className="pointer-events-auto fixed inset-0 flex items-center justify-center bg-black/70 px-4 backdrop-blur-xs"
+              aria-label={activeLabel ?? 'Loading'}
+              data-testid="global-loading-bar"
+              className="fixed inset-x-0 top-3 flex justify-center px-4"
             >
-              <div className="flex w-full max-w-xs items-center gap-3 rounded-2xl border border-white/12 bg-[#141416] px-5 py-4 text-[#F5F5F7] shadow-2xl">
-                <Loader2 className="h-5 w-5 shrink-0 animate-spin text-[#0A84FF]" />
-                <span className="text-sm font-medium leading-snug">
-                  {activeLabel ?? 'Working...'}
-                </span>
+              <div className="pos-pop-in flex items-center gap-2.5 rounded-full border border-white/[0.1] bg-[#1C1C1E]/90 backdrop-blur-xl pl-2.5 pr-4 py-1.5 shadow-2xl">
+                <TriangleSpinner size={18} />
+                <span className="text-xs font-medium text-[#F5F5F7]">{activeLabel ?? 'Saving…'}</span>
               </div>
+            </div>
+          )}
+
+          {overlayMounted && (
+            <div
+              role="status"
+              aria-live="polite"
+              aria-busy={isBlocking}
+              data-testid="global-loading-overlay"
+              style={{ opacity: overlayVisible ? 1 : 0 }}
+              className="pos-loader-scrim pointer-events-auto fixed inset-0 flex flex-col items-center justify-center gap-5 px-4"
+            >
+              <TriangleSpinner size={60} />
+              <span data-preserve-white className="text-sm font-medium text-white/90 text-center">
+                {lastOverlayLabelRef.current ?? 'Working…'}
+              </span>
             </div>
           )}
 

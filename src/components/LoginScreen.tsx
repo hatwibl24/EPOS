@@ -13,6 +13,7 @@ import {
 import { BrandMark } from './BrandMark';
 import { ForgotPasswordPanel } from './AccountSecurityScreens';
 import { AvatarIcon } from './Avatars';
+import { useAuthScreenScale } from '../lib/useAuthScreenScale';
 
 type LoginRoleTab = 'worker' | 'manager';
 
@@ -123,6 +124,7 @@ export interface LoginScreenCloudAuth {
    */
   deviceAccountName?: string;
   deviceAccountEmail?: string;
+  deviceAccountAvatarKey?: string | null;
   managerPinConfigured?: boolean;
   /** How the device's manager signs in; Google managers have no password, so they unlock with their PIN. */
   deviceAuthProvider?: 'email' | 'google';
@@ -163,6 +165,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onUnlockManager,
   onGoToSignup,
 }) => {
+  useAuthScreenScale();
   const isCloudLoginMode = Boolean(cloudAuth?.enabled && !cloudAuth.isAuthenticated);
   const isDeviceMode = Boolean(cloudAuth?.enabled && cloudAuth.isAuthenticated);
   const [roleTab, setRoleTab] = useState<LoginRoleTab>(() =>
@@ -618,13 +621,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         {roleTab === 'manager' && isDeviceMode ? (
           <div className="space-y-3.5 sm:space-y-4">
             <div className="rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-3.5 flex items-center gap-3">
-              <div
-                data-preserve-white
-                className="h-11 w-11 shrink-0 rounded-full bg-[#0A84FF] text-white flex items-center justify-center text-sm font-display font-semibold"
-                aria-hidden="true"
-              >
-                {getInitials(cloudAuth?.deviceAccountName || cloudAuth?.deviceAccountEmail || 'M')}
-              </div>
+              <AvatarIcon
+                avatarKey={cloudAuth?.deviceAccountAvatarKey}
+                name={cloudAuth?.deviceAccountName || cloudAuth?.deviceAccountEmail || 'M'}
+                size={44}
+              />
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-white truncate">
                   {cloudAuth?.deviceAccountName || 'Manager'}
@@ -1153,6 +1154,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         avatarText={getInitials(
           cloudAuth?.deviceAccountName || cloudAuth?.deviceAccountEmail || 'M'
         )}
+        avatar={
+          cloudAuth?.deviceAccountAvatarKey ? (
+            <AvatarIcon avatarKey={cloudAuth.deviceAccountAvatarKey} size={56} />
+          ) : undefined
+        }
         onValidatePin={async (enteredPin) => {
           if (!cloudAuth?.onVerifyManagerPin) {
             return { ok: false, error: 'PIN check is unavailable. Use your password.' };

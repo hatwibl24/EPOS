@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Mail, ShieldCheck, X } from 'lucide-react';
 import { BrandMark } from './BrandMark';
+import { useAuthScreenScale } from '../lib/useAuthScreenScale';
 
 /**
  * Real (production) security screens:
@@ -94,7 +95,9 @@ export const SixDigitCodeInput: React.FC<{
   );
 };
 
-const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  useAuthScreenScale();
+  return (
   <div className="min-h-dvh bg-black text-[#F5F5F7] flex flex-col items-center justify-center px-5 py-6">
     <main className="w-full max-w-[380px] mx-auto space-y-5">
       <div className="text-center">
@@ -106,7 +109,8 @@ const Shell: React.FC<{ children: React.ReactNode }> = ({ children }) => (
       {children}
     </main>
   </div>
-);
+  );
+};
 
 // ---------------------------------------------------------------------------
 // New device approval

@@ -28,6 +28,8 @@ export interface Worker {
   role: WorkerRole;
   pin: string;
   status: WorkerStatus;
+  /** Profile icon chosen at first sign-in (live site). */
+  avatarKey?: string | null;
 }
 
 export interface ManagerProfile {
