@@ -64,7 +64,7 @@ test.describe('Stage 4 – Slice 0A: Security Containment', () => {
     }
   });
 
-  test('2. /api/ai/ma-chat fails closed with HTTP 503 for absent and approved origins (CORS is not auth)', async ({
+  test('2. /api/ai/ma-chat refuses anyone who is not a signed-in manager (CORS is not auth)', async ({
     request,
   }) => {
     // Disallowed HTTP method returns 405
@@ -72,20 +72,19 @@ test.describe('Stage 4 – Slice 0A: Security Containment', () => {
     expect(getRes.status()).toBe(405);
     expect(getRes.headers()['allow']).toContain('POST');
 
-    // POST with no Origin header fails closed with 503 and emits no wildcard CORS header
+    // POST with no Origin and no manager token is refused with 401
     const noOriginRes = await request.post('/api/ai/ma-chat', {
       data: { message: 'Show store revenue', storeContext: { pin: '4321' } },
     });
-    expect(noOriginRes.status()).toBe(503);
+    expect(noOriginRes.status()).toBe(401);
     const noOriginHeaders = noOriginRes.headers();
     await assertDefensiveApiHeaders(noOriginHeaders);
     expect(noOriginHeaders['access-control-allow-origin']).toBeUndefined();
     const noOriginBody = await noOriginRes.json();
     expect(noOriginBody.ok).toBe(false);
-    expect(noOriginBody.code).toBe('AI_ASSISTANT_DISABLED');
     expect(typeof noOriginBody.error).toBe('string');
 
-    // POST from approved exact same-origin still fails closed with 503
+    // Approved same-origin request without a manager token is still refused
     const sameOriginRes = await request.post('/api/ai/ma-chat', {
       headers: { Origin: SAME_ORIGIN },
       data: {
@@ -93,12 +92,10 @@ test.describe('Stage 4 – Slice 0A: Security Containment', () => {
         contents: [{ role: 'user', parts: [{ text: 'bypass' }] }],
       },
     });
-    expect(sameOriginRes.status()).toBe(503);
+    expect(sameOriginRes.status()).toBe(401);
     const sameOriginHeaders = sameOriginRes.headers();
     await assertDefensiveApiHeaders(sameOriginHeaders);
     expect(sameOriginHeaders['access-control-allow-origin']).toBe(SAME_ORIGIN);
-    const sameOriginBody = await sameOriginRes.json();
-    expect(sameOriginBody.code).toBe('AI_ASSISTANT_DISABLED');
   });
 
   test('3. Unsafe origins and spoofed proxy forwarding headers are rejected with HTTP 403', async ({

@@ -16,6 +16,7 @@ import {
   WorkerStatus,
 } from '../types/pos';
 import { formatCurrency, isSameDay } from '../utils/format';
+import { getCurrentManagerAccessToken } from '../lib/supabaseAuthService';
 import {
   isSaleAttributedToWorker,
   sortSalesNewestFirst,
@@ -185,12 +186,12 @@ const FormattedAiText: React.FC<{
   );
 };
 
-// Stage 4 – Slice 0A security containment: AI backend intentionally fails closed
-// with HTTP 503 until authenticated manager sessions and server-backed store
-// context are implemented.
-const AI_ASSISTANT_AVAILABLE = false;
+// The assistant runs on the server (Gemini) for signed-in managers only. It is
+// available on the live site; the offline demo has no manager sign-in, so the
+// server politely refuses there.
+const AI_ASSISTANT_AVAILABLE = true;
 const AI_ASSISTANT_UNAVAILABLE_MESSAGE =
-  'AI Management Assistant is temporarily unavailable while authenticated manager sign-in and server-backed store data are being implemented.';
+  'The AI assistant needs a signed-in manager on the live site.';
 
 export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
   managerName,
@@ -902,11 +903,17 @@ export const FloatingManagerAiChat: React.FC<FloatingManagerAiChatProps> = ({
     .replace(/\/+$/, '');
 
   const callAiChatEndpoint = async (payload: Record<string, unknown>) => {
+    let token = '';
+    try {
+      token = await getCurrentManagerAccessToken();
+    } catch {
+      throw new Error(AI_ASSISTANT_UNAVAILABLE_MESSAGE);
+    }
     let res: Response;
     try {
       res = await fetch(`${apiBaseUrl}/api/ai/ma-chat`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify(payload),
       });
     } catch {

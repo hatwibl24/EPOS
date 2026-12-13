@@ -1,10 +1,10 @@
-import { Type } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
+import { ApiError, withApiHandler } from '../_lib/errors.ts';
+import { enforceRateLimit } from '../_lib/slice2Service.ts';
+import { requireAuthenticatedManager, type AuthRequest } from '../_lib/supabaseAuth.ts';
+import { readJsonBody, requirePlainObject } from '../_lib/validation.ts';
 import type { FunctionDeclaration } from '@google/genai';
-import {
-  enforceApiSecurity,
-  type ApiRequest,
-  type ApiResponse,
-} from '../_lib/httpSecurity.ts';
+import { type ApiRequest, type ApiResponse } from '../_lib/httpSecurity.ts';
 
 /**
  * Sensitive key fragments that must never be forwarded to AI providers.
@@ -332,27 +332,111 @@ export const managerTools: FunctionDeclaration[] = [
   },
 ];
 
-const AI_DISABLED_MESSAGE =
-  'AI Management Assistant is temporarily unavailable while authenticated manager sessions and server-backed store data are being implemented.';
+// Staff are managed in the database (Team settings), not by the assistant.
+const ASSISTANT_TOOLS = managerTools.filter(
+  (t) => t.name !== 'add_worker' && t.name !== 'assign_assistant_manager'
+);
+
+const MAX_CONTEXT_CHARS = 60_000;
+const MAX_HISTORY = 20;
+const MAX_MESSAGE_CHARS = 2_000;
+
+function cleanText(value: unknown, max: number): string {
+  return typeof value === 'string' ? redactSensitiveText(value).slice(0, max) : '';
+}
 
 /**
- * Security containment (Stage 4 – Slice 0A):
- * This endpoint fails closed with HTTP 503 unconditionally—even for approved
- * origins, because CORS is not authentication—until verified server-side
- * manager authentication and Supabase PostgreSQL-backed store context are introduced.
+ * AI Management Assistant (Gemini, server-side key).
+ * - Signed-in, email-verified managers only (Supabase token checked server-side).
+ * - 30 messages per manager per 10 minutes.
+ * - Store context is sanitized (PINs, hashes, tokens, passwords removed) and capped.
+ * - The model only *proposes* actions; the app runs them with the manager's own
+ *   permissions. Staff changes are left to Team settings.
  */
-export default async function handler(req: ApiRequest, res: ApiResponse) {
-  const security = enforceApiSecurity(req, res, {
+export default withApiHandler(
+  {
     allowedMethods: ['POST', 'OPTIONS'],
-  });
-  if (security.handled) {
-    return;
-  }
+    allowedHeaders: ['Content-Type', 'Authorization'],
+  },
+  async (req: ApiRequest, res: ApiResponse) => {
+    const manager = await requireAuthenticatedManager(req as AuthRequest);
+    await enforceRateLimit(`ai:chat:${manager.id}`, 30, 600);
 
-  res.setHeader('Retry-After', '3600');
-  res.status(503).json({
-    ok: false,
-    code: 'AI_ASSISTANT_DISABLED',
-    error: AI_DISABLED_MESSAGE,
-  });
-}
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
+    if (!apiKey) {
+      throw new ApiError(
+        503,
+        'AI_NOT_CONFIGURED',
+        'The AI assistant is not set up yet: add GEMINI_API_KEY in Vercel and redeploy.'
+      );
+    }
+
+    const body = requirePlainObject(readJsonBody(req, { maxBytes: 600_000 }));
+    const message = cleanText(body.message, MAX_MESSAGE_CHARS).trim();
+    if (!message) throw new ApiError(400, 'VALIDATION_ERROR', 'Type a message for the assistant.');
+
+    const managerName = cleanText(body.managerName, 120) || 'Manager';
+    const history = (Array.isArray(body.history) ? body.history : [])
+      .slice(-MAX_HISTORY)
+      .map((h) => {
+        const item = (h ?? {}) as { role?: unknown; text?: unknown };
+        const role = item.role === 'model' ? 'model' : 'user';
+        return { role, parts: [{ text: cleanText(item.text, MAX_MESSAGE_CHARS) }] };
+      })
+      .filter((h) => h.parts[0].text.length > 0);
+
+    let context = '';
+    try {
+      context = JSON.stringify(sanitizeAiPayload(body.storeContext ?? {}));
+    } catch {
+      context = '{}';
+    }
+    if (context.length > MAX_CONTEXT_CHARS) context = `${context.slice(0, MAX_CONTEXT_CHARS)}…[truncated]`;
+
+    const systemInstruction = [
+      `You are EPOS, the AI management assistant for ${managerName}, who runs retail shops in Uganda.`,
+      'Answer briefly and practically, with numbers from the store data. Use the store currency.',
+      'When the manager asks you to change something you have a tool for, call the tool; otherwise explain how to do it in the app.',
+      'Never ask for or reveal PINs, passwords or codes. Adding staff or changing staff PINs is done in Team settings, not by you.',
+      `Today is ${new Date().toISOString().slice(0, 10)}.`,
+      'STORE DATA (JSON):',
+      context,
+    ].join('\n');
+
+    let response;
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      response = await ai.models.generateContent({
+        model: process.env.GEMINI_MODEL?.trim() || 'gemini-flash-latest',
+        contents: [...history, { role: 'user', parts: [{ text: message }] }],
+        config: {
+          systemInstruction,
+          temperature: 0.3,
+          tools: [{ functionDeclarations: ASSISTANT_TOOLS }],
+        },
+      });
+    } catch (error) {
+      const status = (error as { status?: number })?.status ?? 0;
+      if (status === 429) {
+        throw new ApiError(429, 'AI_BUSY', 'The AI is busy right now. Try again in a minute.');
+      }
+      if (status === 400 || status === 403 || status === 404) {
+        throw new ApiError(503, 'AI_CONFIG_ERROR', 'The AI key or model name is not valid. Check GEMINI_API_KEY / GEMINI_MODEL in Vercel.');
+      }
+      throw new ApiError(503, 'AI_UNAVAILABLE', 'The AI assistant could not answer right now. Try again shortly.');
+    }
+
+    const allowedNames = new Set(ASSISTANT_TOOLS.map((t) => t.name));
+    const functionCalls = (response.functionCalls ?? [])
+      .filter((fc) => fc?.name && allowedNames.has(fc.name))
+      .map((fc) => ({ name: fc.name as string, args: (sanitizeAiPayload(fc.args ?? {}) ?? {}) as Record<string, unknown> }));
+    const reply = redactSensitiveText((response.text ?? '').trim());
+
+    res.status(200).json({
+      ok: true,
+      type: functionCalls.length > 0 ? 'tool_calls' : 'message',
+      ...(functionCalls.length > 0 ? { functionCalls } : {}),
+      reply,
+    });
+  }
+);
