@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, ChevronLeft, Lock, Mail, MapPin, X } from 'lucide-react';
+import { ArrowRight, ChevronLeft, Lock, MapPin } from 'lucide-react';
 import { AssistantManager, Branch, StoreWorkspace, Worker } from '../types/pos';
 import { areSameStaffMember } from '../utils/posStoreHelpers';
 import { PinModal } from './PinModal';
@@ -112,6 +112,8 @@ export interface LoginScreenCloudAuth {
   deviceAccountName?: string;
   deviceAccountEmail?: string;
   managerPinConfigured?: boolean;
+  /** How the device's manager signs in; Google managers have no password, so they unlock with their PIN. */
+  deviceAuthProvider?: 'email' | 'google';
   onVerifyManagerPin?: (pin: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   onUnlockManagerDevice?: () => void;
 }
@@ -187,44 +189,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const selectedStaff =
     shopContext?.staff.find((entry) => entry.key === selectedStaffKey) ?? null;
 
-  // Google Sign-In modal state (Email -> Store choice if multiple -> mandatory 4-digit PIN)
-  const [showGoogleModal, setShowGoogleModal] = useState(false);
-  const [googleEmail, setGoogleEmail] = useState('');
-  const [googleError, setGoogleError] = useState('');
-  const [googleUnregisteredEmail, setGoogleUnregisteredEmail] = useState('');
-  const [googleStoreChoices, setGoogleStoreChoices] = useState<
-    {
-      storeId: string;
-      storeName: string;
-      branch: Branch;
-      fullName: string;
-      roleLabel: string;
-      assistantManagerId: string | null;
-    }[]
-  >([]);
-
-  const registeredGoogleAccounts = useMemo(() => {
-    const seen = new Set<string>();
-    const list: { email: string; name: string }[] = [];
-    for (const store of stores) {
-      const contact = store.manager.contact.trim();
-      const key = contact.toLowerCase();
-      if (contact.includes('@') && !seen.has(key)) {
-        seen.add(key);
-        list.push({ email: contact, name: store.manager.fullName });
-      }
-      for (const am of store.assistantManagers ?? []) {
-        const amContact = am.contact.trim();
-        const amKey = amContact.toLowerCase();
-        if (amContact.includes('@') && !seen.has(amKey)) {
-          seen.add(amKey);
-          list.push({ email: amContact, name: am.fullName });
-        }
-      }
-    }
-    return list;
-  }, [stores]);
-
   useEffect(() => {
     setRoleTab(initialTab);
   }, [initialTab]);
@@ -236,108 +200,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     }
   }, [cloudAuth?.initialEmail, mgrContact]);
 
+  // Real Google sign-in for managers (Supabase OAuth). Only offered when the cloud is connected.
   const openGoogleSignIn = async () => {
-    if (isCloudLoginMode && cloudAuth) {
-      if (cloudBusy || cloudAuth.busy) return;
-      setMgrError('');
-      setMgrNotice('');
-      setMgrNeedsEmailVerification(false);
-      setCloudBusy(true);
-      try {
-        await cloudAuth.onGoogleSignIn();
-      } catch (error) {
-        setMgrError(
-          error instanceof Error
-            ? error.message
-            : 'Unable to start Google sign-in.'
-        );
-      } finally {
-        setCloudBusy(false);
-      }
-      return;
+    if (!isCloudLoginMode || !cloudAuth) return;
+    if (cloudBusy || cloudAuth.busy) return;
+    setMgrError('');
+    setMgrNotice('');
+    setMgrNeedsEmailVerification(false);
+    setCloudBusy(true);
+    try {
+      await cloudAuth.onGoogleSignIn();
+    } catch (error) {
+      setMgrError(error instanceof Error ? error.message : 'Unable to start Google sign-in.');
+    } finally {
+      setCloudBusy(false);
     }
-
-    setGoogleEmail('');
-    setGoogleError('');
-    setGoogleUnregisteredEmail('');
-    setGoogleStoreChoices([]);
-    setShowGoogleModal(true);
-  };
-
-  const resolveGoogleEmail = (emailValue: string) => {
-    const normalized = emailValue.trim().toLowerCase();
-    if (!normalized) {
-      setGoogleUnregisteredEmail('');
-      setGoogleError('Enter your Google email address.');
-      return;
-    }
-
-    const matches: {
-      storeId: string;
-      storeName: string;
-      branch: Branch;
-      fullName: string;
-      roleLabel: string;
-      assistantManagerId: string | null;
-    }[] = [];
-
-    for (const store of stores) {
-      if (store.manager.contact.trim().toLowerCase() === normalized) {
-        const defaultBranch = store.branches[0];
-        if (defaultBranch) {
-          matches.push({
-            storeId: store.id,
-            storeName: store.storeConfig.storeName,
-            branch: defaultBranch,
-            fullName: store.manager.fullName,
-            roleLabel: 'Manager',
-            assistantManagerId: null,
-          });
-        }
-      }
-
-      for (const assistant of store.assistantManagers ?? []) {
-        if (assistant.contact.trim().toLowerCase() === normalized) {
-          const assignedBranch =
-            store.branches.find((b) => b.id === assistant.branchId) ??
-            store.branches[0];
-          if (assignedBranch) {
-            matches.push({
-              storeId: store.id,
-              storeName: store.storeConfig.storeName,
-              branch: assignedBranch,
-              fullName: assistant.fullName,
-              roleLabel: 'Assistant Manager',
-              assistantManagerId: assistant.id,
-            });
-          }
-        }
-      }
-    }
-
-    if (matches.length === 0) {
-      setGoogleStoreChoices([]);
-      setGoogleUnregisteredEmail(normalized);
-      setGoogleError('No manager account found for that email.');
-      return;
-    }
-
-    setGoogleUnregisteredEmail('');
-    setGoogleError('');
-    if (matches.length === 1) {
-      const m = matches[0];
-      setShowGoogleModal(false);
-      setPendingManagerMatch({
-        storeId: m.storeId,
-        branch: m.branch,
-        fullName: m.fullName,
-        roleLabel: m.roleLabel,
-        assistantManagerId: m.assistantManagerId,
-      });
-      return;
-    }
-
-    setGoogleStoreChoices(matches);
   };
 
   const handleManagerContinue = async (e: React.FormEvent) => {
@@ -628,7 +505,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <Lock className="ml-auto h-4 w-4 shrink-0 text-[#86868B]" aria-hidden="true" />
             </div>
 
-            {deviceUnlockMode === 'pin' && cloudAuth?.managerPinConfigured ? (
+            {cloudAuth?.deviceAuthProvider === 'google' && !cloudAuth.managerPinConfigured ? (
+              <p className="text-xs text-[#A1A1A6] text-center leading-relaxed" role="note">
+                No Manager PIN is set for this account yet. Sign out of this device below, sign in
+                with Google again, and set your PIN in Settings.
+              </p>
+            ) : (deviceUnlockMode === 'pin' || cloudAuth?.deviceAuthProvider === 'google') &&
+              cloudAuth?.managerPinConfigured ? (
               <button
                 type="button"
                 onClick={() => {
@@ -675,7 +558,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </form>
             )}
 
-            {cloudAuth?.managerPinConfigured && (
+            {cloudAuth?.managerPinConfigured && cloudAuth.deviceAuthProvider !== 'google' && (
               <p className="text-center">
                 <button
                   type="button"
@@ -910,7 +793,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
         {roleTab === 'manager' && !isDeviceMode && (
           <>
-            {/* Divider + Google Sign-In Option */}
+            {/* Divider + real Google Sign-In (cloud only, managers) */}
+            {isCloudLoginMode && (
             <div className="space-y-3.5">
               <div className="flex items-center gap-3">
                 <div className="flex-1 h-px bg-white/[0.1]" />
@@ -920,7 +804,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
               <button
                 type="button"
-                disabled={isCloudLoginMode && (cloudBusy || Boolean(cloudAuth?.busy))}
+                disabled={cloudBusy || Boolean(cloudAuth?.busy)}
                 onClick={() => void openGoogleSignIn()}
                 className="w-full rounded-full bg-[#1C1C1E] hover:bg-[#252528] disabled:opacity-60 border border-white/[0.06] py-3 px-5 text-sm font-semibold text-white transition-colors flex items-center justify-center gap-2.5"
               >
@@ -945,6 +829,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 <span>Sign in with Google</span>
               </button>
             </div>
+            )}
 
             <p className="text-center text-xs sm:text-sm text-[#A1A1A6] pt-1">
               New here?{' '}
@@ -983,172 +868,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </div>
         )}
       </main>
-
-      {/* Google Sign-In Email & Store Step (always leads to mandatory 4-digit PIN) */}
-      {showGoogleModal && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xl p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="google-signin-title"
-        >
-          <div className="w-full max-w-[380px] rounded-2xl bg-[#141416] border border-white/[0.1] p-5 space-y-4 shadow-2xl">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h2
-                  id="google-signin-title"
-                  className="text-base font-display font-semibold text-white"
-                >
-                  Continue with Google
-                </h2>
-                <p className="text-xs text-[#9CA3AF] mt-0.5">
-                  Choose or enter your email, then verify your 4-digit manager PIN.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowGoogleModal(false)}
-                aria-label="Close Google sign-in"
-                className="rounded-full p-1.5 text-[#86868B] hover:bg-white/[0.08] hover:text-white transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {googleStoreChoices.length > 0 ? (
-              <div className="space-y-2.5">
-                <p className="text-xs font-medium text-[#9CA3AF]">
-                  Multiple stores match <span className="text-white">{googleEmail}</span>:
-                </p>
-                <div className="space-y-2 max-h-56 overflow-y-auto">
-                  {googleStoreChoices.map((choice) => (
-                    <button
-                      key={`${choice.storeId}-${choice.branch.id}`}
-                      type="button"
-                      onClick={() => {
-                        setShowGoogleModal(false);
-                        setPendingManagerMatch({
-                          storeId: choice.storeId,
-                          branch: choice.branch,
-                          fullName: choice.fullName,
-                          roleLabel: choice.roleLabel,
-                          assistantManagerId: choice.assistantManagerId,
-                        });
-                      }}
-                      className="w-full text-left rounded-xl bg-[#1E1E1E] hover:bg-[#252528] border border-white/[0.08] px-3.5 py-2.5 flex items-center justify-between gap-2 transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-sm font-semibold text-white truncate">
-                          {choice.storeName}
-                        </p>
-                        <p className="text-[11px] text-[#9CA3AF] truncate">
-                          {choice.roleLabel} · {choice.branch.address}
-                        </p>
-                      </div>
-                      <ArrowRight className="w-4 h-4 text-[#0A84FF] shrink-0" />
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setGoogleStoreChoices([])}
-                  className="text-xs font-medium text-[#0A84FF] hover:text-[#409CFF]"
-                >
-                  Use another email
-                </button>
-              </div>
-            ) : (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  resolveGoogleEmail(googleEmail);
-                }}
-                className="space-y-3.5"
-              >
-                {registeredGoogleAccounts.length > 0 && (
-                  <div className="space-y-1.5">
-                    <p className="text-[11px] font-medium text-[#9CA3AF]">
-                      Saved Google accounts
-                    </p>
-                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                      {registeredGoogleAccounts.map((acc) => (
-                        <button
-                          key={acc.email}
-                          type="button"
-                          onClick={() => {
-                            setGoogleEmail(acc.email);
-                            resolveGoogleEmail(acc.email);
-                          }}
-                          className="w-full text-left rounded-xl bg-[#1E1E1E] hover:bg-[#252528] border border-white/[0.06] px-3 py-2 flex items-center gap-2.5 transition-colors"
-                        >
-                          <div className="h-7 w-7 rounded-full bg-[#0A84FF]/20 text-[#0A84FF] flex items-center justify-center shrink-0">
-                            <Mail className="w-3.5 h-3.5" />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-white truncate">
-                              {acc.name}
-                            </p>
-                            <p className="text-[11px] text-[#9CA3AF] truncate">
-                              {acc.email}
-                            </p>
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <label
-                    htmlFor="google-email-input"
-                    className="block text-xs font-semibold text-white mb-1.5"
-                  >
-                    Email address
-                  </label>
-                  <input
-                    id="google-email-input"
-                    type="email"
-                    value={googleEmail}
-                    onChange={(e) => {
-                      setGoogleEmail(e.target.value);
-                      setGoogleError('');
-                      setGoogleUnregisteredEmail('');
-                    }}
-                    placeholder="you@gmail.com"
-                    className="w-full rounded-xl bg-[#1E1E1E] border border-white/[0.08] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
-                  />
-                </div>
-
-                {googleError && (
-                  <div className="space-y-2">
-                    <p className="text-xs font-medium text-[#FF453A]">{googleError}</p>
-                    {googleUnregisteredEmail && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const targetEmail = googleUnregisteredEmail;
-                          setShowGoogleModal(false);
-                          onGoToSignup(targetEmail);
-                        }}
-                        className="w-full rounded-xl bg-[#1E1E1E] hover:bg-[#252528] border border-[#0A84FF]/40 py-2 px-3 text-xs font-semibold text-[#5EB1FF] transition-colors text-center"
-                      >
-                        Sign up with this Google email ({googleUnregisteredEmail}) →
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  className="w-full rounded-xl bg-[#0A84FF] hover:bg-[#0077ED] py-2.5 px-4 text-sm font-semibold text-white transition-colors"
-                >
-                  Continue to PIN
-                </button>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* Manager / Assistant Manager 4-Digit PIN Modal */}
       <PinModal

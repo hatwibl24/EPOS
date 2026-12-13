@@ -707,10 +707,9 @@ for (const vp of MOBILE_VIEWPORTS) {
       await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
 
       await page.getByRole('button', { name: 'Manager', exact: true }).tap();
-      await page.getByRole('button', { name: 'Sign in with Google' }).tap();
-      await assertDialogFitsViewport(page, `${vp.name} Google Sign-In Modal`);
-      await assertNoHorizontalOverflow(page, `${vp.name} Google Sign-In Modal`);
-      await page.getByRole('dialog').getByRole('button', { name: /sarah\.nav@example\.com/ }).tap();
+      await page.locator('#login-mgr-contact').fill('sarah.nav@example.com');
+      await page.locator('#login-mgr-shop').fill('Nav Mart');
+      await page.getByRole('button', { name: 'Sign in' }).tap();
 
       // Now Manager PinModal should open cleanly and fit viewport
       await assertDialogFitsViewport(page, `${vp.name} Manager PinModal`);

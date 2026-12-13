@@ -2479,19 +2479,11 @@ test.describe('POS Live Browser Integration Workflows', () => {
 
     await expect(page.getByRole('heading', { name: 'Google Fresh Mart', level: 1 })).toBeVisible();
 
-    // 2. Also verify unregistered email in LoginScreen Google modal offers direct 4-segment Google Sign-Up
+    // 2. Login screen never shows a simulated Google popup: without Supabase the button is hidden
     await page.getByRole('button', { name: 'Sign Out' }).click();
     await page.getByRole('button', { name: 'Manager', exact: true }).click();
-    await page.getByRole('button', { name: 'Sign in with Google' }).click();
-    const loginGoogleModal = page.getByRole('dialog', { name: 'Continue with Google' });
-    await loginGoogleModal.locator('#google-email-input').fill('brandnew.owner@gmail.com');
-    await loginGoogleModal.getByRole('button', { name: 'Continue to PIN' }).click();
-    await loginGoogleModal
-      .getByRole('button', { name: /Sign up with this Google email \(brandnew\.owner@gmail\.com\)/ })
-      .click();
-
-    await expect(page.getByText('Step 1 of 4 · Manager Details')).toBeVisible();
-    await expect(page.locator('#mgr-email')).toHaveValue('brandnew.owner@gmail.com');
+    await expect(page.getByRole('button', { name: 'Sign in with Google' })).toHaveCount(0);
+    await expect(page.getByRole('dialog', { name: 'Continue with Google' })).toHaveCount(0);
 
     expect(errors).toEqual([]);
   });

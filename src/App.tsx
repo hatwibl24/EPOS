@@ -3396,6 +3396,7 @@ function CloudPosApp({
         deviceAccountName: workspace.profile?.displayName || undefined,
         deviceAccountEmail: workspace.user.email || auth.user.email || '',
         managerPinConfigured: Boolean(workspace.pinConfigured),
+        deviceAuthProvider: workspace.profile?.authProvider,
         onPasswordSignIn: async (email, password) => {
           await withLoading(() => auth.signInWithPassword(email, password), {
             mode: 'blocking',
