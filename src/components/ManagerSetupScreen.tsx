@@ -160,11 +160,45 @@ interface AssistantPopupTarget {
   }[];
 }
 
+export interface ManagerSetupCloudMeta {
+  businessSelectionMode?: 'existing' | 'new';
+  existingBusinessId?: string;
+  businessName?: string;
+}
+
+export interface ManagerSetupCloudAuth {
+  enabled: boolean;
+  isAuthenticated: boolean;
+  isEmailVerified: boolean;
+  verifiedEmail?: string;
+  initialFullName?: string;
+  initialPhone?: string;
+  initialPhase?: 1 | 2 | 3 | 4 | 5;
+  businesses?: Array<{ id: string; name: string }>;
+  submitBusy?: boolean;
+  submitError?: string | null;
+  recoveryStepsText?: string | null;
+  onSignUpWithPassword?: (input: {
+    email: string;
+    password: string;
+    fullName: string;
+  }) => Promise<{ needsEmailConfirmation: boolean; sessionEstablished: boolean }>;
+  onResendVerification?: (email: string) => Promise<void>;
+  onCheckVerification?: () => Promise<boolean>;
+  onGoogleSignUp?: () => Promise<void>;
+  onSignOut?: () => Promise<void>;
+  onOpenLocalPreview?: () => void;
+}
+
 interface ManagerSetupScreenProps {
   existingManager?: ManagerProfile | null;
   existingManagerStores?: StoreWorkspace[];
   initialGoogleEmail?: string;
-  onCompleteSignup: (payload: ManagerSignupPayload) => void;
+  cloudAuth?: ManagerSetupCloudAuth;
+  onCompleteSignup: (
+    payload: ManagerSignupPayload,
+    cloudMeta?: ManagerSetupCloudMeta
+  ) => void | Promise<void>;
   onGoToSignIn: () => void;
   onCancelToDashboard?: () => void;
 }
@@ -288,19 +322,27 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   existingManager = null,
   existingManagerStores = [],
   initialGoogleEmail,
+  cloudAuth,
   onCompleteSignup,
   onGoToSignIn,
   onCancelToDashboard,
 }) => {
   const isAddingStoreByManager = Boolean(existingManager);
-
-  const [phase, setPhase] = useState<1 | 2 | 3 | 4 | 5>(() =>
-    existingManager ? 2 : 1
+  const isCloudMode = Boolean(cloudAuth?.enabled);
+  const isCloudAuthenticated = Boolean(cloudAuth?.enabled && cloudAuth.isAuthenticated);
+  const isCloudEmailVerified = Boolean(
+    cloudAuth?.enabled && cloudAuth.isAuthenticated && cloudAuth.isEmailVerified
   );
 
+  const [phase, setPhase] = useState<1 | 2 | 3 | 4 | 5>(() => {
+    if (existingManager) return 2;
+    if (cloudAuth?.initialPhase) return cloudAuth.initialPhase;
+    return 1;
+  });
+
   // Simulated Google sign-up mode (pre-fills and locks email, skips local email
-  // confirmation step -> 4 segments). Real identity verification will be enforced
-  // server-side via Supabase Google Authentication in a subsequent Stage 4 slice.
+  // confirmation step -> 4 segments). In cloud mode, verified Supabase sessions
+  // lock email automatically.
   const normalizedInitialGoogleEmail =
     !existingManager && initialGoogleEmail?.trim()
       ? initialGoogleEmail.trim().toLowerCase()
@@ -319,12 +361,37 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   const emailInputRef = useRef<HTMLInputElement>(null);
 
   // Phase 1: Manager Details
-  const [managerName, setManagerName] = useState(existingManager?.fullName ?? '');
-  const [email, setEmail] = useState(
-    existingManager?.contact ?? normalizedInitialGoogleEmail
+  const [managerName, setManagerName] = useState(
+    () => existingManager?.fullName ?? cloudAuth?.initialFullName ?? ''
   );
-  const [managerPhone, setManagerPhone] = useState(existingManager?.phone ?? '');
+  const [email, setEmail] = useState(
+    () =>
+      existingManager?.contact ??
+      ((cloudAuth?.enabled ? cloudAuth.verifiedEmail : '') ||
+        normalizedInitialGoogleEmail)
+  );
+  const [managerPhone, setManagerPhone] = useState(
+    () => existingManager?.phone ?? cloudAuth?.initialPhone ?? ''
+  );
   const [pin, setPin] = useState(existingManager?.pin ?? '');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+
+  // Cloud verification & async submission state
+  const [cloudAuthBusy, setCloudAuthBusy] = useState(false);
+  const [cloudVerificationSent, setCloudVerificationSent] = useState(false);
+  const [cloudVerificationNote, setCloudVerificationNote] = useState('');
+  const [localSubmitBusy, setLocalSubmitBusy] = useState(false);
+  const submitInFlightRef = useRef(false);
+
+  // Cloud Business metadata (optional on initial signup; selectable when adding store)
+  const [businessName, setBusinessName] = useState('');
+  const [businessSelectionMode, setBusinessSelectionMode] = useState<'existing' | 'new'>(() =>
+    (cloudAuth?.businesses?.length ?? 0) > 0 ? 'existing' : 'new'
+  );
+  const [selectedBusinessId, setSelectedBusinessId] = useState(
+    () => cloudAuth?.businesses?.[0]?.id ?? ''
+  );
 
   // Ensure the shortened 4-step flow only applies while the email matches the
   // exact address bound during Google selection.
@@ -333,6 +400,9 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     isGoogleSignup &&
     Boolean(googleVerifiedEmail) &&
     email.trim().toLowerCase() === googleVerifiedEmail;
+
+  const isEmailLockedForCloud =
+    !isAddingStoreByManager && isCloudEmailVerified && Boolean(cloudAuth?.verifiedEmail);
 
   const clearGoogleSignupLock = (focusEmailField = false) => {
     setIsGoogleSignup(false);
@@ -347,7 +417,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
   useEffect(() => {
     const clean = initialGoogleEmail?.trim().toLowerCase() ?? '';
-    if (!isAddingStoreByManager && clean) {
+    if (!isAddingStoreByManager && clean && !isCloudMode) {
       setEmail(clean);
       setGoogleVerifiedEmail(clean);
       setGoogleEmailDraft(clean);
@@ -357,7 +427,43 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       setPhase(1);
       setError('');
     }
-  }, [initialGoogleEmail, isAddingStoreByManager]);
+  }, [initialGoogleEmail, isAddingStoreByManager, isCloudMode]);
+
+  useEffect(() => {
+    if (!isCloudMode || isAddingStoreByManager) return;
+    if (cloudAuth?.verifiedEmail) {
+      setEmail(cloudAuth.verifiedEmail);
+    }
+    if (cloudAuth?.initialFullName && !managerName.trim()) {
+      setManagerName(cloudAuth.initialFullName);
+    }
+    if (cloudAuth?.initialPhone && !managerPhone.trim()) {
+      setManagerPhone(cloudAuth.initialPhone);
+    }
+  }, [
+    isCloudMode,
+    isAddingStoreByManager,
+    cloudAuth?.verifiedEmail,
+    cloudAuth?.initialFullName,
+    cloudAuth?.initialPhone,
+    managerName,
+    managerPhone,
+  ]);
+
+  useEffect(() => {
+    const businesses = cloudAuth?.businesses ?? [];
+    if (businesses.length > 0 && !selectedBusinessId) {
+      setSelectedBusinessId(businesses[0].id);
+    }
+  }, [cloudAuth?.businesses, selectedBusinessId]);
+
+  useEffect(() => {
+    if (isCloudMode && !isCloudEmailVerified && cloudAuth?.initialPhase === 4 && phase !== 4) {
+      setPhase(4);
+    } else if (isCloudMode && isCloudEmailVerified && phase === 4) {
+      setPhase(1);
+    }
+  }, [isCloudMode, isCloudEmailVerified, cloudAuth?.initialPhase, phase]);
 
   // Phase 2: Store Information + Unlimited Branches
   const [primaryStore, setPrimaryStore] = useState<StoreUnitDraft>(() =>
@@ -406,6 +512,8 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   >([]);
 
   const [error, setError] = useState('');
+  const isSubmitting = Boolean(localSubmitBusy || cloudAuth?.submitBusy || cloudAuthBusy);
+  const displayedError = error || cloudAuth?.submitError || '';
 
   const allBranchUnits = useMemo(
     () => [primaryStore, ...extraBranches],
@@ -433,11 +541,11 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     if (isAddingStoreByManager) {
       return hasAnyStaffSlots ? [2, 3, 5] : [2, 3];
     }
-    if (hasLockedGoogleEmail) {
+    if (hasLockedGoogleEmail || isCloudEmailVerified) {
       return hasAnyStaffSlots ? [1, 2, 3, 5] : [1, 2, 3];
     }
     return hasAnyStaffSlots ? [1, 2, 3, 4, 5] : [1, 2, 3, 4];
-  }, [isAddingStoreByManager, hasLockedGoogleEmail, hasAnyStaffSlots]);
+  }, [isAddingStoreByManager, hasLockedGoogleEmail, isCloudEmailVerified, hasAnyStaffSlots]);
   const currentStepNumber = Math.max(1, activePhases.indexOf(phase) + 1);
   const totalSteps = activePhases.length;
 
@@ -674,12 +782,32 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       return;
     }
 
+    if (isCloudMode && !isCloudAuthenticated && !isAddingStoreByManager) {
+      if (password.length < 8) {
+        setError('Password must be at least 8 characters long.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
+    }
+
     setError('');
     setPhase(2);
   };
 
   const handlePhase2Next = (e: React.FormEvent) => {
     e.preventDefault();
+    if (
+      isCloudMode &&
+      isAddingStoreByManager &&
+      businessSelectionMode === 'new' &&
+      !businessName.trim()
+    ) {
+      setError('Enter a name for the new business.');
+      return;
+    }
     if (!primaryStore.name.trim()) {
       setError('Enter your store name.');
       return;
@@ -716,8 +844,10 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     setPhase(3);
   };
 
-  const handlePhase3Next = (e: React.FormEvent) => {
+  const handlePhase3Next = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+
     for (let i = 0; i < allBranchUnits.length; i++) {
       const unit = allBranchUnits[i];
       const cfg = branchCheckouts[unit.id] ?? createDefaultCheckoutConfig();
@@ -759,15 +889,49 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       }
     }
     setError('');
-    if (isAddingStoreByManager || hasLockedGoogleEmail) {
+
+    if (isAddingStoreByManager || hasLockedGoogleEmail || isCloudEmailVerified) {
       if (!hasAnyStaffSlots) {
-        finishSignupSubmission([]);
+        await finishSignupSubmission([]);
         return;
       }
       syncWorkerSlotsForBranches();
       setPhase(5);
       return;
     }
+
+    if (isCloudMode && !isCloudAuthenticated && cloudAuth?.onSignUpWithPassword) {
+      setCloudAuthBusy(true);
+      try {
+        const result = await cloudAuth.onSignUpWithPassword({
+          email: email.trim(),
+          password,
+          fullName: managerName.trim(),
+        });
+        if (!result.needsEmailConfirmation && result.sessionEstablished) {
+          if (!hasAnyStaffSlots) {
+            await finishSignupSubmission([]);
+            return;
+          }
+          syncWorkerSlotsForBranches();
+          setPhase(5);
+          return;
+        }
+        setCloudVerificationSent(true);
+        setCloudVerificationNote(`Verification link sent to ${email.trim()}.`);
+        setPhase(4);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to create your manager account. Please retry.'
+        );
+      } finally {
+        setCloudAuthBusy(false);
+      }
+      return;
+    }
+
     setPhase(4);
   };
 
@@ -780,6 +944,30 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     setTimeout(() => {
       otpInputRefs.current[0]?.focus();
     }, 30);
+  };
+
+  const handleCloudResendEmail = async () => {
+    if (!cloudAuth?.onResendVerification || isSubmitting) return;
+    const targetEmail = (cloudAuth.verifiedEmail || email).trim();
+    if (!targetEmail) {
+      setError('Enter your email address.');
+      return;
+    }
+    setError('');
+    setCloudAuthBusy(true);
+    try {
+      await cloudAuth.onResendVerification(targetEmail);
+      setCloudVerificationSent(true);
+      setCloudVerificationNote(`Verification email resent to ${targetEmail}.`);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to resend verification email.'
+      );
+    } finally {
+      setCloudAuthBusy(false);
+    }
   };
 
   const handleOtpChange = (index: number, rawValue: string) => {
@@ -844,8 +1032,45 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     otpInputRefs.current[focusIdx]?.focus();
   };
 
-  const handlePhase4Next = (e: React.FormEvent) => {
+  const handlePhase4Next = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCloudMode) {
+      if (!cloudAuth?.onCheckVerification || isSubmitting) return;
+      setError('');
+      setCloudAuthBusy(true);
+      try {
+        const verified = await cloudAuth.onCheckVerification();
+        if (!verified) {
+          setError(
+            'Your email is still pending confirmation. Open the confirmation link sent to your inbox, then verify again.'
+          );
+          return;
+        }
+        const hasDraftStore =
+          primaryStore.name.trim().length > 0 &&
+          (branchCheckouts[primaryStore.id]?.selectedPaymentOptions.length ?? 0) > 0;
+        if (!hasDraftStore) {
+          setPhase(1);
+          return;
+        }
+        if (!hasAnyStaffSlots) {
+          await finishSignupSubmission([]);
+          return;
+        }
+        syncWorkerSlotsForBranches();
+        setPhase(5);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to check verification status. Retry shortly.'
+        );
+      } finally {
+        setCloudAuthBusy(false);
+      }
+      return;
+    }
+
     if (!codeSent || !sentCode) {
       setError('Click Send code first to generate your 6-digit verification code.');
       return;
@@ -862,7 +1087,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
 
     setError('');
     if (!hasAnyStaffSlots) {
-      finishSignupSubmission([]);
+      await finishSignupSubmission([]);
       return;
     }
 
@@ -870,7 +1095,10 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     setPhase(5);
   };
 
-  const finishSignupSubmission = (finalAssistants: AssistantManagerAssignment[]) => {
+  const finishSignupSubmission = async (
+    finalAssistants: AssistantManagerAssignment[]
+  ) => {
+    if (submitInFlightRef.current) return;
     const primaryCheckout =
       branchCheckouts[primaryStore.id] ?? createDefaultCheckoutConfig();
     const primaryPayment = derivePaymentMethods(
@@ -925,7 +1153,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       return cfg.inventoryStartMode === 'sample';
     });
 
-    onCompleteSignup({
+    const signupPayload: ManagerSignupPayload = {
       managerName: managerName.trim(),
       contact: email.trim(),
       managerPhone: managerPhone.trim() || undefined,
@@ -958,7 +1186,39 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       includeSampleData: anyBranchUsesSample,
       assistantAssignments:
         finalAssistants.length > 0 ? finalAssistants : undefined,
-    });
+    };
+
+    const cloudMeta: ManagerSetupCloudMeta | undefined = isCloudMode
+      ? {
+          ...(isAddingStoreByManager
+            ? {
+                businessSelectionMode,
+                ...(businessSelectionMode === 'existing'
+                  ? { existingBusinessId: selectedBusinessId }
+                  : { businessName: businessName.trim() }),
+              }
+            : {
+                businessSelectionMode: 'new',
+                businessName: businessName.trim() || primaryStore.name.trim(),
+              }),
+        }
+      : undefined;
+
+    submitInFlightRef.current = true;
+    setLocalSubmitBusy(true);
+    setError('');
+    try {
+      await onCompleteSignup(signupPayload, cloudMeta);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to save setup. Retry safely without losing your entries.'
+      );
+    } finally {
+      submitInFlightRef.current = false;
+      setLocalSubmitBusy(false);
+    }
   };
 
   const handlePhase5CompleteClick = (e: React.FormEvent) => {
@@ -1014,7 +1274,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     // If only 1 store/branch, go straight to the dashboard without Assistant Manager popup
     if (totalStoreUnitsCount <= 1) {
       setError('');
-      finishSignupSubmission([]);
+      void finishSignupSubmission([]);
       return;
     }
 
@@ -1064,7 +1324,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
     });
 
     if (targets.length === 0) {
-      finishSignupSubmission([]);
+      void finishSignupSubmission([]);
       return;
     }
 
@@ -1083,7 +1343,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       setPopupStepIdx((prev) => prev + 1);
     } else {
       setShowAssistantPopup(false);
-      finishSignupSubmission(nextAssignments);
+      void finishSignupSubmission(nextAssignments);
     }
   };
 
@@ -1119,7 +1379,9 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
   const handleBack = () => {
     setError('');
     if (phase === 5) {
-      setPhase(isAddingStoreByManager || hasLockedGoogleEmail ? 3 : 4);
+      setPhase(
+        isAddingStoreByManager || hasLockedGoogleEmail || isCloudEmailVerified ? 3 : 4
+      );
     } else if (phase === 4) {
       setPhase(3);
     } else if (phase === 3) {
@@ -1363,6 +1625,15 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
             >
               Back to Dashboard
             </button>
+          ) : isCloudAuthenticated && cloudAuth?.onSignOut ? (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => void cloudAuth.onSignOut?.()}
+              className="text-xs sm:text-sm font-semibold text-[#2563EB] hover:text-[#3B82F6] transition-colors whitespace-nowrap py-1 disabled:opacity-60"
+            >
+              Sign out
+            </button>
           ) : (
             <button
               type="button"
@@ -1428,20 +1699,39 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   ? `Adding store #${existingManagerStores.length + 1} under ${existingManager?.fullName}`
                   : hasLockedGoogleEmail
                   ? 'Email verified via Google. Complete your name, phone, PIN, and store setup.'
+                  : isEmailLockedForCloud
+                  ? 'Email verified. Complete your name, phone, PIN, and store setup.'
                   : 'Enter your manager name, email, phone number, and 4-digit PIN.'}
               </p>
             </div>
 
-            {!isAddingStoreByManager && !hasLockedGoogleEmail && (
+            {!isAddingStoreByManager && !hasLockedGoogleEmail && !isCloudAuthenticated && (
               <div className="space-y-3">
                 <button
                   type="button"
-                  onClick={() => {
+                  disabled={isSubmitting}
+                  onClick={async () => {
+                    if (isCloudMode && cloudAuth?.onGoogleSignUp) {
+                      setError('');
+                      setCloudAuthBusy(true);
+                      try {
+                        await cloudAuth.onGoogleSignUp();
+                      } catch (err) {
+                        setError(
+                          err instanceof Error
+                            ? err.message
+                            : 'Unable to start Google sign-up.'
+                        );
+                      } finally {
+                        setCloudAuthBusy(false);
+                      }
+                      return;
+                    }
                     setGoogleEmailDraft(email.trim());
                     setGoogleModalError('');
                     setShowGoogleModal(true);
                   }}
-                  className="w-full rounded-xl bg-[#1C1C1E] hover:bg-[#252528] border border-white/[0.1] py-2.5 sm:py-3 px-4 text-sm font-semibold text-white transition-colors flex items-center justify-center gap-2.5"
+                  className="w-full rounded-xl bg-[#1C1C1E] hover:bg-[#252528] disabled:opacity-60 border border-white/[0.1] py-2.5 sm:py-3 px-4 text-sm font-semibold text-white transition-colors flex items-center justify-center gap-2.5"
                 >
                   <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
@@ -1499,10 +1789,10 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   >
                     Email Address
                   </label>
-                  {hasLockedGoogleEmail && (
+                  {(hasLockedGoogleEmail || isEmailLockedForCloud) && (
                     <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#30D158]">
                       <Check className="w-3 h-3" aria-hidden="true" />
-                      Verified via Google
+                      {isEmailLockedForCloud ? 'Verified account' : 'Verified via Google'}
                     </span>
                   )}
                 </div>
@@ -1512,8 +1802,10 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   type="email"
                   value={email}
                   disabled={isAddingStoreByManager}
-                  readOnly={hasLockedGoogleEmail}
-                  aria-readonly={hasLockedGoogleEmail || undefined}
+                  readOnly={hasLockedGoogleEmail || isEmailLockedForCloud}
+                  aria-readonly={
+                    hasLockedGoogleEmail || isEmailLockedForCloud || undefined
+                  }
                   onChange={(e) => {
                     const nextValue = e.target.value;
                     setEmail(nextValue);
@@ -1526,7 +1818,9 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   }}
                   placeholder="sarah@store.com"
                   className={`${inputClass}${
-                    hasLockedGoogleEmail ? ' opacity-80 cursor-not-allowed' : ''
+                    hasLockedGoogleEmail || isEmailLockedForCloud
+                      ? ' opacity-80 cursor-not-allowed'
+                      : ''
                   }`}
                 />
                 {hasLockedGoogleEmail && (
@@ -1586,9 +1880,53 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   />
                 </div>
               </div>
+
+              {isCloudMode && !isCloudAuthenticated && !isAddingStoreByManager && (
+                <div className="grid grid-cols-2 gap-2.5 sm:gap-3">
+                  <div>
+                    <label
+                      htmlFor="mgr-password"
+                      className="block text-xs font-semibold text-white mb-1.5"
+                    >
+                      Password
+                    </label>
+                    <input
+                      id="mgr-password"
+                      type="password"
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="At least 8 chars"
+                      className={inputClass}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="mgr-confirm-password"
+                      className="block text-xs font-semibold text-white mb-1.5"
+                    >
+                      Confirm Password
+                    </label>
+                    <input
+                      id="mgr-confirm-password"
+                      type="password"
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Confirm password"
+                      className={inputClass}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
-            {error && <p className="text-xs font-medium text-[#FF453A]">{error}</p>}
+            {displayedError && (
+              <p className="text-xs font-medium text-[#FF453A]" role="alert">
+                {displayedError}
+              </p>
+            )}
 
             <button
               type="submit"
@@ -1610,6 +1948,18 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                 </button>
               </p>
             )}
+
+            {isCloudMode && !isCloudAuthenticated && cloudAuth?.onOpenLocalPreview && (
+              <div className="text-center">
+                <button
+                  type="button"
+                  onClick={cloudAuth.onOpenLocalPreview}
+                  className="text-[11px] font-medium text-[#9CA3AF] hover:text-white transition-colors"
+                >
+                  Open local demo workspace
+                </button>
+              </div>
+            )}
           </form>
         )}
 
@@ -1628,6 +1978,81 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
             </div>
 
             <div className="space-y-3.5">
+              {isCloudMode && (
+                isAddingStoreByManager && (cloudAuth?.businesses?.length ?? 0) > 0 ? (
+                  <div className="space-y-3">
+                    <div>
+                      <label
+                        htmlFor="mgr-business-select"
+                        className="block text-xs font-semibold text-white mb-1.5"
+                      >
+                        Business
+                      </label>
+                      <select
+                        id="mgr-business-select"
+                        value={
+                          businessSelectionMode === 'new'
+                            ? '__new__'
+                            : selectedBusinessId
+                        }
+                        onChange={(e) => {
+                          if (e.target.value === '__new__') {
+                            setBusinessSelectionMode('new');
+                          } else {
+                            setBusinessSelectionMode('existing');
+                            setSelectedBusinessId(e.target.value);
+                          }
+                        }}
+                        className={inputClass}
+                      >
+                        {(cloudAuth?.businesses ?? []).map((biz) => (
+                          <option key={biz.id} value={biz.id}>
+                            {biz.name}
+                          </option>
+                        ))}
+                        <option value="__new__">+ Create new business</option>
+                      </select>
+                    </div>
+
+                    {businessSelectionMode === 'new' && (
+                      <div>
+                        <label
+                          htmlFor="mgr-business-name"
+                          className="block text-xs font-semibold text-white mb-1.5"
+                        >
+                          New Business Name
+                        </label>
+                        <input
+                          id="mgr-business-name"
+                          type="text"
+                          value={businessName}
+                          onChange={(e) => setBusinessName(e.target.value)}
+                          placeholder="e.g. Nakato Group Ltd"
+                          className={inputClass}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div>
+                    <label
+                      htmlFor="mgr-business-name"
+                      className="block text-xs font-semibold text-white mb-1.5"
+                    >
+                      Business Name
+                    </label>
+                    <input
+                      id="mgr-business-name"
+                      type="text"
+                      value={businessName}
+                      onChange={(e) => setBusinessName(e.target.value)}
+                      placeholder="Optional — defaults to Store Name"
+                      className={inputClass}
+                    />
+                  </div>
+                )
+              )}
+
               {renderStoreUnitFields(primaryStore, 0, updatePrimaryStore)}
 
               {extraBranches.map((branchDraft, idx) =>
@@ -1649,7 +2074,11 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               </button>
             </div>
 
-            {error && <p className="text-xs font-medium text-[#FF453A]">{error}</p>}
+            {displayedError && (
+              <p className="text-xs font-medium text-[#FF453A]" role="alert">
+                {displayedError}
+              </p>
+            )}
 
             <button
               type="submit"
@@ -2279,14 +2708,34 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               </div>
             </div>
 
-            {error && <p className="text-xs font-medium text-[#FF453A]">{error}</p>}
+            {cloudAuth?.recoveryStepsText && (
+              <div
+                data-testid="onboarding-recovery-banner"
+                className="rounded-xl bg-[#FF453A]/10 border border-[#FF453A]/35 px-3.5 py-2.5 text-xs text-[#FCA5A5] space-y-1"
+              >
+                <p className="font-semibold text-[#FF453A]">
+                  Saved progress: {cloudAuth.recoveryStepsText}
+                </p>
+                {displayedError && <p>{displayedError}</p>}
+              </div>
+            )}
+
+            {!cloudAuth?.recoveryStepsText && displayedError && (
+              <p className="text-xs font-medium text-[#FF453A]" role="alert">
+                {displayedError}
+              </p>
+            )}
 
             <button
               type="submit"
-              className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.99] py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
+              disabled={isSubmitting}
+              className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.99] disabled:opacity-60 py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
             >
               <span>
-                {(isAddingStoreByManager || hasLockedGoogleEmail) && !hasAnyStaffSlots
+                {cloudAuth?.recoveryStepsText && !hasAnyStaffSlots
+                  ? 'Resume Setup'
+                  : (isAddingStoreByManager || hasLockedGoogleEmail || isCloudEmailVerified) &&
+                    !hasAnyStaffSlots
                   ? 'Complete Setup'
                   : 'Continue'}
               </span>
@@ -2295,7 +2744,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
           </form>
         )}
 
-        {/* PHASE 4: VERIFY EMAIL (6-DIGIT OTP: 3 - 3) */}
+        {/* PHASE 4: VERIFY EMAIL (6-DIGIT OTP IN LOCAL PREVIEW; REAL LINK VERIFICATION IN CLOUD) */}
         {phase === 4 && (
           <form onSubmit={handlePhase4Next} className="space-y-5">
             <div className="space-y-1">
@@ -2303,108 +2752,171 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                 Verify email
               </h1>
               <p className="text-xs sm:text-sm text-[#9CA3AF]">
-                We&apos;ll send a 6-digit verification code to{' '}
-                <span className="text-white font-medium">{email.trim()}</span>.
+                {isCloudMode ? (
+                  <>
+                    Confirm your email link sent to{' '}
+                    <span className="text-white font-medium">
+                      {(cloudAuth?.verifiedEmail || email).trim()}
+                    </span>
+                    .
+                  </>
+                ) : (
+                  <>
+                    We&apos;ll send a 6-digit verification code to{' '}
+                    <span className="text-white font-medium">{email.trim()}</span>.
+                  </>
+                )}
               </p>
             </div>
 
-            <div className="rounded-xl bg-[#1E1E1E] border border-white/[0.08] p-4 sm:p-5 space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="h-9 w-9 rounded-lg bg-[#2563EB]/15 text-[#2563EB] flex items-center justify-center shrink-0">
-                    <Mail className="w-4 h-4" aria-hidden="true" />
+            {isCloudMode ? (
+              <div
+                data-testid="cloud-email-unverified"
+                className="rounded-xl bg-[#1E1E1E] border border-white/[0.08] p-4 sm:p-5 space-y-4"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="h-9 w-9 rounded-lg bg-[#2563EB]/15 text-[#2563EB] flex items-center justify-center shrink-0">
+                      <Mail className="w-4 h-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[11px] text-[#9CA3AF]">Verification target</p>
+                      <p className="text-xs sm:text-sm font-semibold text-white truncate">
+                        {(cloudAuth?.verifiedEmail || email).trim()}
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-[11px] text-[#9CA3AF]">Verification target</p>
-                    <p className="text-xs sm:text-sm font-semibold text-white truncate">
-                      {email.trim()}
-                    </p>
-                  </div>
-                </div>
 
-                <button
-                  type="button"
-                  onClick={handleSendCode}
-                  className="rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] px-3.5 py-2 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
-                >
-                  {codeSent ? 'Resend code' : 'Send code'}
-                </button>
-              </div>
-
-              {codeSent && (
-                <div className="rounded-xl bg-[#222222] border border-[#2563EB]/40 px-3.5 py-2.5 text-xs text-[#D1D5DB]">
-                  Code generated for{' '}
-                  <span className="text-white font-medium">{email.trim()}</span>:{' '}
-                  <span className="font-mono font-bold text-[#2563EB] tracking-wider">
-                    {sentCode.slice(0, 3)}-{sentCode.slice(3)}
-                  </span>
-                  <span className="block text-[11px] text-[#9CA3AF] mt-0.5">
-                    Preview mode: automated inbox delivery connects with cloud sync.
-                  </span>
-                </div>
-              )}
-
-              <div className="space-y-2 pt-1">
-                <label className="block text-xs font-semibold text-white text-center">
-                  Enter 6-digit verification code
-                </label>
-
-                <div className="flex items-center justify-center gap-1.5 sm:gap-2">
-                  {[0, 1, 2].map((idx) => (
-                    <input
-                      key={idx}
-                      ref={(el) => {
-                        otpInputRefs.current[idx] = el;
-                      }}
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={1}
-                      value={otpDigits[idx]}
-                      onChange={(e) => handleOtpChange(idx, e.target.value)}
-                      onKeyDown={(e) => handleOtpKeyDown(idx, e)}
-                      onPaste={handleOtpPaste}
-                      aria-label={`Verification digit ${idx + 1}`}
-                      className="h-12 w-10 sm:h-13 sm:w-11 rounded-xl bg-[#222222] border border-white/[0.12] text-center font-mono text-lg sm:text-xl font-bold text-white focus:outline-none focus:border-2 focus:border-[#2563EB] transition-colors"
-                    />
-                  ))}
-
-                  <span
-                    className="px-1 text-lg font-mono font-bold text-[#9CA3AF] select-none"
-                    aria-hidden="true"
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => void handleCloudResendEmail()}
+                    className="rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 px-3.5 py-2 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
                   >
-                    -
-                  </span>
+                    {cloudVerificationSent ? 'Resend email' : 'Resend email'}
+                  </button>
+                </div>
 
-                  {[3, 4, 5].map((idx) => (
-                    <input
-                      key={idx}
-                      ref={(el) => {
-                        otpInputRefs.current[idx] = el;
-                      }}
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={1}
-                      value={otpDigits[idx]}
-                      onChange={(e) => handleOtpChange(idx, e.target.value)}
-                      onKeyDown={(e) => handleOtpKeyDown(idx, e)}
-                      onPaste={handleOtpPaste}
-                      aria-label={`Verification digit ${idx + 1}`}
-                      className="h-12 w-10 sm:h-13 sm:w-11 rounded-xl bg-[#222222] border border-white/[0.12] text-center font-mono text-lg sm:text-xl font-bold text-white focus:outline-none focus:border-2 focus:border-[#2563EB] transition-colors"
-                    />
-                  ))}
+                <div className="rounded-xl bg-[#222222] border border-[#2563EB]/40 px-3.5 py-3 text-xs text-[#D1D5DB] space-y-1">
+                  <p>
+                    {cloudVerificationNote ||
+                      'Open the confirmation email in your inbox and click the verification link before continuing.'}
+                  </p>
+                  <p className="text-[11px] text-[#9CA3AF]">
+                    Already confirmed your email? Click the button below to verify your session.
+                  </p>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div className="rounded-xl bg-[#1E1E1E] border border-white/[0.08] p-4 sm:p-5 space-y-4">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="h-9 w-9 rounded-lg bg-[#2563EB]/15 text-[#2563EB] flex items-center justify-center shrink-0">
+                      <Mail className="w-4 h-4" aria-hidden="true" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[11px] text-[#9CA3AF]">Verification target</p>
+                      <p className="text-xs sm:text-sm font-semibold text-white truncate">
+                        {email.trim()}
+                      </p>
+                    </div>
+                  </div>
 
-            {error && <p className="text-xs font-medium text-[#FF453A]">{error}</p>}
+                  <button
+                    type="button"
+                    onClick={handleSendCode}
+                    className="rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] px-3.5 py-2 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {codeSent ? 'Resend code' : 'Send code'}
+                  </button>
+                </div>
+
+                {codeSent && (
+                  <div className="rounded-xl bg-[#222222] border border-[#2563EB]/40 px-3.5 py-2.5 text-xs text-[#D1D5DB]">
+                    Code generated for{' '}
+                    <span className="text-white font-medium">{email.trim()}</span>:{' '}
+                    <span className="font-mono font-bold text-[#2563EB] tracking-wider">
+                      {sentCode.slice(0, 3)}-{sentCode.slice(3)}
+                    </span>
+                    <span className="block text-[11px] text-[#9CA3AF] mt-0.5">
+                      Preview mode: automated inbox delivery connects with cloud sync.
+                    </span>
+                  </div>
+                )}
+
+                <div className="space-y-2 pt-1">
+                  <label className="block text-xs font-semibold text-white text-center">
+                    Enter 6-digit verification code
+                  </label>
+
+                  <div className="flex items-center justify-center gap-1.5 sm:gap-2">
+                    {[0, 1, 2].map((idx) => (
+                      <input
+                        key={idx}
+                        ref={(el) => {
+                          otpInputRefs.current[idx] = el;
+                        }}
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={1}
+                        value={otpDigits[idx]}
+                        onChange={(e) => handleOtpChange(idx, e.target.value)}
+                        onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                        onPaste={handleOtpPaste}
+                        aria-label={`Verification digit ${idx + 1}`}
+                        className="h-12 w-10 sm:h-13 sm:w-11 rounded-xl bg-[#222222] border border-white/[0.12] text-center font-mono text-lg sm:text-xl font-bold text-white focus:outline-none focus:border-2 focus:border-[#2563EB] transition-colors"
+                      />
+                    ))}
+
+                    <span
+                      className="px-1 text-lg font-mono font-bold text-[#9CA3AF] select-none"
+                      aria-hidden="true"
+                    >
+                      -
+                    </span>
+
+                    {[3, 4, 5].map((idx) => (
+                      <input
+                        key={idx}
+                        ref={(el) => {
+                          otpInputRefs.current[idx] = el;
+                        }}
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={1}
+                        value={otpDigits[idx]}
+                        onChange={(e) => handleOtpChange(idx, e.target.value)}
+                        onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                        onPaste={handleOtpPaste}
+                        aria-label={`Verification digit ${idx + 1}`}
+                        className="h-12 w-10 sm:h-13 sm:w-11 rounded-xl bg-[#222222] border border-white/[0.12] text-center font-mono text-lg sm:text-xl font-bold text-white focus:outline-none focus:border-2 focus:border-[#2563EB] transition-colors"
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {displayedError && (
+              <p className="text-xs font-medium text-[#FF453A]" role="alert">
+                {displayedError}
+              </p>
+            )}
 
             <button
               type="submit"
-              className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.99] py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
+              disabled={isSubmitting}
+              className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.99] disabled:opacity-60 py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
             >
-              <span>{hasAnyStaffSlots ? 'Verify' : 'Verify & Open Dashboard'}</span>
+              <span>
+                {isCloudMode
+                  ? 'Check verification status'
+                  : hasAnyStaffSlots
+                  ? 'Verify'
+                  : 'Verify & Open Dashboard'}
+              </span>
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </form>
@@ -2512,13 +3024,32 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
               })}
             </div>
 
-            {error && <p className="text-xs font-medium text-[#FF453A]">{error}</p>}
+            {cloudAuth?.recoveryStepsText && (
+              <div
+                data-testid="onboarding-recovery-banner"
+                className="rounded-xl bg-[#FF453A]/10 border border-[#FF453A]/35 px-3.5 py-2.5 text-xs text-[#FCA5A5] space-y-1"
+              >
+                <p className="font-semibold text-[#FF453A]">
+                  Saved progress: {cloudAuth.recoveryStepsText}
+                </p>
+                {displayedError && <p>{displayedError}</p>}
+              </div>
+            )}
+
+            {!cloudAuth?.recoveryStepsText && displayedError && (
+              <p className="text-xs font-medium text-[#FF453A]" role="alert">
+                {displayedError}
+              </p>
+            )}
 
             <button
               type="submit"
-              className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.99] py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
+              disabled={isSubmitting}
+              className="w-full rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] active:scale-[0.99] disabled:opacity-60 py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2"
             >
-              <span>Complete Setup</span>
+              <span>
+                {cloudAuth?.recoveryStepsText ? 'Resume Setup' : 'Complete Setup'}
+              </span>
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </form>

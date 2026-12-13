@@ -12,6 +12,7 @@ import {
 import {
   AppFont,
   AppTheme,
+  Branch,
   ManagerProfile,
   PaymentMethod,
   StoreConfig,
@@ -23,6 +24,7 @@ interface ManagerSettingsViewProps {
   managerOwnedStores: StoreWorkspace[];
   activeStoreId: string;
   storeConfig: StoreConfig;
+  branches?: Branch[];
   primaryBranchPhone: string;
   theme: AppTheme;
   font: AppFont;
@@ -66,6 +68,15 @@ interface ManagerSettingsViewProps {
     email?: string;
     pin?: string;
   }) => void;
+  onUpdateManagerProfile?: (patch: {
+    displayName: string;
+    phone?: string;
+  }) => Promise<void> | void;
+  onAddBranchToStore?: (
+    storeId: string,
+    branch: { name: string; location: string; phone?: string }
+  ) => Promise<void> | void;
+  onOpenLocalPreview?: () => void;
   onResetDemoData: () => void;
   onDeleteStore?: (storeId: string) => void;
 }
@@ -175,6 +186,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
   managerOwnedStores,
   activeStoreId,
   storeConfig,
+  branches = [],
   primaryBranchPhone,
   theme,
   font,
@@ -187,6 +199,9 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
   onUpdateStoreCheckoutRules,
   onUpdateStoreHardwareSetup,
   onUpdateManagerSecurity,
+  onUpdateManagerProfile,
+  onAddBranchToStore,
+  onOpenLocalPreview,
   onResetDemoData,
   onDeleteStore,
 }) => {
@@ -240,6 +255,24 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
     text: string;
   } | null>(null);
 
+  // Cloud-optional Manager Profile & Branch state
+  const [profileNameDraft, setProfileNameDraft] = useState(manager.fullName);
+  const [profilePhoneDraft, setProfilePhoneDraft] = useState(manager.phone ?? '');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileStatus, setProfileStatus] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  const [newBranchName, setNewBranchName] = useState('');
+  const [newBranchLocation, setNewBranchLocation] = useState('');
+  const [newBranchPhone, setNewBranchPhone] = useState('');
+  const [branchSaving, setBranchSaving] = useState(false);
+  const [branchStatus, setBranchStatus] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
   // Card 5 state (Danger Zone)
   const [confirmResetDemo, setConfirmResetDemo] = useState(false);
   const [deleteTargetStoreId, setDeleteTargetStoreId] = useState(activeStoreId);
@@ -280,7 +313,71 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
   useEffect(() => {
     setEmailDraft(manager.contact);
     setPinDraft(manager.pin);
-  }, [manager.contact, manager.pin]);
+    setProfileNameDraft(manager.fullName);
+    setProfilePhoneDraft(manager.phone ?? '');
+  }, [manager.contact, manager.pin, manager.fullName, manager.phone]);
+
+  const handleSaveManagerProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdateManagerProfile) return;
+    const cleanName = profileNameDraft.trim();
+    if (!cleanName) {
+      setProfileStatus({ type: 'err', text: 'Display name cannot be empty.' });
+      return;
+    }
+    setProfileSaving(true);
+    setProfileStatus(null);
+    try {
+      await onUpdateManagerProfile({
+        displayName: cleanName,
+        phone: profilePhoneDraft.trim() || undefined,
+      });
+      setProfileStatus({ type: 'ok', text: 'Manager profile saved' });
+      showSaved('Manager profile updated');
+    } catch (err) {
+      setProfileStatus({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to save profile.',
+      });
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const handleAddBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddBranchToStore) return;
+    const cleanName = newBranchName.trim();
+    const cleanLocation = newBranchLocation.trim();
+    if (!cleanName || !cleanLocation) {
+      setBranchStatus({
+        type: 'err',
+        text: 'Enter both a branch name and location.',
+      });
+      return;
+    }
+    setBranchSaving(true);
+    setBranchStatus(null);
+    try {
+      await onAddBranchToStore(activeStoreId, {
+        name: cleanName,
+        location: cleanLocation,
+        phone: newBranchPhone.trim() || undefined,
+      });
+      setNewBranchName('');
+      setNewBranchLocation('');
+      setNewBranchPhone('');
+      setBranchStatus({ type: 'ok', text: `Branch "${cleanName}" added` });
+      showSaved(`Added branch ${cleanName}`);
+    } catch (err) {
+      setBranchStatus({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to add branch.',
+      });
+    } finally {
+      setBranchSaving(false);
+    }
+  };
 
   const handleSaveStoreDetails = (e: React.FormEvent) => {
     e.preventDefault();
@@ -585,6 +682,121 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
             </button>
           </div>
         </form>
+
+        {onAddBranchToStore && (
+          <div className="pt-4 border-t border-white/[0.08] space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-[#A1A1A6]">
+                Store Branches ({branches.length})
+              </h3>
+            </div>
+
+            {branches.length > 0 && (
+              <div className="space-y-2">
+                {branches.map((br, idx) => (
+                  <div
+                    key={br.id}
+                    className="rounded-xl border border-white/[0.08] bg-black/30 px-3.5 py-2.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs sm:text-sm font-medium text-white truncate">
+                        {br.name}
+                      </p>
+                      <p className="text-[11px] text-[#86868B] truncate">
+                        {br.address || 'No location set'}
+                        {br.phone ? ` · ${br.phone}` : ''}
+                      </p>
+                    </div>
+                    {idx === 0 && (
+                      <span className="shrink-0 rounded-lg border border-white/[0.12] bg-white/[0.05] px-2 py-0.5 text-[10px] font-medium text-[#A1A1A6]">
+                        Primary
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <form onSubmit={handleAddBranch} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label
+                    htmlFor="settings-branch-name"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                  >
+                    Branch Name
+                  </label>
+                  <input
+                    id="settings-branch-name"
+                    type="text"
+                    value={newBranchName}
+                    onChange={(e) => {
+                      setNewBranchName(e.target.value);
+                      setBranchStatus(null);
+                    }}
+                    placeholder="e.g. Cargo Wing"
+                    className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2 text-xs sm:text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="settings-branch-location"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                  >
+                    Branch Location
+                  </label>
+                  <input
+                    id="settings-branch-location"
+                    type="text"
+                    value={newBranchLocation}
+                    onChange={(e) => {
+                      setNewBranchLocation(e.target.value);
+                      setBranchStatus(null);
+                    }}
+                    placeholder="e.g. Terminal 2"
+                    className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2 text-xs sm:text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                  />
+                </div>
+                <div>
+                  <label
+                    htmlFor="settings-branch-phone"
+                    className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                  >
+                    Branch Phone (optional)
+                  </label>
+                  <input
+                    id="settings-branch-phone"
+                    type="tel"
+                    value={newBranchPhone}
+                    onChange={(e) => setNewBranchPhone(e.target.value)}
+                    placeholder="+256 700 000000"
+                    className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2 text-xs sm:text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                  />
+                </div>
+              </div>
+              {branchStatus && (
+                <p
+                  className={`text-xs font-medium ${
+                    branchStatus.type === 'ok'
+                      ? 'text-[#10B981]'
+                      : 'text-[#FF453A]'
+                  }`}
+                >
+                  {branchStatus.text}
+                </p>
+              )}
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={branchSaving}
+                  className="rounded-xl border border-white/[0.14] bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+                >
+                  {branchSaving ? 'Adding...' : 'Add Branch'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
       </div>
 
       {/* Card 2: Checkout, Tax & Inventory Rules (Per Selected Store) */}
@@ -823,6 +1035,74 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
           />
         </div>
 
+        {onUpdateManagerProfile && (
+          <form
+            onSubmit={handleSaveManagerProfile}
+            className="space-y-3 pb-4 border-b border-white/[0.08]"
+          >
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="settings-manager-name"
+                  className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                >
+                  Display Name
+                </label>
+                <input
+                  id="settings-manager-name"
+                  type="text"
+                  value={profileNameDraft}
+                  onChange={(e) => {
+                    setProfileNameDraft(e.target.value);
+                    setProfileStatus(null);
+                  }}
+                  placeholder="Manager name"
+                  className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="settings-manager-phone"
+                  className="block text-xs font-medium text-[#A1A1A6] mb-1.5"
+                >
+                  Phone Number
+                </label>
+                <input
+                  id="settings-manager-phone"
+                  type="tel"
+                  value={profilePhoneDraft}
+                  onChange={(e) => {
+                    setProfilePhoneDraft(e.target.value);
+                    setProfileStatus(null);
+                  }}
+                  placeholder="+256 700 000000"
+                  className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+                />
+              </div>
+            </div>
+            {profileStatus && (
+              <p
+                className={`text-xs font-medium ${
+                  profileStatus.type === 'ok'
+                    ? 'text-[#10B981]'
+                    : 'text-[#FF453A]'
+                }`}
+              >
+                {profileStatus.text}
+              </p>
+            )}
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={profileSaving}
+                className="rounded-xl border border-white/[0.14] bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-60 px-4 py-2 text-xs font-semibold text-white transition-colors whitespace-nowrap"
+              >
+                {profileSaving ? 'Saving...' : 'Save Profile'}
+              </button>
+            </div>
+          </form>
+        )}
+
         {/* Manager Email */}
         <form onSubmit={handleUpdateEmail} className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -836,25 +1116,35 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
               Current: <span className="text-white">{manager.contact}</span>
             </span>
           </div>
-          <div className="flex flex-col sm:flex-row gap-2.5">
+          {onUpdateManagerProfile ? (
             <input
               id="settings-manager-email"
               type="text"
-              value={emailDraft}
-              onChange={(e) => {
-                setEmailDraft(e.target.value);
-                setEmailStatus(null);
-              }}
-              placeholder="manager@store.com"
-              className="flex-1 rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+              readOnly
+              value={manager.contact}
+              className="w-full rounded-xl bg-black/40 border border-white/[0.08] px-3.5 py-2.5 text-sm text-[#A1A1A6] focus:outline-none cursor-not-allowed"
             />
-            <button
-              type="submit"
-              className="rounded-xl border border-white/[0.14] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
-            >
-              Update Email
-            </button>
-          </div>
+          ) : (
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <input
+                id="settings-manager-email"
+                type="text"
+                value={emailDraft}
+                onChange={(e) => {
+                  setEmailDraft(e.target.value);
+                  setEmailStatus(null);
+                }}
+                placeholder="manager@store.com"
+                className="flex-1 rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
+              />
+              <button
+                type="submit"
+                className="rounded-xl border border-white/[0.14] bg-white/[0.06] hover:bg-white/[0.12] px-4 py-2.5 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+              >
+                Update Email
+              </button>
+            </div>
+          )}
           {emailStatus && (
             <p
               className={`text-xs font-medium ${
@@ -1136,6 +1426,26 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
             </button>
           )}
         </div>
+
+        {onOpenLocalPreview && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-white/[0.08]">
+            <div className="min-w-0">
+              <p className="text-xs sm:text-sm font-semibold text-white">
+                Local Demo Workspace
+              </p>
+              <p className="text-[11px] sm:text-xs text-[#86868B] mt-0.5">
+                Preview the browser-local demo environment without modifying your cloud account.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenLocalPreview}
+              className="rounded-xl border border-white/[0.14] bg-black/50 px-4 py-2 text-xs font-medium text-white hover:border-white/[0.3] self-start sm:self-auto shrink-0 whitespace-nowrap"
+            >
+              Open local demo workspace
+            </button>
+          </div>
+        )}
 
         {/* Delete Store Row */}
         {onDeleteStore && (

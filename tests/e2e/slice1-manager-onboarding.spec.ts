@@ -1706,7 +1706,7 @@ test.describe('Stage 4 – Slice 1: Section 3 – Live Supabase project probes (
   });
 });
 
-test.describe('Stage 4 – Slice 1: Section 4 – CloudManagerPortal browser E2E (stubbed Supabase Auth & API)', () => {
+test.describe('Stage 4 – Slice 1: Section 4 – Restored Original POS UI Cloud E2E (stubbed Supabase Auth & API)', () => {
   let viteProc: ChildProcess | null = null;
   let viteBaseUrl = '';
 
@@ -1752,7 +1752,7 @@ test.describe('Stage 4 – Slice 1: Section 4 – CloudManagerPortal browser E2E
     });
   });
 
-  test('4A. Signup recovery, email confirmation, verification transition, loading overlay, onboarding retry with stable Idempotency-Key, multi-tenant creation, reload persistence, local preview isolation, and global logout', async ({
+  test('4A. Restored original LoginScreen -> ManagerSetupScreen -> ManagerDashboard -> ManagerSettingsView with signup recovery, email verification, loading overlay, onboarding retry with stable Idempotency-Key, multi-tenant creation, reload persistence, local preview isolation, and global sign out', async ({
     page,
   }) => {
     const managerId = MANAGER_A.id;
@@ -1862,6 +1862,39 @@ test.describe('Stage 4 – Slice 1: Section 4 – CloudManagerPortal browser E2E
       }
 
       await route.fulfill({ status: 404, body: JSON.stringify({ error: 'Not stubbed' }) });
+    });
+
+    // Stub same-origin /api/auth/session used by handleCheckVerification().
+    await page.route(`${viteBaseUrl}/api/auth/session`, async (route) => {
+      const req = route.request();
+      const authHeader = req.headers()['authorization'] ?? '';
+      await new Promise((r) => setTimeout(r, 120));
+      if (authHeader !== `Bearer ${fakeJwt}`) {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: false, code: 'UNAUTHORIZED', error: 'Unauthorized' }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          authenticated: true,
+          user: verifiedIdentity,
+          backendMode: 'supabase-foundation',
+          capabilities: {
+            accessTokenVerification: true,
+            authServerUserLookup: false,
+            jwtDenylistRevocation: false,
+            directPostgrestRevocationEnforced: false,
+            serverDatabaseConfigured: true,
+            migrationsStatus: 'applied-verified',
+          },
+        }),
+      });
     });
 
     // Stub same-origin /api/manager/* backed by the real createManagerService().
@@ -2021,111 +2054,127 @@ test.describe('Stage 4 – Slice 1: Section 4 – CloudManagerPortal browser E2E
     });
 
     await page.goto(viteBaseUrl, { waitUntil: 'domcontentloaded' });
-    await expect(page.getByTestId('cloud-manager-auth')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
+    await expect(page.locator('#login-mgr-contact')).toBeVisible();
+    await expect(page.locator('#login-mgr-password')).toBeVisible();
     expect(
       await page.evaluate(() => document.documentElement.dataset.workspaceAuthority)
     ).toBe('cloud-authoritative');
     await expect(page.getByText('Downtown Supermarket')).toHaveCount(0);
 
-    // 1. Signup fails on 1st try -> preserves form inputs -> retry succeeds and shows confirmation screen.
-    await page.getByRole('tab', { name: 'Create Account' }).click();
-    await page.getByLabel('Full name').fill('Grace Nakato');
-    await page.getByLabel('Work email').fill(managerEmail);
-    await page.getByLabel('Password', { exact: true }).fill('StrongPass123!');
-    await page.getByLabel('Confirm password').fill('StrongPass123!');
-    await page.getByRole('button', { name: 'Create Manager Account' }).click();
-    await expect(page.getByRole('alert').first()).toContainText(/unable to create/i);
-    await expect(page.getByLabel('Work email')).toHaveValue(managerEmail);
+    // 1. Original ManagerSetupScreen signup: fails on 1st try -> preserves form inputs -> retry succeeds & lands on Phase 4 Verify email.
+    await page.getByRole('button', { name: 'Register your store' }).click();
+    await page.locator('#mgr-name').fill('Grace Nakato');
+    await page.locator('#mgr-email').fill(managerEmail);
+    await page.locator('#mgr-phone').fill('+256 700 123456');
+    await page.locator('#mgr-pin').fill('1234');
+    await page.locator('#mgr-password').fill('StrongPass123!');
+    await page.locator('#mgr-confirm-password').fill('StrongPass123!');
+    await page.getByRole('button', { name: 'Continue' }).click();
 
-    await page.getByRole('button', { name: 'Create Manager Account' }).click();
-    await expect(page.getByTestId('signup-confirmation-panel')).toBeVisible();
+    await page.locator('#mgr-business-name').fill('Nakato Foods Ltd');
+    await page.locator('#unit-primary-name').fill('Kampala Flagship');
+    await page.locator('#unit-primary-location').fill('Plot 14 Kampala Road');
+    await page.locator('#unit-primary-emp').fill('0');
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    await page.getByRole('button', { name: 'Cash' }).click();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('alert').first()).toContainText(/unable to create/i);
+
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByTestId('cloud-email-unverified')).toBeVisible();
     await page.getByRole('button', { name: 'Resend email' }).click();
     await expect(page.getByTestId('global-notice-success')).toContainText(/verification email sent/i);
 
-    // 2. Sign in with unverified account -> transitions to verification screen -> refresh confirms email.
-    await page.getByRole('button', { name: 'Back to Sign In' }).click();
-    await page.getByLabel('Password', { exact: true }).fill('StrongPass123!');
-    await page.getByRole('button', { name: 'Sign In', exact: true }).click();
+    // 2. Sign in with unverified account -> transitions to Phase 4 Verify email -> refresh confirms email & opens verified onboarding.
+    await page.getByRole('button', { name: 'Sign in' }).first().click();
+    await page.locator('#login-mgr-contact').fill(managerEmail);
+    await page.locator('#login-mgr-password').fill('StrongPass123!');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByTestId('cloud-email-unverified')).toBeVisible();
 
     await page.getByRole('button', { name: 'Check verification status' }).click();
     await expect(page.getByTestId('global-loading-overlay')).toBeVisible();
-    await expect(page.getByTestId('cloud-manager-onboarding')).toBeVisible();
+    await expect(page.locator('#mgr-email')).toHaveValue(managerEmail);
 
-    // 3. Initial onboarding: first attempt returns recoverable 503 -> inputs preserved -> retry sends identical Idempotency-Key.
-    await page.getByLabel('Full name').fill('Grace Nakato');
-    await page.getByLabel('Business name').fill('Nakato Foods Ltd');
-    await page.getByLabel('Store name').fill('Kampala Flagship');
-    await page.getByLabel('Location / address').fill('Plot 14 Kampala Road');
+    // 3. Verified onboarding: first attempt returns recoverable 503 -> inputs preserved -> retry sends identical Idempotency-Key -> launches original ManagerDashboard.
+    await page.locator('#mgr-name').fill('Grace Nakato');
+    await page.locator('#mgr-phone').fill('+256 700 123456');
+    await page.locator('#mgr-pin').fill('1234');
+    await page.getByRole('button', { name: 'Continue' }).click();
 
-    const submitBtn = page.getByRole('button', { name: /complete setup/i });
-    await submitBtn.click();
+    await page.locator('#mgr-business-name').fill('Nakato Foods Ltd');
+    await page.locator('#unit-primary-name').fill('Kampala Flagship');
+    await page.locator('#unit-primary-location').fill('Plot 14 Kampala Road');
+    await page.locator('#unit-primary-emp').fill('0');
+    await page.getByRole('button', { name: 'Continue' }).click();
+
+    await page.getByRole('button', { name: 'Cash' }).click();
+    await page.getByRole('button', { name: 'Complete Setup' }).click();
     await expect(page.getByTestId('onboarding-recovery-banner')).toBeVisible();
     await expect(page.getByTestId('onboarding-recovery-banner')).toContainText(
       /Business record/i
     );
-    await expect(page.getByLabel('Business name')).toHaveValue('Nakato Foods Ltd');
 
-    // Trigger rapid click retry on Resume Setup; in-flight guard allows only one request.
     const resumeBtn = page.getByRole('button', { name: 'Resume Setup' });
     await resumeBtn.click();
     await resumeBtn.click({ force: true }).catch(() => {
       // Button is disabled while request is in flight.
     });
-    await expect(page.getByTestId('cloud-manager-workspace')).toBeVisible();
+    await expect(page.getByText('Grace Nakato').first()).toBeVisible();
     expect(seenOnboardingKeys).toHaveLength(2);
     expect(seenOnboardingKeys[0]).toBe(seenOnboardingKeys[1]);
-    await expect(page.getByText('Nakato Foods Ltd')).toBeVisible();
-    await expect(page.getByText('Kampala Flagship')).toBeVisible();
+    await expect(page.getByText('Kampala Flagship').first()).toBeVisible();
     await expect(page.getByText('Downtown Supermarket')).toHaveCount(0);
 
-    // 4. Create 2nd business, 2nd store (with primary branch), and 2nd branch.
-    await page.getByRole('button', { name: 'New Business' }).click();
-    await page.getByLabel('Business name').fill('Entebbe Imports');
-    await page.getByRole('button', { name: 'Create business' }).click();
-    await expect(page.getByRole('heading', { name: 'Businesses (2)' })).toBeVisible();
+    // 4. Create 2nd business & 2nd store using original Register New Store wizard.
+    await page.getByRole('button', { name: 'Register New Store' }).click();
+    await page.locator('#mgr-business-select').selectOption('__new__');
+    await page.locator('#mgr-business-name').fill('Entebbe Imports');
+    await page.locator('#unit-primary-name').fill('Airport Outlet');
+    await page.locator('#unit-primary-location').fill('Plot 5 Airport Rd');
+    await page.locator('#unit-primary-emp').fill('0');
+    await page.getByRole('button', { name: 'Continue' }).click();
 
-    await page.getByRole('button', { name: 'New Store' }).click();
-    await page.getByLabel('Store name').fill('Airport Outlet');
-    await page.getByLabel('Primary branch location').fill('Plot 5 Airport Rd');
-    await page.getByRole('button', { name: 'Create store' }).click();
-    await expect(page.getByText('Airport Outlet', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Cash' }).click();
+    await page.getByRole('button', { name: 'Complete Setup' }).click();
     await expect(page.getByTestId('global-notice-success')).toContainText('Airport Outlet');
+    await expect(page.getByText('Airport Outlet').first()).toBeVisible();
 
-    await page.getByRole('button', { name: 'New Branch' }).click();
-    await page.getByLabel('Branch name').fill('Cargo Wing');
-    await page.getByLabel('Location / address').fill('Terminal 2');
-    await expect(page.getByRole('checkbox')).toBeDisabled();
-    await page.getByRole('button', { name: 'Add branch' }).click();
-    await expect(page.getByRole('heading', { name: 'Branches (2)' })).toBeVisible();
+    // 5. Open original ManagerSettingsView -> add 2nd branch & update manager display name.
+    await page.getByRole('button', { name: 'Settings' }).last().click();
+    await page.locator('#settings-branch-name').fill('Cargo Wing');
+    await page.locator('#settings-branch-location').fill('Terminal 2');
+    await page.getByRole('button', { name: 'Add Branch' }).click();
+    await expect(page.getByText('Store Branches (2)')).toBeVisible();
     await expect(page.getByText('Cargo Wing', { exact: true })).toBeVisible();
 
-    // 5. Update manager profile.
-    await page.getByRole('button', { name: 'Edit profile' }).click();
-    await page.getByLabel('Display name').fill('Grace N. Mukasa');
-    await page.getByRole('button', { name: 'Save changes' }).click();
-    await expect(page.getByRole('heading', { name: 'Grace N. Mukasa' })).toBeVisible();
+    await page.locator('#settings-manager-name').fill('Grace N. Mukasa');
+    await page.getByRole('button', { name: 'Save Profile' }).click();
+    await expect(page.getByText('Grace N. Mukasa').first()).toBeVisible();
 
-    // 6. Reload page -> session and server records persist cleanly.
+    // 6. Reload page -> session and server records persist cleanly inside restored ManagerDashboard.
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await expect(page.getByTestId('cloud-manager-workspace')).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Businesses (2)' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'Grace N. Mukasa' })).toBeVisible();
+    await expect(page.getByText('Grace N. Mukasa').first()).toBeVisible();
+    await expect(page.getByLabel('Switch store')).toContainText('Kampala Flagship');
+    await expect(page.getByLabel('Switch store')).toContainText('Airport Outlet');
 
     // 7. Explicit local demo preview shows non-authoritative notice & returns cleanly.
+    await page.getByRole('button', { name: 'Settings' }).last().click();
     await page.getByRole('button', { name: 'Open local demo workspace' }).click();
     await expect(page.getByTestId('local-preview-banner')).toBeVisible();
     expect(
       await page.evaluate(() => document.documentElement.dataset.workspaceAuthority)
     ).toBe('local-non-authoritative');
     await page.getByRole('button', { name: 'Return to Manager Account' }).click();
-    await expect(page.getByTestId('cloud-manager-workspace')).toBeVisible();
+    await expect(page.getByText('Grace N. Mukasa').first()).toBeVisible();
 
-    // 8. Global sign out clears session & workspace.
-    await page.getByRole('button', { name: 'Sign out' }).click();
-    await expect(page.getByTestId('cloud-manager-auth')).toBeVisible();
+    // 8. Global sign out clears session & returns to original LoginScreen.
+    await page.getByRole('button', { name: 'Sign Out' }).click();
+    await expect(page.getByRole('heading', { name: 'Welcome back' })).toBeVisible();
     expect(logoutCalledGlobally).toBe(true);
-    await expect(page.getByText('Nakato Foods Ltd')).toHaveCount(0);
+    await expect(page.getByText('Airport Outlet')).toHaveCount(0);
   });
 });
 

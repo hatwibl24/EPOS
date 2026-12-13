@@ -3,32 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AssistantManagerDashboard } from './components/AssistantManagerDashboard';
+import { BrandMark } from './components/BrandMark';
 import { CashierRegister } from './components/CashierRegister';
-import { CloudManagerPortal } from './components/CloudManagerPortal';
-import { LoginScreen } from './components/LoginScreen';
+import { LoginScreen, type LoginScreenCloudAuth } from './components/LoginScreen';
 import { ManagerDashboard } from './components/ManagerDashboard';
-import { useAuth } from './contexts/AuthContext';
 import {
   ManagerSetupScreen,
-  ManagerSignupPayload,
+  type ManagerSetupCloudAuth,
+  type ManagerSetupCloudMeta,
+  type ManagerSignupPayload,
 } from './components/ManagerSetupScreen';
-import {
-  applySaleToStoreWorkspace,
-  applyVoidOrRefundToStoreWorkspace,
-  areSameStaffMember,
-  buildNewStoreWorkspace,
-  computeDenominationsTotal,
-  computeShiftLiveSummary,
-  createActivityEntry,
-  createDemoStore,
-  createUniqueId,
-  extractReceiptSequence,
-  resolveLinkedWorker,
-  sortSalesNewestFirst,
-  validateUniqueBarcode,
-} from './utils/posStoreHelpers';
+import { useAuth } from './contexts/AuthContext';
+import { useLoading } from './contexts/LoadingContext';
 import {
   createSeedActivityLog,
   createSeedApprovals,
@@ -41,6 +29,35 @@ import {
   createSeedShifts,
   createSeedStockCounts,
 } from './data/seedData';
+import {
+  buildInitialStoreOpsFromSignup,
+  describeCompletedRecoverySteps,
+  extractStoreOpsOverlay,
+  loadCloudOpsOverlay,
+  mapExtraBranchesToCreatePayloads,
+  mapSignupPayloadToCreateStorePayload,
+  mapSignupPayloadToOnboardingPayload,
+  mapWorkspaceDtoToStoreWorkspaces,
+  saveCloudOpsOverlay,
+  useStableDraftKey,
+  type CloudOpsOverlay,
+  type CloudOpsStoreOverlay,
+} from './lib/cloudWorkspaceAdapter';
+import {
+  createManagerBranch,
+  createManagerBusiness,
+  createManagerStore,
+  fetchManagerWorkspace,
+  generateIdempotencyKey,
+  ManagerApiError,
+  submitManagerOnboarding,
+  updateManagerProfile,
+  type BranchDto,
+  type CreateBranchPayload,
+  type ManagerWorkspaceDto,
+  type OnboardingRecoveryDto,
+} from './lib/managerApi';
+import { isManagerEmailVerified } from './lib/supabaseAuthService';
 import {
   AppFont,
   AppScreen,
@@ -68,6 +85,21 @@ import {
   Worker,
   WorkerRole,
 } from './types/pos';
+import {
+  applySaleToStoreWorkspace,
+  applyVoidOrRefundToStoreWorkspace,
+  areSameStaffMember,
+  buildNewStoreWorkspace,
+  computeDenominationsTotal,
+  computeShiftLiveSummary,
+  createActivityEntry,
+  createDemoStore,
+  createUniqueId,
+  extractReceiptSequence,
+  resolveLinkedWorker,
+  sortSalesNewestFirst,
+  validateUniqueBarcode,
+} from './utils/posStoreHelpers';
 
 const STORAGE_KEY = 'pos_multi_store_state_v3';
 const PREFERENCES_KEY = 'pos_app_preferences_v1';
@@ -161,8 +193,10 @@ function normalizeLoadedStore(store: StoreWorkspace): StoreWorkspace {
     approvals: store.approvals ?? (isLegacyDemo ? createSeedApprovals() : []),
     customers: store.customers ?? (isLegacyDemo ? createSeedCustomers() : []),
     creditEntries: store.creditEntries ?? (isLegacyDemo ? createSeedCreditEntries() : []),
-    creditRepayments: store.creditRepayments ?? (isLegacyDemo ? createSeedCreditRepayments() : []),
-    restockRequests: store.restockRequests ?? (isLegacyDemo ? createSeedRestockRequests() : []),
+    creditRepayments:
+      store.creditRepayments ?? (isLegacyDemo ? createSeedCreditRepayments() : []),
+    restockRequests:
+      store.restockRequests ?? (isLegacyDemo ? createSeedRestockRequests() : []),
     itemRequests: store.itemRequests ?? (isLegacyDemo ? createSeedItemRequests() : []),
     stockCounts: store.stockCounts ?? (isLegacyDemo ? createSeedStockCounts() : []),
     handoverNotes: store.handoverNotes ?? (isLegacyDemo ? createSeedHandoverNotes() : []),
@@ -209,9 +243,22 @@ function loadInitialState(): PersistedState {
   };
 }
 
+function getMetadataFullName(metadata: unknown): string {
+  if (!metadata || typeof metadata !== 'object') return '';
+  const record = metadata as Record<string, unknown>;
+  const raw =
+    typeof record.full_name === 'string'
+      ? record.full_name
+      : typeof record.name === 'string'
+        ? record.name
+        : '';
+  return raw.trim().slice(0, 120);
+}
+
 export default function App() {
   const auth = useAuth();
   const [localPreviewOptIn, setLocalPreviewOptIn] = useState(false);
+  const [preferences, setPreferences] = useState<AppPreferences>(() => loadPreferences());
   const previousCloudUserIdRef = useRef<string | null>(null);
 
   const cloudUserId = auth.user?.id ?? null;
@@ -229,83 +276,6 @@ export default function App() {
       ? 'cloud-authoritative'
       : 'local-non-authoritative';
   }, [isCloudAuthoritativeView]);
-
-  if (isCloudAuthoritativeView) {
-    return (
-      <CloudManagerPortal onOpenLocalPreview={() => setLocalPreviewOptIn(true)} />
-    );
-  }
-
-  return (
-    <LocalPosApp
-      showCloudReturnBar={auth.isConfigured && localPreviewOptIn}
-      onReturnToCloud={() => setLocalPreviewOptIn(false)}
-    />
-  );
-}
-
-function LocalPosApp({
-  showCloudReturnBar,
-  onReturnToCloud,
-}: {
-  showCloudReturnBar: boolean;
-  onReturnToCloud: () => void;
-}) {
-  const auth = useAuth();
-  const [persisted, setPersisted] = useState<PersistedState>(() => loadInitialState());
-  const [preferences, setPreferences] = useState<AppPreferences>(() =>
-    loadPreferences()
-  );
-  const [screen, setScreen] = useState<AppScreen>(() =>
-    persisted.lastRegisteredStoreId ? 'lock' : 'signup'
-  );
-  const [loginRoleTab, setLoginRoleTab] = useState<'worker' | 'manager'>('worker');
-  const [activeStoreId, setActiveStoreId] = useState<string | null>(null);
-  const [activeBranchId, setActiveBranchId] = useState<string | null>(null);
-  const [activeWorkerId, setActiveWorkerId] = useState<string | null>(null);
-  const [activeAssistant, setActiveAssistant] = useState<AssistantManager | null>(null);
-  const [assistantPage, setAssistantPage] = useState<'checkout' | 'dashboard'>('checkout');
-  const [managerOnTill, setManagerOnTill] = useState(false);
-  const [registeringUnderManager, setRegisteringUnderManager] = useState(false);
-  const [signupGoogleEmail, setSignupGoogleEmail] = useState<string | undefined>(
-    undefined
-  );
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({ ...persisted, authoritative: false })
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [persisted]);
-
-  useEffect(() => {
-    const syncOfflineSales = () => {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      setPersisted((prev) => {
-        const hasAnyQueued = prev.stores.some(
-          (s) => (s.offlineQueue?.length ?? 0) > 0 || s.sales.some((sa) => sa.offlineQueued)
-        );
-        if (!hasAnyQueued) return prev;
-        return {
-          ...prev,
-          stores: prev.stores.map((s) => ({
-            ...s,
-            sales: s.sales.map((sa) =>
-              sa.offlineQueued ? { ...sa, offlineQueued: false } : sa
-            ),
-            offlineQueue: [],
-          })),
-        };
-      });
-    };
-    window.addEventListener('online', syncOfflineSales);
-    syncOfflineSales();
-    return () => window.removeEventListener('online', syncOfflineSales);
-  }, []);
 
   useEffect(() => {
     try {
@@ -342,83 +312,134 @@ function LocalPosApp({
     root.style.setProperty('--font-display', activeFonts.display);
   }, [preferences]);
 
-  const activeStore =
-    persisted.stores.find((s) => s.id === activeStoreId) ?? persisted.stores[0];
+  if (isCloudAuthoritativeView) {
+    return (
+      <CloudPosApp
+        preferences={preferences}
+        onChangePreferences={setPreferences}
+        onOpenLocalPreview={() => setLocalPreviewOptIn(true)}
+      />
+    );
+  }
 
+  return (
+    <LocalPosApp
+      preferences={preferences}
+      onChangePreferences={setPreferences}
+      showCloudReturnBar={auth.isConfigured && localPreviewOptIn}
+      onReturnToCloud={() => setLocalPreviewOptIn(false)}
+    />
+  );
+}
+
+interface PosWorkspaceShellProps {
+  stores: StoreWorkspace[];
+  updateStores: (updater: (prev: StoreWorkspace[]) => StoreWorkspace[]) => void;
+  preferences: AppPreferences;
+  onChangePreferences: React.Dispatch<React.SetStateAction<AppPreferences>>;
+  screen: AppScreen;
+  setScreen: React.Dispatch<React.SetStateAction<AppScreen>>;
+  loginRoleTab: 'worker' | 'manager';
+  setLoginRoleTab: React.Dispatch<React.SetStateAction<'worker' | 'manager'>>;
+  activeStoreId: string | null;
+  setActiveStoreId: React.Dispatch<React.SetStateAction<string | null>>;
+  activeBranchId: string | null;
+  setActiveBranchId: React.Dispatch<React.SetStateAction<string | null>>;
+  activeWorkerId: string | null;
+  setActiveWorkerId: React.Dispatch<React.SetStateAction<string | null>>;
+  activeAssistant: AssistantManager | null;
+  setActiveAssistant: React.Dispatch<React.SetStateAction<AssistantManager | null>>;
+  assistantPage: 'checkout' | 'dashboard';
+  setAssistantPage: React.Dispatch<React.SetStateAction<'checkout' | 'dashboard'>>;
+  managerOnTill: boolean;
+  setManagerOnTill: React.Dispatch<React.SetStateAction<boolean>>;
+  registeringUnderManager: boolean;
+  setRegisteringUnderManager: React.Dispatch<React.SetStateAction<boolean>>;
+  signupGoogleEmail: string | undefined;
+  setSignupGoogleEmail: React.Dispatch<React.SetStateAction<string | undefined>>;
+  localPreviewBar?: React.ReactNode;
+  loginCloudAuth?: LoginScreenCloudAuth;
+  setupCloudAuth?: ManagerSetupCloudAuth;
+  onCompleteSignup: (
+    payload: ManagerSignupPayload,
+    cloudMeta?: ManagerSetupCloudMeta
+  ) => void | Promise<void>;
+  onGoToSignIn: () => void;
+  onSignOut: () => void;
+  onDeleteStore?: (storeId: string) => void;
+  onResetDemoData?: (storeId: string) => void;
+  onUpdateManagerProfile?: (patch: {
+    displayName: string;
+    phone?: string;
+  }) => Promise<void> | void;
+  onAddBranchToStore?: (
+    storeId: string,
+    branch: { name: string; location: string; phone?: string }
+  ) => Promise<void> | void;
+  onOpenLocalPreview?: () => void;
+}
+
+function PosWorkspaceShell({
+  stores,
+  updateStores,
+  preferences,
+  onChangePreferences,
+  screen,
+  setScreen,
+  loginRoleTab,
+  setLoginRoleTab,
+  activeStoreId,
+  setActiveStoreId,
+  activeBranchId,
+  setActiveBranchId,
+  activeWorkerId,
+  setActiveWorkerId,
+  activeAssistant,
+  setActiveAssistant,
+  assistantPage,
+  setAssistantPage,
+  managerOnTill,
+  setManagerOnTill,
+  registeringUnderManager,
+  setRegisteringUnderManager,
+  signupGoogleEmail,
+  setSignupGoogleEmail,
+  localPreviewBar,
+  loginCloudAuth,
+  setupCloudAuth,
+  onCompleteSignup,
+  onGoToSignIn,
+  onSignOut,
+  onDeleteStore,
+  onResetDemoData,
+  onUpdateManagerProfile,
+  onAddBranchToStore,
+  onOpenLocalPreview,
+}: PosWorkspaceShellProps) {
+  const activeStore = stores.find((s) => s.id === activeStoreId) ?? stores[0];
   const activeBranch =
-    activeStore.branches.find((b) => b.id === activeBranchId) ??
-    activeStore.branches[0];
-
+    activeStore?.branches.find((b) => b.id === activeBranchId) ??
+    activeStore?.branches[0];
   const activeWorker =
-    activeStore.workers.find((w) => w.id === activeWorkerId) ?? null;
+    activeStore?.workers.find((w) => w.id === activeWorkerId) ?? null;
 
   const managerOwnedStores = useMemo(() => {
+    if (!activeStore) return [];
     const mgrContact = activeStore.manager.contact.trim().toLowerCase();
-    return persisted.stores.filter(
+    return stores.filter(
       (s) => s.manager.contact.trim().toLowerCase() === mgrContact
     );
-  }, [persisted.stores, activeStore.manager.contact]);
+  }, [stores, activeStore]);
 
   const updateActiveStore = (updater: (store: StoreWorkspace) => StoreWorkspace) => {
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((s) =>
-        s.id === activeStore.id ? updater(s) : s
-      ),
-    }));
-  };
-
-  const handleCompleteSignup = (payload: ManagerSignupPayload) => {
-    const storeId = createUniqueId('store');
-    const newStore = buildNewStoreWorkspace(payload, storeId);
-    const branch1Id = newStore.branches[0]?.id ?? `${storeId}-branch-1`;
-
-    setPersisted((prev) => {
-      const updatedExisting = prev.stores.map((st) => {
-        const assignment = payload.assistantAssignments?.find(
-          (a) => a.storeId === st.id
-        );
-        if (!assignment) return st;
-        const asstRecord: AssistantManager = {
-          id: createUniqueId(`${st.id}-asst`),
-          ...(assignment.workerId ? { workerId: assignment.workerId } : {}),
-          fullName: assignment.fullName,
-          contact: assignment.contact,
-          pin: assignment.pin,
-          branchId: assignment.branchId || st.branches[0]?.id || '',
-        };
-        return {
-          ...st,
-          assistantManagers: [asstRecord],
-        };
-      });
-
-      return {
-        stores: [...updatedExisting, newStore],
-        lastRegisteredStoreId: storeId,
-      };
-    });
-
-    if (registeringUnderManager) {
-      setRegisteringUnderManager(false);
-    }
-    setSignupGoogleEmail(undefined);
-    setActiveStoreId(storeId);
-    setActiveBranchId(branch1Id);
-    setActiveWorkerId(null);
-    setActiveAssistant(null);
-    setScreen('manager');
-  };
-
-  const handleGoToSignIn = () => {
-    setRegisteringUnderManager(false);
-    setSignupGoogleEmail(undefined);
-    setLoginRoleTab('worker');
-    setScreen('lock');
+    if (!activeStore) return;
+    updateStores((prevStores) =>
+      prevStores.map((s) => (s.id === activeStore.id ? updater(s) : s))
+    );
   };
 
   const handleUnlockWorker = (storeId: string, worker: Worker, branchId: string) => {
-    const matchedStore = persisted.stores.find((s) => s.id === storeId);
+    const matchedStore = stores.find((s) => s.id === storeId);
     const matchedAssistant =
       matchedStore?.assistantManagers?.find((am) =>
         areSameStaffMember(worker, { ...am, branchId: am.branchId || branchId })
@@ -451,7 +472,7 @@ function LocalPosApp({
     setActiveStoreId(storeId);
     setActiveBranchId(branchId);
     if (assistantManager) {
-      const matchedStore = persisted.stores.find((s) => s.id === storeId);
+      const matchedStore = stores.find((s) => s.id === storeId);
       const linkedWorker = matchedStore
         ? resolveLinkedWorker(assistantManager, matchedStore.workers, branchId)
         : null;
@@ -466,24 +487,8 @@ function LocalPosApp({
     }
   };
 
-  const handleSignOut = () => {
-    setRegisteringUnderManager(false);
-    setManagerOnTill(false);
-    setActiveStoreId(null);
-    setActiveBranchId(null);
-    setActiveWorkerId(null);
-    setActiveAssistant(null);
-    setAssistantPage('checkout');
-    setLoginRoleTab('worker');
-    setScreen('lock');
-    if (auth.session) {
-      void auth.signOut().catch(() => {
-        // Error state is captured inside AuthContext when returning to cloud portal.
-      });
-    }
-  };
-
   const handleHoldCart = (items: CartItem[], note: string) => {
+    if (!activeStore || !activeBranch) return;
     const cashier =
       activeWorker ??
       (activeAssistant
@@ -532,6 +537,9 @@ function LocalPosApp({
     customer?: { id: string; name: string } | null;
     shiftId?: string;
   }): SaleRecord => {
+    if (!activeStore || !activeBranch) {
+      throw new Error('No active store selected.');
+    }
     const linkedAssistantWorker = activeAssistant
       ? resolveLinkedWorker(activeAssistant, activeStore.workers, activeBranch.id)
       : null;
@@ -575,7 +583,6 @@ function LocalPosApp({
       offlineQueued: isOffline,
     };
 
-    // Validate and compute immediate receipt preview synchronously
     const { sale } = applySaleToStoreWorkspace(activeStore, saleInput);
 
     updateActiveStore(
@@ -589,11 +596,11 @@ function LocalPosApp({
     return sale;
   };
 
-  // Manager handlers
   const handleAddWorker = (
     workerData: Omit<Worker, 'id'>,
     targetStoreId?: string
   ) => {
+    if (!activeStore) return;
     const storeIdToUpdate = targetStoreId || activeStore.id;
     const normalizedName = workerData.fullName.trim().toLowerCase();
     const newWorker: Worker = {
@@ -601,9 +608,8 @@ function LocalPosApp({
       fullName: workerData.fullName.trim(),
       id: createUniqueId('wrk'),
     };
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((s) => {
+    updateStores((prevStores) =>
+      prevStores.map((s) => {
         if (s.id !== storeIdToUpdate) return s;
         const duplicateInBranch = s.workers.some(
           (w) =>
@@ -613,8 +619,8 @@ function LocalPosApp({
         );
         if (duplicateInBranch) return s;
         return { ...s, workers: [...s.workers, newWorker] };
-      }),
-    }));
+      })
+    );
   };
 
   const handleUpdateWorker = (
@@ -622,10 +628,10 @@ function LocalPosApp({
     patch: Partial<Worker>,
     targetStoreId?: string
   ) => {
+    if (!activeStore) return;
     const storeIdToUpdate = targetStoreId || activeStore.id;
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((s) => {
+    updateStores((prevStores) =>
+      prevStores.map((s) => {
         if (s.id !== storeIdToUpdate) return s;
         const updatedWorkers = s.workers.map((w) =>
           w.id === workerId ? { ...w, ...patch } : w
@@ -644,19 +650,19 @@ function LocalPosApp({
           workers: updatedWorkers,
           assistantManagers: updatedAssistants,
         };
-      }),
-    }));
+      })
+    );
   };
 
   const handleAddProduct = (
     productData: Omit<Product, 'id'>,
     initialStockByScope?: Record<string, number>
   ) => {
+    if (!activeStore) return;
     const ownedIds = new Set(managerOwnedStores.map((s) => s.id));
 
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((s) => {
+    updateStores((prevStores) =>
+      prevStores.map((s) => {
         if (!initialStockByScope) {
           if (s.id !== activeStore.id) return s;
           const newProduct: Product = {
@@ -721,11 +727,12 @@ function LocalPosApp({
               )
             : s.itemRequests,
         };
-      }),
-    }));
+      })
+    );
   };
 
   const handleUpdateProduct = (productId: string, patch: Partial<Product>) => {
+    if (!activeStore) return;
     const ownedIds = new Set(managerOwnedStores.map((s) => s.id));
     let matchedNameLower = '';
     for (const st of managerOwnedStores) {
@@ -736,9 +743,8 @@ function LocalPosApp({
       }
     }
 
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((s) => {
+    updateStores((prevStores) =>
+      prevStores.map((s) => {
         if (!ownedIds.has(s.id) && s.id !== activeStore.id) return s;
         return {
           ...s,
@@ -750,8 +756,8 @@ function LocalPosApp({
             return isMatch ? { ...p, ...patch } : p;
           }),
         };
-      }),
-    }));
+      })
+    );
   };
 
   const handleRestockProduct = (
@@ -763,9 +769,9 @@ function LocalPosApp({
   ) => {
     const normalizedName = productName.trim().toLowerCase();
 
-    setPersisted((prev) => {
+    updateStores((prevStores) => {
       let templateProduct: Product | null = null;
-      for (const st of prev.stores) {
+      for (const st of prevStores) {
         const found =
           st.products.find((p) => p.id === productId) ??
           st.products.find(
@@ -777,64 +783,16 @@ function LocalPosApp({
         }
       }
 
-      return {
-        ...prev,
-        stores: prev.stores.map((store) => {
-          if (store.id !== targetStoreId) return store;
+      return prevStores.map((store) => {
+        if (store.id !== targetStoreId) return store;
 
-          const existingIdx = store.products.findIndex(
-            (p) =>
-              p.id === productId ||
-              p.name.trim().toLowerCase() === normalizedName
-          );
+        const existingIdx = store.products.findIndex(
+          (p) =>
+            p.id === productId ||
+            p.name.trim().toLowerCase() === normalizedName
+        );
 
-          if (existingIdx >= 0) {
-            const brName =
-              store.branches.find((b) => b.id === branchId)?.name ?? 'Store';
-            const act = createActivityEntry({
-              type: 'stock',
-              branchId,
-              branchName: brName,
-              actorId: store.manager.id,
-              actorName: store.manager.fullName,
-              actorRole: 'Manager',
-              summary: `Restocked +${quantityToAdd} ${productName}`,
-            });
-            return {
-              ...store,
-              products: store.products.map((p, idx) => {
-                if (idx !== existingIdx) return p;
-                const current = p.stockByBranch[branchId] ?? 0;
-                return {
-                  ...p,
-                  stockByBranch: {
-                    ...p.stockByBranch,
-                    [branchId]: current + quantityToAdd,
-                  },
-                };
-              }),
-              itemRequests:
-                quantityToAdd > 0
-                  ? markMatchingItemRequestsStocked(
-                      store.itemRequests ?? [],
-                      [productName],
-                      branchId
-                    )
-                  : store.itemRequests,
-              activityLog: [act, ...(store.activityLog ?? [])].slice(0, 250),
-            };
-          }
-
-          if (!templateProduct) return store;
-
-          const clonedProduct: Product = {
-            ...templateProduct,
-            id: `prod-${Date.now()}-${store.id}`,
-            stockByBranch: {
-              [branchId]: quantityToAdd,
-            },
-          };
-
+        if (existingIdx >= 0) {
           const brName =
             store.branches.find((b) => b.id === branchId)?.name ?? 'Store';
           const act = createActivityEntry({
@@ -846,10 +804,19 @@ function LocalPosApp({
             actorRole: 'Manager',
             summary: `Restocked +${quantityToAdd} ${productName}`,
           });
-
           return {
             ...store,
-            products: [clonedProduct, ...store.products],
+            products: store.products.map((p, idx) => {
+              if (idx !== existingIdx) return p;
+              const current = p.stockByBranch[branchId] ?? 0;
+              return {
+                ...p,
+                stockByBranch: {
+                  ...p.stockByBranch,
+                  [branchId]: current + quantityToAdd,
+                },
+              };
+            }),
             itemRequests:
               quantityToAdd > 0
                 ? markMatchingItemRequestsStocked(
@@ -860,15 +827,55 @@ function LocalPosApp({
                 : store.itemRequests,
             activityLog: [act, ...(store.activityLog ?? [])].slice(0, 250),
           };
-        }),
-      };
+        }
+
+        if (!templateProduct) return store;
+
+        const clonedProduct: Product = {
+          ...templateProduct,
+          id: `prod-${Date.now()}-${store.id}`,
+          stockByBranch: {
+            [branchId]: quantityToAdd,
+          },
+        };
+
+        const brName =
+          store.branches.find((b) => b.id === branchId)?.name ?? 'Store';
+        const act = createActivityEntry({
+          type: 'stock',
+          branchId,
+          branchName: brName,
+          actorId: store.manager.id,
+          actorName: store.manager.fullName,
+          actorRole: 'Manager',
+          summary: `Restocked +${quantityToAdd} ${productName}`,
+        });
+
+        return {
+          ...store,
+          products: [clonedProduct, ...store.products],
+          itemRequests:
+            quantityToAdd > 0
+              ? markMatchingItemRequestsStocked(
+                  store.itemRequests ?? [],
+                  [productName],
+                  branchId
+                )
+              : store.itemRequests,
+          activityLog: [act, ...(store.activityLog ?? [])].slice(0, 250),
+        };
+      });
     });
   };
 
-  const handleResetDemoData = () => {
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((s) => {
+  const handleResetDemoDataDefault = () => {
+    if (!activeStore) return;
+    if (onResetDemoData) {
+      onResetDemoData(activeStore.id);
+      return;
+    }
+    updateStores((prevStores) =>
+      prevStores.map((s) => {
         if (s.id !== activeStore.id) return s;
         if (s.id === 'store-demo') {
           return createDemoStore();
@@ -891,28 +898,28 @@ function LocalPosApp({
           activityLog: [],
           offlineQueue: [],
         };
-      }),
-    }));
+      })
+    );
   };
 
   const handleAddExpense = (
     expenseData: Omit<ExpenseRecord, 'id' | 'createdAt'>,
     targetStoreId?: string
   ) => {
+    if (!activeStore) return;
     const storeIdToUpdate = targetStoreId || activeStore.id;
     const newExpense: ExpenseRecord = {
       ...expenseData,
       id: createUniqueId('exp'),
       createdAt: new Date().toISOString(),
     };
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((s) =>
+    updateStores((prevStores) =>
+      prevStores.map((s) =>
         s.id === storeIdToUpdate
           ? { ...s, expenses: [newExpense, ...(s.expenses ?? [])] }
           : s
-      ),
-    }));
+      )
+    );
   };
 
   const handleRegisterNewStoreFromDashboard = () => {
@@ -932,9 +939,8 @@ function LocalPosApp({
       pin: string;
     }>
   ) => {
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((st) => {
+    updateStores((prevStores) =>
+      prevStores.map((st) => {
         const match = assignments.find((a) => a.storeId === st.id);
         if (!match) return st;
         const linkedWorker =
@@ -950,8 +956,8 @@ function LocalPosApp({
           ...(linkedWorker
             ? { workerId: linkedWorker.id }
             : match.workerId
-            ? { workerId: match.workerId }
-            : {}),
+              ? { workerId: match.workerId }
+              : {}),
           fullName: match.fullName,
           contact: match.contact,
           pin: match.pin,
@@ -961,15 +967,14 @@ function LocalPosApp({
           ...st,
           assistantManagers: [asstRecord],
         };
-      }),
-    }));
+      })
+    );
   };
 
   const handleUpdateStoreTarget = (storeId: string, dailyTarget: number) => {
     const cleanTarget = Math.max(0, Math.round(dailyTarget));
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((st) =>
+    updateStores((prevStores) =>
+      prevStores.map((st) =>
         st.id === storeId
           ? {
               ...st,
@@ -979,8 +984,8 @@ function LocalPosApp({
               },
             }
           : st
-      ),
-    }));
+      )
+    );
   };
 
   const handleUpdateStorePaymentMethods = (
@@ -989,10 +994,11 @@ function LocalPosApp({
     acceptedMobileMoneyProviders?: ('MTN MoMo' | 'Airtel Money')[]
   ) => {
     const methods =
-      acceptedPaymentMethods.length > 0 ? acceptedPaymentMethods : (['Cash'] as PaymentMethod[]);
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((st) =>
+      acceptedPaymentMethods.length > 0
+        ? acceptedPaymentMethods
+        : (['Cash'] as PaymentMethod[]);
+    updateStores((prevStores) =>
+      prevStores.map((st) =>
         st.id === storeId
           ? {
               ...st,
@@ -1012,8 +1018,8 @@ function LocalPosApp({
               })),
             }
           : st
-      ),
-    }));
+      )
+    );
   };
 
   const handleUpdateStoreDetails = (
@@ -1027,9 +1033,8 @@ function LocalPosApp({
       showStoreContactOnReceipt?: boolean;
     }
   ) => {
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((st) => {
+    updateStores((prevStores) =>
+      prevStores.map((st) => {
         if (st.id !== storeId) return st;
         const nextName =
           patch.storeName !== undefined && patch.storeName.trim()
@@ -1072,8 +1077,8 @@ function LocalPosApp({
               : br
           ),
         };
-      }),
-    }));
+      })
+    );
   };
 
   const handleUpdateStoreCheckoutRules = (
@@ -1085,9 +1090,8 @@ function LocalPosApp({
       vatRate?: number;
     }
   ) => {
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((st) => {
+    updateStores((prevStores) =>
+      prevStores.map((st) => {
         if (st.id !== storeId) return st;
         const nextThreshold =
           patch.lowStockThresholdDefault !== undefined
@@ -1122,8 +1126,8 @@ function LocalPosApp({
               }
             : {}),
         };
-      }),
-    }));
+      })
+    );
   };
 
   const handleUpdateStoreHardwareSetup = (
@@ -1134,9 +1138,8 @@ function LocalPosApp({
       thermalPrinter?: boolean;
     }
   ) => {
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((st) => {
+    updateStores((prevStores) =>
+      prevStores.map((st) => {
         if (st.id !== storeId) return st;
         const current = st.storeConfig.hardwareSetup ?? {
           cameraBarcodeScanner: true,
@@ -1158,18 +1161,18 @@ function LocalPosApp({
             },
           })),
         };
-      }),
-    }));
+      })
+    );
   };
 
   const handleUpdateManagerSecurity = (patch: {
     email?: string;
     pin?: string;
   }) => {
+    if (!activeStore) return;
     const currentMgrContact = activeStore.manager.contact.trim().toLowerCase();
-    setPersisted((prev) => ({
-      ...prev,
-      stores: prev.stores.map((st) => {
+    updateStores((prevStores) =>
+      prevStores.map((st) => {
         if (st.manager.contact.trim().toLowerCase() !== currentMgrContact) {
           return st;
         }
@@ -1197,11 +1200,10 @@ function LocalPosApp({
           },
           activityLog: [act, ...(st.activityLog ?? [])].slice(0, 250),
         };
-      }),
-    }));
+      })
+    );
   };
 
-  // --- Shift, Cash Movement, Void/Refund, Credit, Stock & Handover handlers ---
   const verifyAuthorizerPin = (
     pin: string,
     requesterId: string,
@@ -1209,6 +1211,9 @@ function LocalPosApp({
   ):
     | { ok: true; approver: { id: string; name: string; role: WorkerRole } }
     | { ok: false; error: string } => {
+    if (!activeStore || !activeBranch) {
+      return { ok: false, error: 'Store context not active.' };
+    }
     const clean = pin.trim();
     if (!/^\d{4}$/.test(clean)) {
       return { ok: false, error: 'Enter a valid 4-digit PIN.' };
@@ -1254,7 +1259,8 @@ function LocalPosApp({
     if (matchedSelfCashier) {
       return {
         ok: false,
-        error: 'Cashiers cannot approve voids or refunds. Manager or Assistant Manager PIN required.',
+        error:
+          'Cashiers cannot approve voids or refunds. Manager or Assistant Manager PIN required.',
       };
     }
     return {
@@ -1268,6 +1274,9 @@ function LocalPosApp({
     worker: { id: string; fullName: string; role?: WorkerRole },
     openingFloat: number
   ): Shift => {
+    if (!activeStore || !activeBranch) {
+      throw new Error('No active store selected.');
+    }
     const targetBranch =
       activeStore.branches.find((b) => b.id === branchId) ?? activeBranch;
     const cleanFloat = Math.max(0, Math.round(openingFloat));
@@ -1562,6 +1571,9 @@ function LocalPosApp({
     collectedBy: { id: string; name: string; role: WorkerRole };
     note?: string;
   }): CreditRepayment => {
+    if (!activeStore || !activeBranch) {
+      throw new Error('No active store selected.');
+    }
     const cleanAmt = Math.max(0, Math.round(params.amount));
     const receiptNo = `PAY-${Math.floor(100 + Math.random() * 900)}`;
     const rep: CreditRepayment = {
@@ -1590,7 +1602,11 @@ function LocalPosApp({
       let remainingToApply = cleanAmt;
       const nowIso = new Date().toISOString();
       const nextEntries = (store.creditEntries ?? []).map((ce) => {
-        if (ce.customerId !== params.customerId || ce.balance <= 0 || remainingToApply <= 0) {
+        if (
+          ce.customerId !== params.customerId ||
+          ce.balance <= 0 ||
+          remainingToApply <= 0
+        ) {
           return ce;
         }
         const applied = Math.min(ce.balance, remainingToApply);
@@ -1631,6 +1647,7 @@ function LocalPosApp({
     productId: string,
     rawBarcode: string
   ): { ok: true } | { ok: false; error: string } => {
+    if (!activeStore) return { ok: false, error: 'Store not active.' };
     const check = validateUniqueBarcode(activeStore.products, rawBarcode, productId);
     if (!check.ok) return check;
     updateActiveStore((store) => ({
@@ -1905,107 +1922,43 @@ function LocalPosApp({
     }));
   };
 
-  const handleDeleteStore = (storeId: string) => {
-    const target = persisted.stores.find((s) => s.id === storeId);
-    if (!target) return;
-    const mgrContact = target.manager.contact.trim().toLowerCase();
-    const remainingAll = persisted.stores.filter((s) => s.id !== storeId);
-    const remainingOwned = remainingAll.filter(
-      (s) => s.manager.contact.trim().toLowerCase() === mgrContact
-    );
-
-    if (remainingOwned.length > 0) {
-      const nextStore = remainingOwned[0];
-      setPersisted({
-        stores: remainingAll,
-        lastRegisteredStoreId: nextStore.id,
-      });
-      if (activeStoreId === storeId || !activeStoreId) {
-        setActiveStoreId(nextStore.id);
-        setActiveBranchId(nextStore.branches[0]?.id ?? null);
-      }
-      return;
-    }
-
-    if (remainingAll.length > 0) {
-      setPersisted({
-        stores: remainingAll,
-        lastRegisteredStoreId: remainingAll[0].id,
-      });
-      handleSignOut();
-      return;
-    }
-
-    const demo = createDemoStore();
-    setPersisted({
-      stores: [demo],
-      lastRegisteredStoreId: null,
-    });
-    setManagerOnTill(false);
-    setRegisteringUnderManager(false);
-    setActiveStoreId(null);
-    setActiveBranchId(null);
-    setActiveWorkerId(null);
-    setActiveAssistant(null);
-    setScreen('signup');
-  };
-
   const cameraScannerEnabled =
-    activeBranch.hardwareSetup?.cameraBarcodeScanner ??
-    activeStore.storeConfig.hardwareSetup?.cameraBarcodeScanner ??
+    activeBranch?.hardwareSetup?.cameraBarcodeScanner ??
+    activeStore?.storeConfig.hardwareSetup?.cameraBarcodeScanner ??
     true;
   const barcodeReaderEnabled =
-    activeBranch.hardwareSetup?.barcodeReader ??
-    activeStore.storeConfig.hardwareSetup?.barcodeReader ??
+    activeBranch?.hardwareSetup?.barcodeReader ??
+    activeStore?.storeConfig.hardwareSetup?.barcodeReader ??
     true;
-  const offlineQueuedCount = (activeStore.sales ?? []).filter(
+  const offlineQueuedCount = (activeStore?.sales ?? []).filter(
     (s) => s.offlineQueued
   ).length;
-
-  const localPreviewBar = showCloudReturnBar ? (
-    <div
-      role="region"
-      aria-label="Local demo workspace notice"
-      data-testid="local-preview-banner"
-      className="no-print sticky top-0 z-40 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#141416] px-4 py-2 text-xs text-[#E5E5EA]"
-    >
-      <span>
-        Local demo preview &mdash; stored only in this browser and not authoritative.
-      </span>
-      <button
-        type="button"
-        onClick={onReturnToCloud}
-        className="rounded-lg bg-[#0A84FF] px-3 py-1 font-semibold text-white transition hover:bg-[#0077ED]"
-      >
-        Return to Manager Account
-      </button>
-    </div>
-  ) : null;
 
   if (screen === 'signup') {
     return (
       <>
         {localPreviewBar}
         <ManagerSetupScreen
-        existingManager={registeringUnderManager ? activeStore.manager : null}
-        existingManagerStores={registeringUnderManager ? managerOwnedStores : []}
-        initialGoogleEmail={registeringUnderManager ? undefined : signupGoogleEmail}
-        onCompleteSignup={handleCompleteSignup}
-        onGoToSignIn={handleGoToSignIn}
-        onCancelToDashboard={
-          registeringUnderManager
-            ? () => {
-                setRegisteringUnderManager(false);
-                setScreen('manager');
-              }
-            : undefined
-        }
-      />
+          existingManager={registeringUnderManager ? activeStore?.manager ?? null : null}
+          existingManagerStores={registeringUnderManager ? managerOwnedStores : []}
+          initialGoogleEmail={registeringUnderManager ? undefined : signupGoogleEmail}
+          cloudAuth={setupCloudAuth}
+          onCompleteSignup={onCompleteSignup}
+          onGoToSignIn={onGoToSignIn}
+          onCancelToDashboard={
+            registeringUnderManager
+              ? () => {
+                  setRegisteringUnderManager(false);
+                  setScreen('manager');
+                }
+              : undefined
+          }
+        />
       </>
     );
   }
 
-  if (screen === 'worker' && activeWorker) {
+  if (screen === 'worker' && activeWorker && activeStore && activeBranch) {
     return (
       <CashierRegister
         branch={activeBranch}
@@ -2039,8 +1992,8 @@ function LocalPosApp({
         barcodeReaderEnabled={barcodeReaderEnabled}
         offlineQueuedCount={offlineQueuedCount}
         theme={preferences.theme}
-        onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
-        onLockTerminal={handleSignOut}
+        onChangeTheme={(theme) => onChangePreferences((p) => ({ ...p, theme }))}
+        onLockTerminal={onSignOut}
         onHoldCart={handleHoldCart}
         onDiscardHeldCart={handleDiscardHeldCart}
         onCompleteSale={handleCompleteSale}
@@ -2059,7 +2012,7 @@ function LocalPosApp({
     );
   }
 
-  if (screen === 'assistant' && activeAssistant) {
+  if (screen === 'assistant' && activeAssistant && activeStore && activeBranch) {
     const linkedAssistantWorker = resolveLinkedWorker(
       activeAssistant,
       activeStore.workers,
@@ -2147,8 +2100,8 @@ function LocalPosApp({
           roleSubtitle="Assistant Mgr"
           headerCenter={assistantHeaderSwitcher}
           theme={preferences.theme}
-          onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
-          onLockTerminal={handleSignOut}
+          onChangeTheme={(theme) => onChangePreferences((p) => ({ ...p, theme }))}
+          onLockTerminal={onSignOut}
           onHoldCart={handleHoldCart}
           onDiscardHeldCart={handleDiscardHeldCart}
           onCompleteSale={handleCompleteSale}
@@ -2190,8 +2143,8 @@ function LocalPosApp({
         cameraScannerEnabled={cameraScannerEnabled}
         headerCenter={assistantHeaderSwitcher}
         theme={preferences.theme}
-        onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
-        onSignOut={handleSignOut}
+        onChangeTheme={(theme) => onChangePreferences((p) => ({ ...p, theme }))}
+        onSignOut={onSignOut}
         onVerifyAuthorizerPin={verifyAuthorizerPin}
         onResolveApprovalRequest={handleResolveApprovalRequest}
         onProcessVoidOrRefund={handleProcessVoidOrRefund}
@@ -2209,7 +2162,7 @@ function LocalPosApp({
     );
   }
 
-  if (screen === 'manager') {
+  if (screen === 'manager' && activeStore && activeBranch) {
     if (managerOnTill) {
       const managerWorkerProfile: Worker = {
         id: activeStore.manager.id,
@@ -2254,7 +2207,7 @@ function LocalPosApp({
           roleSubtitle="Manager"
           exitLabel="Back to Dashboard"
           theme={preferences.theme}
-          onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
+          onChangeTheme={(theme) => onChangePreferences((p) => ({ ...p, theme }))}
           onLockTerminal={() => setManagerOnTill(false)}
           onHoldCart={handleHoldCart}
           onDiscardHeldCart={handleDiscardHeldCart}
@@ -2297,14 +2250,14 @@ function LocalPosApp({
         barcodeReaderEnabled={barcodeReaderEnabled}
         theme={preferences.theme}
         font={preferences.font}
-        onChangeTheme={(theme) => setPreferences((p) => ({ ...p, theme }))}
-        onChangeFont={(font) => setPreferences((p) => ({ ...p, font }))}
+        onChangeTheme={(theme) => onChangePreferences((p) => ({ ...p, theme }))}
+        onChangeFont={(font) => onChangePreferences((p) => ({ ...p, font }))}
         onSelectOwnedStore={(storeId) => {
-          const target = persisted.stores.find((s) => s.id === storeId);
+          const target = stores.find((s) => s.id === storeId);
           setActiveStoreId(storeId);
           setActiveBranchId(target?.branches[0]?.id ?? null);
         }}
-        onExitToTerminal={handleSignOut}
+        onExitToTerminal={onSignOut}
         onOpenTill={() => setManagerOnTill(true)}
         onAddWorker={handleAddWorker}
         onUpdateWorker={handleUpdateWorker}
@@ -2312,13 +2265,16 @@ function LocalPosApp({
         onUpdateProduct={handleUpdateProduct}
         onRestockProduct={handleRestockProduct}
         onAddExpense={handleAddExpense}
-        onResetDemoData={handleResetDemoData}
-        onDeleteStore={handleDeleteStore}
+        onResetDemoData={handleResetDemoDataDefault}
+        onDeleteStore={onDeleteStore}
         onUpdateStorePaymentMethods={handleUpdateStorePaymentMethods}
         onUpdateStoreDetails={handleUpdateStoreDetails}
         onUpdateStoreCheckoutRules={handleUpdateStoreCheckoutRules}
         onUpdateStoreHardwareSetup={handleUpdateStoreHardwareSetup}
         onUpdateManagerSecurity={handleUpdateManagerSecurity}
+        onUpdateManagerProfile={onUpdateManagerProfile}
+        onAddBranchToStore={onAddBranchToStore}
+        onOpenLocalPreview={onOpenLocalPreview}
         onRegisterNewStore={handleRegisterNewStoreFromDashboard}
         onAssignAssistantManagers={handleAssignAssistantManagers}
         onUpdateStoreTarget={handleUpdateStoreTarget}
@@ -2336,8 +2292,9 @@ function LocalPosApp({
     <>
       {localPreviewBar}
       <LoginScreen
-        stores={persisted.stores}
+        stores={stores}
         initialTab={loginRoleTab}
+        cloudAuth={loginCloudAuth}
         onUnlockWorker={handleUnlockWorker}
         onUnlockManager={handleUnlockManager}
         onGoToSignup={(prefillGoogleEmail) => {
@@ -2347,5 +2304,946 @@ function LocalPosApp({
         }}
       />
     </>
+  );
+}
+
+function LocalPosApp({
+  preferences,
+  onChangePreferences,
+  showCloudReturnBar,
+  onReturnToCloud,
+}: {
+  preferences: AppPreferences;
+  onChangePreferences: React.Dispatch<React.SetStateAction<AppPreferences>>;
+  showCloudReturnBar: boolean;
+  onReturnToCloud: () => void;
+}) {
+  const auth = useAuth();
+  const [persisted, setPersisted] = useState<PersistedState>(() => loadInitialState());
+  const [screen, setScreen] = useState<AppScreen>(() =>
+    persisted.lastRegisteredStoreId ? 'lock' : 'signup'
+  );
+  const [loginRoleTab, setLoginRoleTab] = useState<'worker' | 'manager'>('worker');
+  const [activeStoreId, setActiveStoreId] = useState<string | null>(null);
+  const [activeBranchId, setActiveBranchId] = useState<string | null>(null);
+  const [activeWorkerId, setActiveWorkerId] = useState<string | null>(null);
+  const [activeAssistant, setActiveAssistant] = useState<AssistantManager | null>(null);
+  const [assistantPage, setAssistantPage] = useState<'checkout' | 'dashboard'>('checkout');
+  const [managerOnTill, setManagerOnTill] = useState(false);
+  const [registeringUnderManager, setRegisteringUnderManager] = useState(false);
+  const [signupGoogleEmail, setSignupGoogleEmail] = useState<string | undefined>(
+    undefined
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ ...persisted, authoritative: false })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [persisted]);
+
+  useEffect(() => {
+    const syncOfflineSales = () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      setPersisted((prev) => {
+        const hasAnyQueued = prev.stores.some(
+          (s) => (s.offlineQueue?.length ?? 0) > 0 || s.sales.some((sa) => sa.offlineQueued)
+        );
+        if (!hasAnyQueued) return prev;
+        return {
+          ...prev,
+          stores: prev.stores.map((s) => ({
+            ...s,
+            sales: s.sales.map((sa) =>
+              sa.offlineQueued ? { ...sa, offlineQueued: false } : sa
+            ),
+            offlineQueue: [],
+          })),
+        };
+      });
+    };
+    window.addEventListener('online', syncOfflineSales);
+    syncOfflineSales();
+    return () => window.removeEventListener('online', syncOfflineSales);
+  }, []);
+
+  const updateStores = useCallback(
+    (updater: (prev: StoreWorkspace[]) => StoreWorkspace[]) => {
+      setPersisted((prev) => ({
+        ...prev,
+        stores: updater(prev.stores),
+      }));
+    },
+    []
+  );
+
+  const handleCompleteSignup = (payload: ManagerSignupPayload) => {
+    const storeId = createUniqueId('store');
+    const newStore = buildNewStoreWorkspace(payload, storeId);
+    const branch1Id = newStore.branches[0]?.id ?? `${storeId}-branch-1`;
+
+    setPersisted((prev) => {
+      const updatedExisting = prev.stores.map((st) => {
+        const assignment = payload.assistantAssignments?.find(
+          (a) => a.storeId === st.id
+        );
+        if (!assignment) return st;
+        const asstRecord: AssistantManager = {
+          id: createUniqueId(`${st.id}-asst`),
+          ...(assignment.workerId ? { workerId: assignment.workerId } : {}),
+          fullName: assignment.fullName,
+          contact: assignment.contact,
+          pin: assignment.pin,
+          branchId: assignment.branchId || st.branches[0]?.id || '',
+        };
+        return {
+          ...st,
+          assistantManagers: [asstRecord],
+        };
+      });
+
+      return {
+        stores: [...updatedExisting, newStore],
+        lastRegisteredStoreId: storeId,
+      };
+    });
+
+    if (registeringUnderManager) {
+      setRegisteringUnderManager(false);
+    }
+    setSignupGoogleEmail(undefined);
+    setActiveStoreId(storeId);
+    setActiveBranchId(branch1Id);
+    setActiveWorkerId(null);
+    setActiveAssistant(null);
+    setScreen('manager');
+  };
+
+  const handleGoToSignIn = () => {
+    setRegisteringUnderManager(false);
+    setSignupGoogleEmail(undefined);
+    setLoginRoleTab('worker');
+    setScreen('lock');
+  };
+
+  const handleSignOut = () => {
+    setRegisteringUnderManager(false);
+    setManagerOnTill(false);
+    setActiveStoreId(null);
+    setActiveBranchId(null);
+    setActiveWorkerId(null);
+    setActiveAssistant(null);
+    setAssistantPage('checkout');
+    setLoginRoleTab('worker');
+    setScreen('lock');
+    if (auth.session) {
+      void auth.signOut().catch(() => {
+        // Handled when returning to cloud workspace.
+      });
+    }
+  };
+
+  const handleDeleteStore = (storeId: string) => {
+    const target = persisted.stores.find((s) => s.id === storeId);
+    if (!target) return;
+    const mgrContact = target.manager.contact.trim().toLowerCase();
+    const remainingAll = persisted.stores.filter((s) => s.id !== storeId);
+    const remainingOwned = remainingAll.filter(
+      (s) => s.manager.contact.trim().toLowerCase() === mgrContact
+    );
+
+    if (remainingOwned.length > 0) {
+      const nextStore = remainingOwned[0];
+      setPersisted({
+        stores: remainingAll,
+        lastRegisteredStoreId: nextStore.id,
+      });
+      if (activeStoreId === storeId || !activeStoreId) {
+        setActiveStoreId(nextStore.id);
+        setActiveBranchId(nextStore.branches[0]?.id ?? null);
+      }
+      return;
+    }
+
+    if (remainingAll.length > 0) {
+      setPersisted({
+        stores: remainingAll,
+        lastRegisteredStoreId: remainingAll[0].id,
+      });
+      handleSignOut();
+      return;
+    }
+
+    const demo = createDemoStore();
+    setPersisted({
+      stores: [demo],
+      lastRegisteredStoreId: null,
+    });
+    setManagerOnTill(false);
+    setRegisteringUnderManager(false);
+    setActiveStoreId(null);
+    setActiveBranchId(null);
+    setActiveWorkerId(null);
+    setActiveAssistant(null);
+    setScreen('signup');
+  };
+
+  const localPreviewBar = showCloudReturnBar ? (
+    <div
+      role="region"
+      aria-label="Local demo workspace notice"
+      data-testid="local-preview-banner"
+      className="no-print sticky top-0 z-40 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#141416] px-4 py-2 text-xs text-[#E5E5EA]"
+    >
+      <span>
+        Local demo preview &mdash; stored only in this browser and not authoritative.
+      </span>
+      <button
+        type="button"
+        onClick={onReturnToCloud}
+        className="rounded-lg bg-[#0A84FF] px-3 py-1 font-semibold text-white transition hover:bg-[#0077ED]"
+      >
+        Return to Manager Account
+      </button>
+    </div>
+  ) : null;
+
+  return (
+    <PosWorkspaceShell
+      stores={persisted.stores}
+      updateStores={updateStores}
+      preferences={preferences}
+      onChangePreferences={onChangePreferences}
+      screen={screen}
+      setScreen={setScreen}
+      loginRoleTab={loginRoleTab}
+      setLoginRoleTab={setLoginRoleTab}
+      activeStoreId={activeStoreId}
+      setActiveStoreId={setActiveStoreId}
+      activeBranchId={activeBranchId}
+      setActiveBranchId={setActiveBranchId}
+      activeWorkerId={activeWorkerId}
+      setActiveWorkerId={setActiveWorkerId}
+      activeAssistant={activeAssistant}
+      setActiveAssistant={setActiveAssistant}
+      assistantPage={assistantPage}
+      setAssistantPage={setAssistantPage}
+      managerOnTill={managerOnTill}
+      setManagerOnTill={setManagerOnTill}
+      registeringUnderManager={registeringUnderManager}
+      setRegisteringUnderManager={setRegisteringUnderManager}
+      signupGoogleEmail={signupGoogleEmail}
+      setSignupGoogleEmail={setSignupGoogleEmail}
+      localPreviewBar={localPreviewBar}
+      onCompleteSignup={handleCompleteSignup}
+      onGoToSignIn={handleGoToSignIn}
+      onSignOut={handleSignOut}
+      onDeleteStore={handleDeleteStore}
+    />
+  );
+}
+
+function CloudPosApp({
+  preferences,
+  onChangePreferences,
+  onOpenLocalPreview,
+}: {
+  preferences: AppPreferences;
+  onChangePreferences: React.Dispatch<React.SetStateAction<AppPreferences>>;
+  onOpenLocalPreview: () => void;
+}) {
+  const auth = useAuth();
+  const { withLoading, notifySuccess } = useLoading();
+
+  // Signed-out original navigation: defaults to original LoginScreen ('lock'), or ManagerSetupScreen ('signup')
+  const [cloudAuthScreen, setCloudAuthScreen] = useState<'lock' | 'signup'>('lock');
+  const [lastAttemptedEmail, setLastAttemptedEmail] = useState('');
+
+  // Authoritative workspace loaded strictly from /api/manager/workspace
+  const [workspace, setWorkspace] = useState<ManagerWorkspaceDto | null>(null);
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [workspaceError, setWorkspaceError] = useState<{
+    message: string;
+    retryable: boolean;
+    status: number;
+  } | null>(null);
+
+  // Scoped browser-local operational overlay keyed by verified user.id + store UUID (never pos_multi_store_state_v3)
+  const [opsOverlay, setOpsOverlay] = useState<CloudOpsOverlay>({ stores: {} });
+
+  // Onboarding & store-creation recovery + idempotency state
+  const [onboardingError, setOnboardingError] = useState<string | null>(null);
+  const [onboardingRecovery, setOnboardingRecovery] =
+    useState<OnboardingRecoveryDto | null>(null);
+  const [registerStoreError, setRegisterStoreError] = useState<string | null>(null);
+  const onboardingDraftKey = useStableDraftKey('onboard');
+  const businessDraftKey = useStableDraftKey('biz');
+  const storeDraftKey = useStableDraftKey('store');
+  const branchDraftKey = useStableDraftKey('branch');
+
+  // Original UI navigation state inside authenticated POS runtime
+  const [screen, setScreen] = useState<AppScreen>('manager');
+  const [loginRoleTab, setLoginRoleTab] = useState<'worker' | 'manager'>('manager');
+  const [activeStoreId, setActiveStoreId] = useState<string | null>(null);
+  const [activeBranchId, setActiveBranchId] = useState<string | null>(null);
+  const [activeWorkerId, setActiveWorkerId] = useState<string | null>(null);
+  const [activeAssistant, setActiveAssistant] = useState<AssistantManager | null>(null);
+  const [assistantPage, setAssistantPage] = useState<'checkout' | 'dashboard'>('checkout');
+  const [managerOnTill, setManagerOnTill] = useState(false);
+  const [registeringUnderManager, setRegisteringUnderManager] = useState(false);
+  const [signupGoogleEmail, setSignupGoogleEmail] = useState<string | undefined>(
+    undefined
+  );
+
+  const workspaceRequestSeqRef = useRef(0);
+  const activeUserId = auth.user?.id ?? null;
+  const activeEmailVerified = auth.emailVerified;
+
+  useEffect(() => {
+    if (!activeUserId) {
+      setOpsOverlay({ stores: {} });
+      setOnboardingError(null);
+      setOnboardingRecovery(null);
+      setRegisterStoreError(null);
+      setActiveStoreId(null);
+      setActiveBranchId(null);
+      setActiveWorkerId(null);
+      setActiveAssistant(null);
+      setManagerOnTill(false);
+      setRegisteringUnderManager(false);
+      setScreen('manager');
+      return;
+    }
+    setOpsOverlay(loadCloudOpsOverlay(activeUserId));
+    setOnboardingError(null);
+    setOnboardingRecovery(null);
+    setRegisterStoreError(null);
+  }, [activeUserId]);
+
+  const loadWorkspace = useCallback(
+    async (options?: {
+      forceRefreshToken?: boolean;
+      mode?: 'bar' | 'blocking';
+      label?: string;
+    }) => {
+      const seq = ++workspaceRequestSeqRef.current;
+      setWorkspaceLoading(true);
+      setWorkspaceError(null);
+      try {
+        const snapshot = await withLoading(
+          () => fetchManagerWorkspace(Boolean(options?.forceRefreshToken)),
+          {
+            mode: options?.mode ?? 'blocking',
+            label: options?.label ?? 'Verifying your account...',
+          }
+        );
+        if (seq !== workspaceRequestSeqRef.current) return;
+        setWorkspace(snapshot);
+        if (snapshot.stores.length > 0) {
+          setActiveStoreId((current) =>
+            current && snapshot.stores.some((s) => s.id === current)
+              ? current
+              : snapshot.stores[0].id
+          );
+          setScreen((curr) => (curr === 'lock' ? 'manager' : curr));
+        } else {
+          setActiveStoreId(null);
+        }
+      } catch (error) {
+        if (seq !== workspaceRequestSeqRef.current) return;
+        const status = error instanceof ManagerApiError ? error.status : 0;
+        const retryable = error instanceof ManagerApiError ? error.retryable : true;
+        const message =
+          error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : 'Unable to load your manager workspace from the server.';
+        setWorkspaceError({ message, retryable, status });
+      } finally {
+        if (seq === workspaceRequestSeqRef.current) {
+          setWorkspaceLoading(false);
+        }
+      }
+    },
+    [withLoading]
+  );
+
+  useEffect(() => {
+    if (!auth.isAuthReady) return;
+    if (!activeUserId || !activeEmailVerified) {
+      workspaceRequestSeqRef.current += 1;
+      setWorkspace(null);
+      setWorkspaceError(null);
+      setWorkspaceLoading(false);
+      return;
+    }
+    void loadWorkspace({
+      mode: 'blocking',
+      label: 'Verifying your account...',
+    });
+  }, [auth.isAuthReady, activeUserId, activeEmailVerified, loadWorkspace]);
+
+  const mappedWorkspace = useMemo(() => {
+    if (!workspace) return null;
+    return mapWorkspaceDtoToStoreWorkspaces(workspace, opsOverlay);
+  }, [workspace, opsOverlay]);
+
+  const updateCloudStores = useCallback(
+    (updater: (prev: StoreWorkspace[]) => StoreWorkspace[]) => {
+      if (!activeUserId || !workspace) return;
+      setOpsOverlay((prevOverlay) => {
+        const { stores: prevStores } = mapWorkspaceDtoToStoreWorkspaces(
+          workspace,
+          prevOverlay
+        );
+        const nextStores = updater(prevStores);
+        let nextManagerPin = prevOverlay.managerPin;
+        const nextStoreOverlays: Record<string, CloudOpsStoreOverlay> = {
+          ...prevOverlay.stores,
+        };
+        for (const st of nextStores) {
+          nextStoreOverlays[st.id] = extractStoreOpsOverlay(st);
+          if (st.manager.pin && st.manager.pin !== '0000') {
+            nextManagerPin = st.manager.pin;
+          }
+        }
+        const nextOverlay: CloudOpsOverlay = {
+          ...(nextManagerPin ? { managerPin: nextManagerPin } : {}),
+          stores: nextStoreOverlays,
+        };
+        saveCloudOpsOverlay(activeUserId, nextOverlay);
+        return nextOverlay;
+      });
+    },
+    [activeUserId, workspace]
+  );
+
+  const handleCloudSignOut = useCallback(async () => {
+    await withLoading(
+      async () => {
+        await auth.signOut();
+      },
+      { mode: 'blocking', label: 'Signing out...' }
+    );
+    setWorkspace(null);
+    setWorkspaceError(null);
+    setOnboardingRecovery(null);
+    setOnboardingError(null);
+    setRegisterStoreError(null);
+    setManagerOnTill(false);
+    setRegisteringUnderManager(false);
+    setActiveStoreId(null);
+    setActiveBranchId(null);
+    setActiveWorkerId(null);
+    setActiveAssistant(null);
+    setCloudAuthScreen('lock');
+  }, [auth, withLoading]);
+
+  const handleResendVerification = useCallback(
+    async (email: string) => {
+      await withLoading(() => auth.resendVerificationEmail(email), {
+        mode: 'bar',
+        label: 'Sending verification email...',
+      });
+      notifySuccess(`Verification email sent to ${email}`);
+    },
+    [auth, withLoading, notifySuccess]
+  );
+
+  const handleCheckVerification = useCallback(async () => {
+    return withLoading(
+      async () => {
+        const refreshed = await auth.refreshSession();
+        const verified = Boolean(
+          refreshed?.user && isManagerEmailVerified(refreshed.user)
+        );
+        if (verified) {
+          await auth.verifySession(true);
+        }
+        return verified;
+      },
+      { mode: 'blocking', label: 'Checking verification status...' }
+    );
+  }, [auth, withLoading]);
+
+  const handleCloudOnboardingSubmit = async (
+    payload: ManagerSignupPayload,
+    cloudMeta?: ManagerSetupCloudMeta
+  ) => {
+    if (!activeUserId) return;
+    setOnboardingError(null);
+    const onboardingPayload = mapSignupPayloadToOnboardingPayload(
+      payload,
+      cloudMeta?.businessName
+    );
+    const fingerprint = JSON.stringify(onboardingPayload);
+    const idemKey = onboardingDraftKey.getKeyForFingerprint(fingerprint);
+
+    try {
+      const result = await withLoading(
+        () => submitManagerOnboarding(onboardingPayload, idemKey),
+        { mode: 'blocking', label: 'Setting up your store workspace...' }
+      );
+      onboardingDraftKey.resetKey();
+      setOnboardingRecovery(null);
+      setOnboardingError(null);
+
+      const initialOps = buildInitialStoreOpsFromSignup(
+        payload,
+        result.store,
+        result.branches
+      );
+      setOpsOverlay((prevOverlay) => {
+        const nextOverlay: CloudOpsOverlay = {
+          managerPin: payload.pin,
+          stores: {
+            ...prevOverlay.stores,
+            [result.store.id]: initialOps,
+          },
+        };
+        saveCloudOpsOverlay(activeUserId, nextOverlay);
+        return nextOverlay;
+      });
+
+      setWorkspace({
+        authoritative: true,
+        user: workspace?.user ?? {
+          id: activeUserId,
+          email: auth.user?.email ?? '',
+          emailVerified: true,
+          signInProvider: null,
+          lastSignInAt: null,
+        },
+        profile: result.workspace.profile,
+        memberships: result.workspace.memberships,
+        businesses: result.workspace.businesses,
+        stores: result.workspace.stores,
+        branches: result.workspace.branches,
+        onboardingComplete: result.workspace.onboardingComplete,
+      });
+      setActiveStoreId(result.store.id);
+      setActiveBranchId(result.branches[0]?.id ?? null);
+      setActiveWorkerId(null);
+      setActiveAssistant(null);
+      setScreen('manager');
+      notifySuccess(
+        `${result.business.name} and ${result.store.storeName} are ready.`
+      );
+    } catch (error) {
+      if (error instanceof ManagerApiError && error.recovery) {
+        setOnboardingRecovery(error.recovery);
+      }
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Setup could not be completed. Please retry safely.';
+      setOnboardingError(message);
+      throw error;
+    }
+  };
+
+  const handleCloudAddStoreSubmit = async (
+    payload: ManagerSignupPayload,
+    cloudMeta?: ManagerSetupCloudMeta
+  ) => {
+    if (!activeUserId || !workspace) return;
+    setRegisterStoreError(null);
+
+    try {
+      let targetBusinessId =
+        cloudMeta?.businessSelectionMode === 'existing'
+          ? cloudMeta.existingBusinessId ?? ''
+          : '';
+      if (!targetBusinessId) {
+        const cleanBizName =
+          cloudMeta?.businessName?.trim() || payload.storeName.trim();
+        const bizKey = businessDraftKey.getKeyForFingerprint(
+          JSON.stringify({ name: cleanBizName })
+        );
+        const bizRes = await withLoading(
+          () => createManagerBusiness({ name: cleanBizName }, bizKey),
+          { mode: 'blocking', label: 'Creating business...' }
+        );
+        targetBusinessId = bizRes.business.id;
+        businessDraftKey.resetKey();
+      }
+
+      const storePayload = mapSignupPayloadToCreateStorePayload(payload);
+      const storeKey = storeDraftKey.getKeyForFingerprint(
+        JSON.stringify({ businessId: targetBusinessId, ...storePayload })
+      );
+      const storeRes = await withLoading(
+        () => createManagerStore(targetBusinessId, storePayload, storeKey),
+        { mode: 'blocking', label: 'Creating store...' }
+      );
+      storeDraftKey.resetKey();
+
+      const extraBranchPayloads = mapExtraBranchesToCreatePayloads(payload);
+      const createdExtraBranches: BranchDto[] = [];
+      for (const brPayload of extraBranchPayloads) {
+        const brRes = await withLoading(
+          () =>
+            createManagerBranch(
+              targetBusinessId,
+              storeRes.store.id,
+              brPayload,
+              generateIdempotencyKey('branch')
+            ),
+          { mode: 'blocking', label: `Adding branch ${brPayload.name}...` }
+        );
+        createdExtraBranches.push(brRes.branch);
+      }
+
+      const freshWorkspace = await withLoading(
+        () => fetchManagerWorkspace(),
+        { mode: 'bar', label: 'Refreshing workspace...' }
+      );
+      const serverStoreBranches = freshWorkspace.branches.filter(
+        (b) => b.storeId === storeRes.store.id
+      );
+      const initialOps = buildInitialStoreOpsFromSignup(
+        payload,
+        storeRes.store,
+        serverStoreBranches.length > 0 ? serverStoreBranches : createdExtraBranches
+      );
+
+      setOpsOverlay((prevOverlay) => {
+        const updatedStores: Record<string, CloudOpsStoreOverlay> = {
+          ...prevOverlay.stores,
+          [storeRes.store.id]: initialOps,
+        };
+        for (const assignment of payload.assistantAssignments ?? []) {
+          const stOverlay = updatedStores[assignment.storeId];
+          if (!stOverlay) continue;
+          updatedStores[assignment.storeId] = {
+            ...stOverlay,
+            assistantManagers: [
+              {
+                id: createUniqueId(`${assignment.storeId}-asst`),
+                ...(assignment.workerId ? { workerId: assignment.workerId } : {}),
+                fullName: assignment.fullName,
+                contact: assignment.contact,
+                pin: assignment.pin,
+                branchId: assignment.branchId,
+              },
+            ],
+          };
+        }
+        const nextOverlay: CloudOpsOverlay = {
+          ...prevOverlay,
+          stores: updatedStores,
+        };
+        saveCloudOpsOverlay(activeUserId, nextOverlay);
+        return nextOverlay;
+      });
+
+      setWorkspace(freshWorkspace);
+      setRegisteringUnderManager(false);
+      setActiveStoreId(storeRes.store.id);
+      setActiveBranchId(serverStoreBranches[0]?.id ?? null);
+      setScreen('manager');
+      notifySuccess(`Store "${storeRes.store.storeName}" is ready.`);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : 'Unable to create store. Please retry.';
+      setRegisterStoreError(message);
+      throw error;
+    }
+  };
+
+  const handleCloudUpdateManagerProfile = async (patch: {
+    displayName: string;
+    phone?: string;
+  }) => {
+    const updated = await withLoading(
+      () => updateManagerProfile(patch),
+      { mode: 'bar', label: 'Saving manager profile...' }
+    );
+    setWorkspace((prev) => (prev ? { ...prev, profile: updated } : prev));
+    notifySuccess('Manager profile updated');
+  };
+
+  const handleCloudAddBranchToStore = async (
+    storeId: string,
+    branch: { name: string; location: string; phone?: string }
+  ) => {
+    const businessId = mappedWorkspace?.storeToBusinessMap[storeId];
+    if (!businessId) {
+      throw new Error('Unable to resolve the parent business for this store.');
+    }
+    const branchPayload: CreateBranchPayload = {
+      name: branch.name.trim(),
+      location: branch.location.trim(),
+      ...(branch.phone?.trim() ? { phone: branch.phone.trim() } : {}),
+      isPrimary: false,
+    };
+    const key = branchDraftKey.getKeyForFingerprint(
+      JSON.stringify({ businessId, storeId, ...branchPayload })
+    );
+    const result = await withLoading(
+      () => createManagerBranch(businessId, storeId, branchPayload, key),
+      { mode: 'bar', label: 'Adding branch...' }
+    );
+    branchDraftKey.resetKey();
+    setWorkspace((prev) =>
+      prev ? { ...prev, branches: [...prev.branches, result.branch] } : prev
+    );
+    notifySuccess(`Branch "${result.branch.name}" added`);
+  };
+
+  const handleCloudResetStoreOps = (storeId: string) => {
+    if (!activeUserId) return;
+    setOpsOverlay((prevOverlay) => {
+      const current = prevOverlay.stores[storeId] ?? {};
+      const nextOverlay: CloudOpsOverlay = {
+        ...prevOverlay,
+        stores: {
+          ...prevOverlay.stores,
+          [storeId]: {
+            ...current,
+            sales: [],
+            expenses: [],
+            heldCarts: [],
+            receiptCounter: 1001,
+            shifts: [],
+            approvals: [],
+            customers: [],
+            creditEntries: [],
+            creditRepayments: [],
+            restockRequests: [],
+            itemRequests: [],
+            stockCounts: [],
+            handoverNotes: [],
+            activityLog: [],
+            offlineQueue: [],
+          },
+        },
+      };
+      saveCloudOpsOverlay(activeUserId, nextOverlay);
+      return nextOverlay;
+    });
+  };
+
+  // 1. Wait for Supabase auth hydration without loading local demo data
+  if (!auth.isAuthReady) {
+    return <div className="min-h-dvh bg-black text-[#F5F5F7]" />;
+  }
+
+  // 2. Signed out -> Render original LoginScreen or original ManagerSetupScreen
+  if (!auth.session || !auth.user) {
+    if (cloudAuthScreen === 'signup') {
+      return (
+        <ManagerSetupScreen
+          cloudAuth={{
+            enabled: true,
+            isAuthenticated: false,
+            isEmailVerified: false,
+            onSignUpWithPassword: async (input) => {
+              const res = await withLoading(
+                () => auth.signUpWithPassword(input),
+                { mode: 'blocking', label: 'Creating manager account...' }
+              );
+              return {
+                needsEmailConfirmation: res.needsEmailConfirmation,
+                sessionEstablished: Boolean(res.session),
+              };
+            },
+            onResendVerification: handleResendVerification,
+            onGoogleSignUp: () => auth.signInWithGoogle(),
+            onOpenLocalPreview,
+          }}
+          onCompleteSignup={handleCloudOnboardingSubmit}
+          onGoToSignIn={() => setCloudAuthScreen('lock')}
+        />
+      );
+    }
+
+    return (
+      <LoginScreen
+        stores={[]}
+        initialTab="manager"
+        cloudAuth={{
+          enabled: true,
+          isAuthenticated: false,
+          initialEmail: lastAttemptedEmail,
+          onPasswordSignIn: async (email, password) => {
+            setLastAttemptedEmail(email.trim());
+            await withLoading(
+              () => auth.signInWithPassword(email, password),
+              { mode: 'blocking', label: 'Signing in...' }
+            );
+          },
+          onGoogleSignIn: () => auth.signInWithGoogle(),
+          onResendVerification: handleResendVerification,
+          onOpenLocalPreview,
+        }}
+        onUnlockWorker={() => {}}
+        onUnlockManager={() => {}}
+        onGoToSignup={() => setCloudAuthScreen('signup')}
+      />
+    );
+  }
+
+  // 3. Signed in, Email Unverified -> Render original Phase 4 verification card inside ManagerSetupScreen
+  if (!auth.emailVerified) {
+    return (
+      <ManagerSetupScreen
+        cloudAuth={{
+          enabled: true,
+          isAuthenticated: true,
+          isEmailVerified: false,
+          verifiedEmail: auth.user.email ?? '',
+          initialPhase: 4,
+          onResendVerification: handleResendVerification,
+          onCheckVerification: handleCheckVerification,
+          onSignOut: handleCloudSignOut,
+          onOpenLocalPreview,
+        }}
+        onCompleteSignup={handleCloudOnboardingSubmit}
+        onGoToSignIn={() => {
+          void handleCloudSignOut();
+        }}
+      />
+    );
+  }
+
+  // 4. Signed in & verified -> Wait for authoritative workspace fetch or render retryable error
+  if (workspace === null) {
+    if (workspaceError && !workspaceLoading) {
+      return (
+        <div className="min-h-dvh bg-black text-[#F5F5F7] flex flex-col items-center justify-center px-5 py-8">
+          <main className="w-full max-w-[440px] mx-auto space-y-5">
+            <div className="text-center mb-4">
+              <div className="inline-flex items-center justify-center gap-2 text-sm sm:text-base font-display font-semibold tracking-tight text-white">
+                <BrandMark className="h-4 w-4 sm:h-5 sm:w-5 text-white shrink-0" />
+                <span>Point of Sale</span>
+              </div>
+            </div>
+            <div
+              role="alert"
+              className="rounded-3xl bg-[#141416] border border-[#FF453A]/35 p-6 space-y-4"
+            >
+              <h1 className="text-xl font-display font-bold text-white">
+                Unable to load your account
+              </h1>
+              <p className="text-xs sm:text-sm text-[#A1A1A6]">
+                {workspaceError.message}
+              </p>
+              <div className="flex flex-wrap gap-3 pt-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void loadWorkspace({
+                      forceRefreshToken: workspaceError.status === 401,
+                      mode: 'blocking',
+                      label: 'Retrying...',
+                    })
+                  }
+                  className="rounded-2xl bg-[#0A84FF] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0077ED] transition-colors"
+                >
+                  Retry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCloudSignOut()}
+                  className="rounded-2xl border border-white/[0.12] bg-[#1C1C1E] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#2C2C2E] transition-colors"
+                >
+                  Sign out
+                </button>
+              </div>
+            </div>
+          </main>
+        </div>
+      );
+    }
+
+    return <div className="min-h-dvh bg-black text-[#F5F5F7]" />;
+  }
+
+  // 5. Verified Manager with Incomplete Onboarding -> Render original ManagerSetupScreen (Phases 1–3)
+  if (!workspace.onboardingComplete || !mappedWorkspace || mappedWorkspace.stores.length === 0) {
+    return (
+      <ManagerSetupScreen
+        key={`cloud-onboarding-${activeUserId ?? 'anon'}`}
+        cloudAuth={{
+          enabled: true,
+          isAuthenticated: true,
+          isEmailVerified: true,
+          verifiedEmail: workspace.user.email || auth.user.email || '',
+          initialFullName:
+            workspace.profile?.displayName ?? getMetadataFullName(auth.user.user_metadata),
+          initialPhone: workspace.profile?.phone ?? '',
+          submitError: onboardingError,
+          recoveryStepsText: describeCompletedRecoverySteps(
+            onboardingRecovery ?? undefined
+          ),
+          onSignOut: handleCloudSignOut,
+          onOpenLocalPreview,
+        }}
+        onCompleteSignup={handleCloudOnboardingSubmit}
+        onGoToSignIn={() => {
+          void handleCloudSignOut();
+        }}
+      />
+    );
+  }
+
+  // 6. Verified & Onboarded Manager -> Render original POS Shell backed by authoritative stores
+  const setupCloudAuthForNewStore: ManagerSetupCloudAuth = {
+    enabled: true,
+    isAuthenticated: true,
+    isEmailVerified: true,
+    verifiedEmail: workspace.user.email,
+    businesses: mappedWorkspace.businesses.map((b) => ({ id: b.id, name: b.name })),
+    submitError: registerStoreError,
+    onSignOut: handleCloudSignOut,
+    onOpenLocalPreview,
+  };
+
+  return (
+    <PosWorkspaceShell
+      stores={mappedWorkspace.stores}
+      updateStores={updateCloudStores}
+      preferences={preferences}
+      onChangePreferences={onChangePreferences}
+      screen={screen}
+      setScreen={setScreen}
+      loginRoleTab={loginRoleTab}
+      setLoginRoleTab={setLoginRoleTab}
+      activeStoreId={activeStoreId}
+      setActiveStoreId={setActiveStoreId}
+      activeBranchId={activeBranchId}
+      setActiveBranchId={setActiveBranchId}
+      activeWorkerId={activeWorkerId}
+      setActiveWorkerId={setActiveWorkerId}
+      activeAssistant={activeAssistant}
+      setActiveAssistant={setActiveAssistant}
+      assistantPage={assistantPage}
+      setAssistantPage={setAssistantPage}
+      managerOnTill={managerOnTill}
+      setManagerOnTill={setManagerOnTill}
+      registeringUnderManager={registeringUnderManager}
+      setRegisteringUnderManager={setRegisteringUnderManager}
+      signupGoogleEmail={signupGoogleEmail}
+      setSignupGoogleEmail={setSignupGoogleEmail}
+      setupCloudAuth={setupCloudAuthForNewStore}
+      onCompleteSignup={handleCloudAddStoreSubmit}
+      onGoToSignIn={() => {
+        setRegisteringUnderManager(false);
+        setScreen('manager');
+      }}
+      onSignOut={() => {
+        void handleCloudSignOut();
+      }}
+      onResetDemoData={handleCloudResetStoreOps}
+      onUpdateManagerProfile={handleCloudUpdateManagerProfile}
+      onAddBranchToStore={handleCloudAddBranchToStore}
+      onOpenLocalPreview={onOpenLocalPreview}
+    />
   );
 }

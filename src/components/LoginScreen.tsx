@@ -6,9 +6,22 @@ import { BrandMark } from './BrandMark';
 
 type LoginRoleTab = 'worker' | 'manager';
 
+export interface LoginScreenCloudAuth {
+  enabled: boolean;
+  isAuthenticated: boolean;
+  busy?: boolean;
+  initialEmail?: string;
+  onPasswordSignIn: (email: string, password: string) => Promise<void>;
+  onGoogleSignIn: () => Promise<void>;
+  onResendVerification?: (email: string) => Promise<void>;
+  onSignOutCloud?: () => Promise<void>;
+  onOpenLocalPreview?: () => void;
+}
+
 interface LoginScreenProps {
   stores: StoreWorkspace[];
   initialTab?: LoginRoleTab;
+  cloudAuth?: LoginScreenCloudAuth;
   onUnlockWorker: (storeId: string, worker: Worker, branchId: string) => void;
   onUnlockManager: (
     storeId: string,
@@ -21,16 +34,26 @@ interface LoginScreenProps {
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   stores,
   initialTab = 'worker',
+  cloudAuth,
   onUnlockWorker,
   onUnlockManager,
   onGoToSignup,
 }) => {
-  const [roleTab, setRoleTab] = useState<LoginRoleTab>(initialTab);
+  const isCloudLoginMode = Boolean(cloudAuth?.enabled && !cloudAuth.isAuthenticated);
+  const [roleTab, setRoleTab] = useState<LoginRoleTab>(() =>
+    isCloudLoginMode ? 'manager' : initialTab
+  );
 
   // Manager login inputs
-  const [mgrContact, setMgrContact] = useState('');
+  const [mgrContact, setMgrContact] = useState(
+    () => cloudAuth?.initialEmail?.trim() ?? ''
+  );
   const [mgrShopName, setMgrShopName] = useState('');
+  const [mgrPassword, setMgrPassword] = useState('');
   const [mgrError, setMgrError] = useState('');
+  const [mgrNeedsEmailVerification, setMgrNeedsEmailVerification] = useState(false);
+  const [mgrNotice, setMgrNotice] = useState('');
+  const [cloudBusy, setCloudBusy] = useState(false);
   const [pendingManagerMatch, setPendingManagerMatch] = useState<{
     storeId: string;
     branch: Branch;
@@ -90,7 +113,34 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setRoleTab(initialTab);
   }, [initialTab]);
 
-  const openGoogleSignIn = () => {
+  useEffect(() => {
+    const nextEmail = cloudAuth?.initialEmail?.trim();
+    if (nextEmail && !mgrContact.trim()) {
+      setMgrContact(nextEmail);
+    }
+  }, [cloudAuth?.initialEmail, mgrContact]);
+
+  const openGoogleSignIn = async () => {
+    if (isCloudLoginMode && cloudAuth) {
+      if (cloudBusy || cloudAuth.busy) return;
+      setMgrError('');
+      setMgrNotice('');
+      setMgrNeedsEmailVerification(false);
+      setCloudBusy(true);
+      try {
+        await cloudAuth.onGoogleSignIn();
+      } catch (error) {
+        setMgrError(
+          error instanceof Error
+            ? error.message
+            : 'Unable to start Google sign-in.'
+        );
+      } finally {
+        setCloudBusy(false);
+      }
+      return;
+    }
+
     setGoogleEmail('');
     setGoogleError('');
     setGoogleUnregisteredEmail('');
@@ -174,8 +224,39 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     setGoogleStoreChoices(matches);
   };
 
-  const handleManagerContinue = (e: React.FormEvent) => {
+  const handleManagerContinue = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    if (isCloudLoginMode && cloudAuth) {
+      if (cloudBusy || cloudAuth.busy) return;
+      const cleanEmail = mgrContact.trim();
+      if (!cleanEmail) {
+        setMgrError('Enter your email address.');
+        return;
+      }
+      if (!mgrPassword) {
+        setMgrError('Enter your password.');
+        return;
+      }
+      setMgrError('');
+      setMgrNotice('');
+      setMgrNeedsEmailVerification(false);
+      setCloudBusy(true);
+      try {
+        await cloudAuth.onPasswordSignIn(cleanEmail, mgrPassword);
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'Unable to sign in.';
+        setMgrError(message);
+        if (message.toLowerCase().includes('verify your email')) {
+          setMgrNeedsEmailVerification(true);
+        }
+      } finally {
+        setCloudBusy(false);
+      }
+      return;
+    }
+
     const contactInput = mgrContact.trim().toLowerCase();
     const shopInput = mgrShopName.trim().toLowerCase();
 
@@ -239,6 +320,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const handleWorkerContinue = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCloudLoginMode && stores.length === 0) {
+      setWorkerError(
+        'Sign in as a Manager first to load your store and register staff on this terminal.'
+      );
+      return;
+    }
+
     const shopInput = workerShopName.trim().toLowerCase();
     const locationInput = workerLocation.trim().toLowerCase();
 
@@ -341,11 +429,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 htmlFor="login-mgr-contact"
                 className="block text-xs font-semibold text-white mb-1.5"
               >
-                Email or Phone Number
+                {isCloudLoginMode ? 'Email Address' : 'Email or Phone Number'}
               </label>
               <input
                 id="login-mgr-contact"
-                type="text"
+                type={isCloudLoginMode ? 'email' : 'text'}
+                autoComplete={isCloudLoginMode ? 'email' : undefined}
                 value={mgrContact}
                 onChange={(e) => setMgrContact(e.target.value)}
                 placeholder="sarah@store.com"
@@ -353,30 +442,84 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               />
             </div>
 
-            <div>
-              <label
-                htmlFor="login-mgr-shop"
-                className="block text-xs font-semibold text-white mb-1.5"
-              >
-                Shop Name
-              </label>
-              <input
-                id="login-mgr-shop"
-                type="text"
-                value={mgrShopName}
-                onChange={(e) => setMgrShopName(e.target.value)}
-                placeholder="Downtown Supermarket"
-                className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
-              />
-            </div>
+            {isCloudLoginMode ? (
+              <div>
+                <label
+                  htmlFor="login-mgr-password"
+                  className="block text-xs font-semibold text-white mb-1.5"
+                >
+                  Password
+                </label>
+                <input
+                  id="login-mgr-password"
+                  type="password"
+                  autoComplete="current-password"
+                  value={mgrPassword}
+                  onChange={(e) => setMgrPassword(e.target.value)}
+                  placeholder="Enter password"
+                  className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
+                />
+              </div>
+            ) : (
+              <div>
+                <label
+                  htmlFor="login-mgr-shop"
+                  className="block text-xs font-semibold text-white mb-1.5"
+                >
+                  Shop Name
+                </label>
+                <input
+                  id="login-mgr-shop"
+                  type="text"
+                  value={mgrShopName}
+                  onChange={(e) => setMgrShopName(e.target.value)}
+                  placeholder="Downtown Supermarket"
+                  className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
+                />
+              </div>
+            )}
 
             {mgrError && (
-              <p className="text-xs font-medium text-[#FF453A]">{mgrError}</p>
+              <div className="space-y-1.5" role="alert">
+                <p className="text-xs font-medium text-[#FF453A]">{mgrError}</p>
+                {mgrNeedsEmailVerification && cloudAuth?.onResendVerification && (
+                  <button
+                    type="button"
+                    disabled={cloudBusy || cloudAuth.busy}
+                    onClick={async () => {
+                      if (!mgrContact.trim()) return;
+                      setCloudBusy(true);
+                      try {
+                        await cloudAuth.onResendVerification?.(mgrContact.trim());
+                        setMgrNotice(`Verification email sent to ${mgrContact.trim()}.`);
+                        setMgrError('');
+                        setMgrNeedsEmailVerification(false);
+                      } catch (error) {
+                        setMgrError(
+                          error instanceof Error
+                            ? error.message
+                            : 'Unable to resend verification email.'
+                        );
+                      } finally {
+                        setCloudBusy(false);
+                      }
+                    }}
+                    className="text-xs font-semibold text-[#0A84FF] hover:text-[#409CFF] transition-colors disabled:opacity-60"
+                  >
+                    Resend verification email
+                  </button>
+                )}
+              </div>
+            )}
+
+            {mgrNotice && (
+              <p className="text-xs font-medium text-[#30D158]">{mgrNotice}</p>
             )}
 
             <button
               type="submit"
-              className="w-full rounded-full bg-[#0A84FF] hover:bg-[#0077ED] active:scale-[0.99] py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2 mt-1"
+              disabled={isCloudLoginMode && (cloudBusy || Boolean(cloudAuth?.busy))}
+              className="w-full rounded-full bg-[#0A84FF] hover:bg-[#0077ED] active:scale-[0.99] disabled:opacity-60 py-3 sm:py-3.5 px-5 text-sm font-semibold text-white transition-all flex items-center justify-center gap-2 mt-1"
             >
               <span>Sign in</span>
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
@@ -444,8 +587,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
               <button
                 type="button"
-                onClick={openGoogleSignIn}
-                className="w-full rounded-full bg-[#1C1C1E] hover:bg-[#252528] border border-white/[0.06] py-3 px-5 text-sm font-semibold text-white transition-colors flex items-center justify-center gap-2.5"
+                disabled={isCloudLoginMode && (cloudBusy || Boolean(cloudAuth?.busy))}
+                onClick={() => void openGoogleSignIn()}
+                className="w-full rounded-full bg-[#1C1C1E] hover:bg-[#252528] disabled:opacity-60 border border-white/[0.06] py-3 px-5 text-sm font-semibold text-white transition-colors flex items-center justify-center gap-2.5"
               >
                 <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                   <path
@@ -480,6 +624,30 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </button>
             </p>
           </>
+        )}
+
+        {cloudAuth?.enabled && cloudAuth.isAuthenticated && cloudAuth.onSignOutCloud && (
+          <div className="text-center pt-1">
+            <button
+              type="button"
+              onClick={() => void cloudAuth.onSignOutCloud?.()}
+              className="text-[11px] font-medium text-[#8E8E93] hover:text-white transition-colors"
+            >
+              Sign out of cloud session
+            </button>
+          </div>
+        )}
+
+        {cloudAuth?.enabled && !cloudAuth.isAuthenticated && cloudAuth.onOpenLocalPreview && (
+          <div className="text-center pt-0.5">
+            <button
+              type="button"
+              onClick={cloudAuth.onOpenLocalPreview}
+              className="text-[11px] font-medium text-[#8E8E93] hover:text-white transition-colors"
+            >
+              Open local demo workspace
+            </button>
+          </div>
         )}
       </main>
 

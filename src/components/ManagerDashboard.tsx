@@ -157,6 +157,15 @@ interface ManagerDashboardProps {
     email?: string;
     pin?: string;
   }) => void;
+  onUpdateManagerProfile?: (patch: {
+    displayName: string;
+    phone?: string;
+  }) => Promise<void> | void;
+  onAddBranchToStore?: (
+    storeId: string,
+    branch: { name: string; location: string; phone?: string }
+  ) => Promise<void> | void;
+  onOpenLocalPreview?: () => void;
   onUpdateStoreHardwareSetup?: (
     storeId: string,
     patch: {
@@ -265,6 +274,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
   onUpdateStoreDetails,
   onUpdateStoreCheckoutRules,
   onUpdateManagerSecurity,
+  onUpdateManagerProfile,
+  onAddBranchToStore,
+  onOpenLocalPreview,
   onUpdateStoreHardwareSetup,
   onRegisterNewStore,
   onAssignAssistantManagers,
@@ -3966,6 +3978,7 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             managerOwnedStores={managerOwnedStores}
             activeStoreId={activeStoreId}
             storeConfig={storeConfig}
+            branches={branches}
             primaryBranchPhone={branches[0]?.phone ?? manager.phone ?? ''}
             theme={theme}
             font={font}
@@ -3981,6 +3994,9 @@ export const ManagerDashboard: React.FC<ManagerDashboardProps> = ({
             onUpdateStoreCheckoutRules={onUpdateStoreCheckoutRules}
             onUpdateStoreHardwareSetup={onUpdateStoreHardwareSetup}
             onUpdateManagerSecurity={onUpdateManagerSecurity}
+            onUpdateManagerProfile={onUpdateManagerProfile}
+            onAddBranchToStore={onAddBranchToStore}
+            onOpenLocalPreview={onOpenLocalPreview}
             onResetDemoData={onResetDemoData}
             onDeleteStore={onDeleteStore}
           />
