@@ -139,7 +139,6 @@ import {
   computeDenominationsTotal,
   computeShiftLiveSummary,
   createActivityEntry,
-  createDemoStore,
   createUniqueId,
   extractReceiptSequence,
   resolveLinkedWorker,
@@ -207,13 +206,6 @@ function markMatchingItemRequestsStocked(
 }
 
 function normalizeLoadedStore(store: StoreWorkspace): StoreWorkspace {
-  if (
-    store.id === 'store-demo' &&
-    store.branches.length > 1 &&
-    store.branches.some((b) => b.id === 'branch-kisementi')
-  ) {
-    return createDemoStore();
-  }
   const sortedSales = sortSalesNewestFirst(store.sales ?? []);
   const maxSeq = sortedSales.reduce(
     (max, sale) => Math.max(max, extractReceiptSequence(sale.receiptNumber)),
@@ -267,7 +259,10 @@ function loadInitialState(): PersistedState {
             Boolean(item.manager) &&
             typeof item.manager.contact === 'string' &&
             Array.isArray(item.branches) &&
-            item.branches.length > 0
+            item.branches.length > 0 &&
+            // the old built-in demo store (Sarah / Downtown Supermarket) is gone for good
+            item.id !== 'store-demo' &&
+            item.manager.contact.trim().toLowerCase() !== 'sarah@store.com'
         );
         if (validStores.length > 0) {
           const normalizedStores = validStores.map(normalizeLoadedStore);
@@ -282,9 +277,8 @@ function loadInitialState(): PersistedState {
     // Fall back to default state with demo store available
   }
 
-  const demo = createDemoStore();
   return {
-    stores: [demo],
+    stores: [],
     lastRegisteredStoreId: null,
   };
 }
@@ -1116,9 +1110,6 @@ function PosWorkspaceShell({
     updateStores((prevStores) =>
       prevStores.map((s) => {
         if (s.id !== activeStore.id) return s;
-        if (s.id === 'store-demo') {
-          return createDemoStore();
-        }
         return {
           ...s,
           sales: [],
@@ -2803,9 +2794,8 @@ function LocalPosApp({
       return;
     }
 
-    const demo = createDemoStore();
     setPersisted({
-      stores: [demo],
+      stores: [],
       lastRegisteredStoreId: null,
     });
     setManagerOnTill(false);

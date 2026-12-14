@@ -249,12 +249,6 @@ const INVENTORY_START_OPTIONS: {
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
   {
-    id: 'sample',
-    title: 'Start with sample items',
-    subtext: 'Explore the POS with pre-loaded demo products',
-    icon: ShoppingBag,
-  },
-  {
     id: 'manual',
     title: 'Add products manually',
     subtext: 'Create items one by one after launch',
@@ -284,7 +278,7 @@ function createEmptyStoreDraft(id: string): StoreUnitDraft {
 function createDefaultCheckoutConfig(): BranchCheckoutConfig {
   return {
     selectedPaymentOptions: [],
-    inventoryStartMode: 'sample',
+    inventoryStartMode: 'manual',
     cameraBarcodeScanner: true,
     barcodeReader: true,
     thermalPrinter: false,
@@ -1295,7 +1289,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
       },
       extraBranches: extraBranchPayloads,
       workers: collectedWorkers,
-      includeSampleData: anyBranchUsesSample,
+      includeSampleData: false,
       assistantAssignments:
         finalAssistants.length > 0 ? finalAssistants : undefined,
     };
@@ -1889,7 +1883,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                   value={managerName}
                   disabled={isAddingStoreByManager}
                   onChange={(e) => setManagerName(e.target.value)}
-                  placeholder="Sarah Nakato"
+                  placeholder="Full name"
                   className={inputClass}
                 />
               </div>
@@ -1929,7 +1923,7 @@ export const ManagerSetupScreen: React.FC<ManagerSetupScreenProps> = ({
                       clearGoogleSignupLock(false);
                     }
                   }}
-                  placeholder="sarah@store.com"
+                  placeholder="you@example.com"
                   className={`${inputClass}${
                     hasLockedGoogleEmail || isEmailLockedForCloud
                       ? ' opacity-80 cursor-not-allowed'

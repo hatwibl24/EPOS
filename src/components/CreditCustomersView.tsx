@@ -118,7 +118,7 @@ export const CustomerSelectorModal: React.FC<{
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                placeholder="e.g. Sarah Namazzi"
+                placeholder="Customer name"
                 className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-[#0A84FF]"
               />
             </div>

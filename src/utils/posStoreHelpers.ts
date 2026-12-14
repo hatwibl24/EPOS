@@ -966,7 +966,7 @@ export function buildNewStoreWorkspace(
       pin: w.pin,
       status: 'Active',
     }));
-  } else if (payload.includeSampleData) {
+  } else if (false as boolean) {
     workers = SEED_WORKERS.map((w, idx) => ({
       ...w,
       id: `${storeId}-wrk-${idx + 1}`,
@@ -1007,7 +1007,7 @@ export function buildNewStoreWorkspace(
           });
         }
       }
-    } else if (branchMode === 'sample' || (payload.includeSampleData && branchMode !== 'manual' && branchMode !== 'import')) {
+    } else if (false as boolean) {
       for (const p of SEED_PRODUCTS) {
         const key = p.name.trim().toLowerCase();
         const sampleQty =

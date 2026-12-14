@@ -594,7 +594,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
                 type="text"
                 value={storeNameDraft}
                 onChange={(e) => setStoreNameDraft(e.target.value)}
-                placeholder="e.g. Downtown Supermarket"
+                placeholder="Shop name"
                 className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
               />
             </div>
@@ -629,7 +629,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
               type="text"
               value={storeLocationDraft}
               onChange={(e) => setStoreLocationDraft(e.target.value)}
-              placeholder="e.g. Plot 14 Kampala Road"
+              placeholder="Shop location"
               className="w-full rounded-xl bg-black/60 border border-white/[0.12] px-3.5 py-2.5 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF]"
             />
           </div>
@@ -1458,7 +1458,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
             Data &amp; Store Management
           </h2>
           <p className="text-xs text-[#86868B] mt-0.5">
-            Reset sample data or permanently remove a store workspace
+            Clear store data or permanently remove a store workspace
           </p>
         </div>
 
@@ -1501,7 +1501,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
               onClick={() => setConfirmResetDemo(true)}
               className="rounded-xl border border-white/[0.14] bg-black/50 px-4 py-2 text-xs font-medium text-white hover:border-white/[0.3] self-start sm:self-auto shrink-0 whitespace-nowrap"
             >
-              Reset sample data
+              Clear store data
             </button>
           )}
         </div>

@@ -768,7 +768,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 autoComplete={isCloudLoginMode ? 'email' : undefined}
                 value={mgrContact}
                 onChange={(e) => setMgrContact(e.target.value)}
-                placeholder="sarah@store.com"
+                placeholder="you@example.com"
                 className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
               />
             </div>
@@ -818,7 +818,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   type="text"
                   value={mgrShopName}
                   onChange={(e) => setMgrShopName(e.target.value)}
-                  placeholder="Downtown Supermarket"
+                  placeholder="Shop name"
                   className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
                 />
               </div>
@@ -954,7 +954,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 type="text"
                 value={workerShopName}
                 onChange={(e) => setWorkerShopName(e.target.value)}
-                placeholder="Downtown Supermarket"
+                placeholder="Shop name"
                 className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
               />
             </div>
@@ -971,7 +971,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 type="text"
                 value={workerLocation}
                 onChange={(e) => setWorkerLocation(e.target.value)}
-                placeholder="Plot 14 Kampala Road"
+                placeholder="Shop location"
                 className="w-full rounded-2xl bg-[#1C1C1E] border border-white/[0.06] px-4 py-2.5 sm:py-3 text-sm text-white placeholder:text-[#6E6E73] focus:outline-none focus:border-[#0A84FF] transition-colors"
               />
             </div>
@@ -989,7 +989,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   type="text"
                   value={workerManagerName}
                   onChange={(e) => setWorkerManagerName(e.target.value)}
-                  placeholder="Sarah Nakato"
+                  placeholder="Full name"
                   className={inputClass}
                 />
               </div>

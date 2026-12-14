@@ -543,7 +543,7 @@ export const ForgotPasswordPanel: React.FC<{
             aria-label="Account email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="sarah@store.com"
+            placeholder="you@example.com"
             className={passwordInput}
             autoFocus
           />
