@@ -13,7 +13,6 @@ import type {
   StoreDto,
 } from './managerApi';
 import { generateIdempotencyKey } from './managerApi';
-import { SEED_PRODUCTS } from '../data/seedData';
 import type {
   AssistantManager,
   Branch,
@@ -26,7 +25,6 @@ import { buildNewStoreWorkspace, sortSalesNewestFirst } from '../utils/posStoreH
 
 const CLOUD_OPS_STORAGE_PREFIX = 'pos_cloud_ops_v1:';
 
-const SAMPLE_PRODUCT_NAMES = new Set(SEED_PRODUCTS.map((p) => p.name.trim().toLowerCase()));
 
 export interface CloudOpsStoreOverlay {
   storeConfigOps?: Partial<
@@ -135,17 +133,6 @@ export function loadCloudOpsOverlay(userId: string): CloudOpsOverlay {
       window.localStorage.setItem(storageKey, JSON.stringify(cleanOverlay));
     }
     backUpLegacyStaffOnce(userId, cleanOverlay);
-    // Remove demo products that the old "Start with sample items" option added.
-    let removedSamples = false;
-    for (const st of Object.values(cleanOverlay.stores)) {
-      if (!st.products) continue;
-      const kept = st.products.filter((p) => !SAMPLE_PRODUCT_NAMES.has(p.name.trim().toLowerCase()));
-      if (kept.length !== st.products.length) {
-        st.products = kept;
-        removedSamples = true;
-      }
-    }
-    if (removedSamples) window.localStorage.setItem(storageKey, JSON.stringify(cleanOverlay));
     return cleanOverlay;
   } catch {
     return { stores: {} };
