@@ -1,5 +1,6 @@
 import { apiBaseUrl, getCurrentManagerAccessToken } from './supabaseAuthService';
 import { describeThisDevice, getDeviceToken } from './deviceToken';
+import type { StoreOp, StoreSnapshot } from './storeSync';
 
 /**
  * Typed client for the authenticated Slice 1 manager onboarding & tenant API.
@@ -622,4 +623,22 @@ export async function setManagerAvatar(avatarKey: string): Promise<string> {
     body: { avatarKey },
   });
   return data.avatarKey;
+}
+
+export async function sendManagerStoreOp(op: StoreOp): Promise<Record<string, unknown>> {
+  const { opId, storeId, kind, data } = op;
+  const res = await requestManagerApi<{ ok: true; result: Record<string, unknown> }>('/api/manager/account/store-op', {
+    method: 'POST',
+    body: { opId, storeId, kind, data },
+  });
+  return res.result;
+}
+
+export async function fetchManagerStoreSnapshot(
+  storeId: string,
+  version: number | null
+): Promise<StoreSnapshot | { unchanged: true; version: number }> {
+  const query = `storeId=${encodeURIComponent(storeId)}${version === null ? '' : `&version=${version}`}`;
+  const res = await requestManagerApi<{ ok: true; snapshot: StoreSnapshot }>(`/api/manager/account/store-snapshot?${query}`);
+  return res.snapshot;
 }

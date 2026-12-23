@@ -81,6 +81,8 @@ export interface CloudOpsStoreOverlay {
   handoverNotes?: StoreWorkspace['handoverNotes'];
   activityLog?: StoreWorkspace['activityLog'];
   offlineQueue?: StoreWorkspace['offlineQueue'];
+  /** True once this store's data comes from the database (this is only a copy). */
+  synced?: boolean;
 }
 
 export interface CloudOpsOverlay {
@@ -146,7 +148,10 @@ export function saveCloudOpsOverlay(userId: string, overlay: CloudOpsOverlay): v
     for (const [storeId, st] of Object.entries(overlay.stores ?? {})) {
       // Staff and their PINs live in the database (slice 2), never in the browser.
       const { workers: _w, assistantManagers: _a, ...rest } = st ?? {};
-      stores[storeId] = rest;
+      // The full history is in the database; keep a short copy for a fast start.
+      stores[storeId] = rest.synced
+        ? { ...rest, sales: (rest.sales ?? []).filter((s, i) => i < 300 || s.offlineQueued) }
+        : rest;
     }
     const cleanOverlay: CloudOpsOverlay = { stores };
     window.localStorage.setItem(

@@ -118,7 +118,7 @@ interface CashierRegisterProps {
     changeDue: number;
     customer?: { id: string; name: string };
     shiftId?: string;
-  }) => SaleRecord;
+  }) => SaleRecord | Promise<SaleRecord>;
   onVerifyAuthorizerPin?: (
     pin: string,
     requesterId: string,
@@ -1183,8 +1183,10 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
     searchInputRef.current?.focus();
   };
 
-  const handleCompleteSaleClick = () => {
-    if (!canCompleteSale) return;
+  const completingSaleRef = useRef(false);
+  const [completingSale, setCompletingSale] = useState(false);
+  const handleCompleteSaleClick = async () => {
+    if (!canCompleteSale || completingSaleRef.current) return;
     const stockCheck = validateCartStockForBranch(cart, products, branch.id);
     if (!stockCheck.ok) {
       setStockNotice(stockCheck.error);
@@ -1202,8 +1204,10 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
       (s) => s.method === 'Mobile Money'
     );
 
+    completingSaleRef.current = true;
+    setCompletingSale(true);
     try {
-      const sale = onCompleteSale({
+      const sale = await onCompleteSale({
         items: cart,
         paymentMethod: primaryMethod,
         mobileMoneyProvider: splitEnabled
@@ -1221,7 +1225,8 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
         shiftId: activeOpenShift?.id,
       });
 
-      setCart([]);
+      // keep anything scanned for the next customer while this sale was being saved
+      setCart((now) => (now === cart ? [] : now.filter((item) => !cart.some((sold) => sold.id === item.id))));
       setQtyDrafts({});
       resetPaymentInputs();
       setPaymentMethod(availablePaymentMethods[0] ?? 'Cash');
@@ -1231,6 +1236,9 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
       setStockNotice(
         err instanceof Error ? err.message : 'Could not complete sale.'
       );
+    } finally {
+      completingSaleRef.current = false;
+      setCompletingSale(false);
     }
   };
 
@@ -2465,11 +2473,11 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
 
               <button
                 type="button"
-                disabled={!canCompleteSale || shiftGateBlocked}
-                onClick={handleCompleteSaleClick}
+                disabled={!canCompleteSale || shiftGateBlocked || completingSale}
+                onClick={() => void handleCompleteSaleClick()}
                 className="w-full rounded-xl bg-[#0A84FF] py-2.5 px-4 text-sm font-semibold text-white hover:bg-[#0077ED] disabled:bg-white/[0.06] disabled:text-[#6E6E73] disabled:cursor-not-allowed transition-colors"
               >
-                Complete Sale & Show Receipt
+                {completingSale ? 'Saving sale…' : 'Complete Sale & Show Receipt'}
               </button>
             </aside>
           </div>
@@ -2593,11 +2601,11 @@ export const CashierRegister: React.FC<CashierRegisterProps> = ({
                   )}
                   <button
                     type="button"
-                    disabled={!canCompleteSale || shiftGateBlocked}
-                    onClick={handleCompleteSaleClick}
+                    disabled={!canCompleteSale || shiftGateBlocked || completingSale}
+                    onClick={() => void handleCompleteSaleClick()}
                     className="w-full h-12 rounded-xl bg-[#0A84FF] px-4 text-sm font-semibold text-white hover:bg-[#0077ED] disabled:bg-white/[0.06] disabled:text-[#6E6E73] disabled:cursor-not-allowed transition-colors"
                   >
-                    Complete Sale & Show Receipt
+                    {completingSale ? 'Saving sale…' : 'Complete Sale & Show Receipt'}
                   </button>
                 </div>
               </div>

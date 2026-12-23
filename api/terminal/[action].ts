@@ -17,6 +17,34 @@ import {
   WORKER_PIN_POLICY,
 } from '../_lib/slice2Service.ts';
 import { readJsonBody, requirePlainObject, validateUuid } from '../_lib/validation.ts';
+import {
+  applyStoreOp,
+  issueApprovalToken,
+  readApprovalToken,
+  readStoreSnapshot,
+  STORE_OP_MAX_BYTES,
+  type StoreActor,
+} from '../_lib/storeOps.ts';
+
+async function requireWorkerActor(sessionHash: string): Promise<{ actor: StoreActor; storeId: string }> {
+  const session = await callSlice2<SessionJson & { sessionId?: string; store?: { id: string } }>(
+    'slice2_get_worker_session',
+    { p_token_hash: sessionHash }
+  );
+  if (!session?.valid || !session.worker || !session.branch || !session.store) {
+    throw new ApiError(401, 'WORKER_SESSION_ENDED', 'Your session has ended. Sign in again.');
+  }
+  return {
+    storeId: session.store.id,
+    actor: {
+      type: session.worker.role === 'assistant_manager' ? 'assistant_manager' : 'cashier',
+      id: session.worker.id,
+      name: session.worker.fullName,
+      branchId: session.branch.id,
+      ...(session.sessionId ? { deviceRef: session.sessionId } : {}),
+    },
+  };
+}
 
 /**
  * Worker sign-in on any device. No manager needs to be signed in.
@@ -30,7 +58,7 @@ import { readJsonBody, requirePlainObject, validateUuid } from '../_lib/validati
  *      assistant manager of the same branch or the store's manager
  */
 
-const ACTIONS = ['lookup', 'signin', 'session', 'unlock', 'signout', 'approve', 'avatar-options', 'avatar'] as const;
+const ACTIONS = ['lookup', 'signin', 'session', 'unlock', 'signout', 'approve', 'avatar-options', 'avatar', 'op', 'snapshot'] as const;
 
 const WORKER_PRESETS = ['w1', 'w2', 'w3', 'w4', 'w5'];
 
@@ -111,20 +139,19 @@ async function verifyWorkerPin(workerId: string, branchId: string, pin: string):
 }
 
 /**
- * Finds who owns this PIN: an active assistant manager of the branch (not the
- * cashier asking) or the store's manager. Failures count against every
+ * Finds who owns this PIN: an active assistant manager of the branch (who may
+ * approve at their own till) or the store's manager. Failures count against every
  * candidate so the PIN cannot be guessed; only the match is cleared.
  */
 async function findApprover(
   storeId: string,
   branchId: string,
-  requesterWorkerId: string,
   pin: string
 ): Promise<{ id: string; name: string; role: 'Assistant Manager' | 'Manager' }> {
   type Snapshot = { pin_hash: string; pin_salt: string; hash_algorithm: 'scrypt-v1' | 'scrypt-pepper-v1'; failed_attempts: number };
   const staff = (await callSlice2<StaffEntry[]>('slice2_list_terminal_staff', { p_branch_id: branchId })) ?? [];
   const assistants = staff.filter(
-    (s) => s.role === 'assistant_manager' && s.status === 'active' && s.workerId !== requesterWorkerId
+    (s) => s.role === 'assistant_manager' && s.status === 'active'
   );
 
   const tried: string[] = [];
@@ -216,6 +243,25 @@ export default withApiHandler(
       }
       const taken = (await callSlice2<string[]>('slice2_taken_worker_avatars', { p_store_id: session.store.id })) ?? [];
       res.status(200).json({ ok: true, options: workerAvatarOptions(taken) });
+      return;
+    }
+
+    if (action === 'snapshot') {
+      if (method !== 'GET') throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Use GET.');
+      const { actor, storeId } = await requireWorkerActor(readWorkerSessionHash(req));
+      const snapshot = await readStoreSnapshot(actor, storeId, (req as AuthRequest).query?.version);
+      res.status(200).json({ ok: true, snapshot });
+      return;
+    }
+
+    if (action === 'op') {
+      if (method !== 'POST') throw new ApiError(405, 'METHOD_NOT_ALLOWED', 'Use POST.');
+      const sessionHash = readWorkerSessionHash(req);
+      const opBody = requirePlainObject(readJsonBody(req, { maxBytes: STORE_OP_MAX_BYTES }));
+      const { actor, storeId } = await requireWorkerActor(sessionHash);
+      const approver = readApprovalToken(opBody.approvalToken, sessionHash);
+      const result = await applyStoreOp(actor, approver, { ...opBody, storeId });
+      res.status(200).json({ ok: true, result });
       return;
     }
 
@@ -314,8 +360,17 @@ export default withApiHandler(
       if (!session?.valid || !session.worker || !session.branch || !session.store) {
         throw new ApiError(401, 'WORKER_SESSION_ENDED', 'Your session has ended. Sign in again.');
       }
-      const approver = await findApprover(session.store.id, session.branch.id, session.worker.id, pin);
-      res.status(200).json({ ok: true, approver });
+      const approver = await findApprover(session.store.id, session.branch.id, pin);
+      const approvalToken = issueApprovalToken(
+        {
+          type: approver.role === 'Manager' ? 'manager' : 'assistant_manager',
+          id: approver.id,
+          name: approver.name,
+          ...(approver.role === 'Manager' ? {} : { branchId: session.branch.id }),
+        },
+        readWorkerSessionHash(req)
+      );
+      res.status(200).json({ ok: true, approver, approvalToken });
       return;
     }
 

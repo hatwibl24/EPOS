@@ -1462,7 +1462,8 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
           </p>
         </div>
 
-        {/* Reset Sample Data Row */}
+        {/* Local demo only: on the live site sales are permanent records */}
+        {!isCloudMode && (
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-white/[0.08]">
           <div className="min-w-0">
             <p className="text-xs sm:text-sm font-semibold text-white">
@@ -1505,6 +1506,7 @@ export const ManagerSettingsView: React.FC<ManagerSettingsViewProps> = ({
             </button>
           )}
         </div>
+        )}
 
         {onOpenLocalPreview && (
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-white/[0.08]">

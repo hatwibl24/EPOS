@@ -617,7 +617,9 @@ export const CreditLedgerPanel: React.FC<{
             <div className="bg-white text-black rounded-2xl p-4 font-mono text-xs space-y-2">
               <p className="font-bold text-center uppercase">{branchName}</p>
               <p className="text-center text-[11px] text-neutral-600">
-                CREDIT PAYMENT RECEIPT · {lastRepaymentReceipt.receiptNumber}
+                CREDIT PAYMENT RECEIPT ·{' '}
+                {creditRepayments.find((r) => r.id === lastRepaymentReceipt.id)?.receiptNumber ??
+                  lastRepaymentReceipt.receiptNumber}
               </p>
               <div className="border-t border-dashed border-neutral-300 pt-2 space-y-1">
                 <div className="flex justify-between">

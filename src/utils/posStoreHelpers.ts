@@ -45,11 +45,9 @@ let idSequence = 0;
 
 export function createUniqueId(prefix: string): string {
   idSequence = (idSequence + 1) % 100000;
-  const rand =
-    typeof globalThis.crypto !== 'undefined' &&
-    typeof globalThis.crypto.randomUUID === 'function'
-      ? globalThis.crypto.randomUUID().slice(0, 8)
-      : Math.random().toString(36).slice(2, 10);
+  // The database uses this id too, so it must be a real UUID.
+  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
+  const rand = Math.random().toString(36).slice(2, 10);
   return `${prefix}-${Date.now()}-${idSequence}-${rand}`;
 }
 
@@ -272,7 +270,7 @@ export function getSaleCostTotal(
       refundedQtyByKey.set(key, Math.max(0, refundedQty - item.quantity));
     }
     const prod = item.productId ? productsById.get(item.productId) : undefined;
-    const unitCost = prod ? prod.costPrice : Math.round(item.unitPrice * 0.72);
+    const unitCost = item.unitCost !== undefined ? item.unitCost : prod ? prod.costPrice : Math.round(item.unitPrice * 0.72);
     return sum + unitCost * netQty;
   }, 0);
 }
@@ -354,29 +352,32 @@ export function computeShiftLiveSummary(
     const belongsToShift =
       sale.shiftId === shift.id ||
       (!sale.shiftId && tMs >= startMs && tMs <= endMs && sale.workerId === shift.workerId);
-    if (!belongsToShift) continue;
 
-    if (sale.status !== 'Voided') {
-      if (sale.splitPayments && sale.splitPayments.length > 0) {
-        for (const sp of sale.splitPayments) {
-          if (sp.method === 'Cash') cashSales += sp.amount;
-          else if (sp.method === 'Mobile Money') momoSales += sp.amount;
-          else if (sp.method === 'Card') cardSales += sp.amount;
-          else if (sp.method === 'Credit') creditSales += sp.amount;
-        }
-      } else {
-        if (sale.paymentMethod === 'Cash') cashSales += sale.totalAmount;
-        else if (sale.paymentMethod === 'Mobile Money') momoSales += sale.totalAmount;
-        else if (sale.paymentMethod === 'Card') cardSales += sale.totalAmount;
-        else if (sale.paymentMethod === 'Credit') creditSales += sale.totalAmount;
+    // A voided sale still counts as money in; the void is money out below.
+    // Leaving the sale out as well would subtract it twice.
+    if (belongsToShift) {
+      const paid = sale.splitPayments?.length
+        ? sale.splitPayments
+        : [{ method: sale.paymentMethod, amount: sale.totalAmount }];
+      for (const p of paid) {
+        if (p.method === 'Cash') cashSales += p.amount;
+        else if (p.method === 'Mobile Money') momoSales += p.amount;
+        else if (p.method === 'Card') cardSales += p.amount;
+        else if (p.method === 'Credit') creditSales += p.amount;
       }
     }
 
     for (const rf of sale.refunds ?? []) {
       const rfMs = new Date(rf.createdAt).getTime();
-      if (rf.method === 'Cash' && rfMs >= startMs && rfMs <= endMs) {
-        cashRefunds += rf.totalRefunded;
-      }
+      const fromThisDrawer =
+        rf.shiftId !== undefined ? rf.shiftId === shift.id : belongsToShift && rfMs >= startMs && rfMs <= endMs;
+      if (!fromThisDrawer) continue;
+      const credit = rf.creditApplied ?? (rf.method === 'Credit' ? rf.totalRefunded : 0);
+      const paidOut = rf.totalRefunded - credit;
+      creditSales -= credit;
+      if (rf.method === 'Cash') cashRefunds += paidOut;
+      else if (rf.method === 'Mobile Money') momoSales -= paidOut;
+      else if (rf.method === 'Card') cardSales -= paidOut;
     }
   }
 
@@ -393,7 +394,7 @@ export function computeShiftLiveSummary(
   for (const exp of store.expenses ?? []) {
     if (exp.branchId !== shift.branchId || exp.paidFrom !== 'Cash Drawer') continue;
     const eMs = new Date(exp.createdAt).getTime();
-    if (eMs >= startMs && eMs <= endMs) {
+    if (exp.shiftId !== undefined ? exp.shiftId === shift.id : eMs >= startMs && eMs <= endMs) {
       cashExpenses += exp.amount;
     }
   }
@@ -450,6 +451,8 @@ export function applySaleToStoreWorkspace(
     shiftId?: string;
     offlineQueued?: boolean;
     createdAt?: string;
+    id?: string;
+    receiptNumber?: string;
   }
 ): { updatedStore: StoreWorkspace; sale: SaleRecord } {
   const stockCheck = validateCartStockForBranch(
@@ -500,11 +503,12 @@ export function applySaleToStoreWorkspace(
     store.assistantManagers ?? []
   );
 
-  const { receiptNumber, nextCounter } = getNextReceiptNumber(store);
+  const { receiptNumber: localNumber, nextCounter } = getNextReceiptNumber(store);
+  const receiptNumber = params.receiptNumber ?? localNumber;
   const nowIso = params.createdAt ?? new Date().toISOString();
 
   const sale: SaleRecord = {
-    id: createUniqueId('sale'),
+    id: params.id ?? createUniqueId('sale'),
     receiptNumber,
     branchId: params.branch.id,
     branchName: params.branch.name,

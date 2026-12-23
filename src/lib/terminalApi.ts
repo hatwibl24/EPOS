@@ -1,5 +1,6 @@
 import { apiBaseUrl } from './supabaseAuthService';
 import { describeThisDevice } from './deviceToken';
+import type { StoreOp, StoreSnapshot } from './storeSync';
 
 /**
  * Worker sign-in on any device (no manager session needed).
@@ -70,6 +71,7 @@ async function call<T>(
       method: options.method ?? 'GET',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: AbortSignal.timeout(15_000),
     });
   } catch {
     throw new TerminalApiError(0, 'NETWORK_ERROR', 'No connection. Check the internet and try again.');
@@ -186,10 +188,12 @@ export async function approveWithPin(
   token: string,
   pin: string
 ): Promise<{ id: string; name: string; role: 'Assistant Manager' | 'Manager' }> {
-  const data = await call<{ ok: true; approver: { id: string; name: string; role: 'Assistant Manager' | 'Manager' } }>(
-    '/api/terminal/approve',
-    { method: 'POST', body: { pin }, sessionToken: token }
-  );
+  const data = await call<{
+    ok: true;
+    approver: { id: string; name: string; role: 'Assistant Manager' | 'Manager' };
+    approvalToken: string;
+  }>('/api/terminal/approve', { method: 'POST', body: { pin }, sessionToken: token });
+  approvalTokens.set(data.approver.id, data.approvalToken);
   return data.approver;
 }
 
@@ -206,4 +210,34 @@ export async function setWorkerAvatar(token: string, avatarKey: string): Promise
     sessionToken: token,
   });
   return data.avatarKey;
+}
+
+/** Server-signed proof of who approved, sent along with the void or refund. */
+const approvalTokens = new Map<string, string>();
+export const getApprovalToken = (approverId: string) => approvalTokens.get(approverId);
+
+function currentToken(): string {
+  const token = loadWorkerSession()?.token;
+  if (!token) throw new TerminalApiError(401, 'WORKER_SESSION_ENDED', 'Your session has ended. Sign in again.');
+  return token;
+}
+
+export async function sendWorkerStoreOp(op: StoreOp): Promise<Record<string, unknown>> {
+  const { opId, storeId, kind, data, approvalToken } = op;
+  const res = await call<{ ok: true; result: Record<string, unknown> }>('/api/terminal/op', {
+    method: 'POST',
+    body: { opId, storeId, kind, data, ...(approvalToken ? { approvalToken } : {}) },
+    sessionToken: currentToken(),
+  });
+  return res.result;
+}
+
+export async function fetchWorkerStoreSnapshot(
+  version: number | null
+): Promise<StoreSnapshot | { unchanged: true; version: number }> {
+  const res = await call<{ ok: true; snapshot: StoreSnapshot }>(
+    `/api/terminal/snapshot${version === null ? '' : `?version=${version}`}`,
+    { sessionToken: currentToken() }
+  );
+  return res.snapshot;
 }

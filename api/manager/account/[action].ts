@@ -20,6 +20,7 @@ import {
   trustManagerDevice,
 } from '../../_lib/slice2Service.ts';
 import { readJsonBody, requirePlainObject, validateUuid } from '../../_lib/validation.ts';
+import { applyStoreOp, readStoreSnapshot, STORE_OP_MAX_BYTES, type StoreActor } from '../../_lib/storeOps.ts';
 
 /**
  * Manager account endpoints (one serverless function, routed by action):
@@ -56,9 +57,11 @@ const ACTIONS = [
   'staff-create',
   'staff-update',
   'staff-pin',
+  'store-op',
+  'store-snapshot',
 ] as const;
 
-const GET_ACTIONS = new Set(['device-status', 'devices', 'staff-list']);
+const GET_ACTIONS = new Set(['device-status', 'devices', 'staff-list', 'store-snapshot']);
 
 function optionalText(body: Record<string, unknown>, field: string, max: number): string | null {
   const raw = body[field];
@@ -206,6 +209,28 @@ export default withApiHandler(
     }
 
     await requireTrustedManagerDevice(identity, req);
+
+    if (action === 'store-op' || action === 'store-snapshot') {
+      const { data: profile } = await createSupabaseAdminClient()
+        .from('managers')
+        .select('display_name')
+        .eq('id', identity.id)
+        .maybeSingle();
+      const actor: StoreActor = {
+        type: 'manager',
+        id: identity.id,
+        name: typeof profile?.display_name === 'string' ? profile.display_name : 'Manager',
+      };
+      if (action === 'store-snapshot') {
+        const query = (req as AuthRequest).query;
+        const snapshot = await readStoreSnapshot(actor, readQueryUuid(req as AuthRequest, 'storeId'), query?.version);
+        res.status(200).json({ ok: true, snapshot });
+        return;
+      }
+      const opBody = requirePlainObject(readJsonBody(req, { maxBytes: STORE_OP_MAX_BYTES }));
+      res.status(200).json({ ok: true, result: await applyStoreOp(actor, null, opBody) });
+      return;
+    }
 
     if (action === 'devices') {
       const devices = await callSlice2<unknown[]>('slice2_list_manager_devices', { p_manager_id: identity.id });

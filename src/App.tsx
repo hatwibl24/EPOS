@@ -91,6 +91,8 @@ import {
   readGoogleIntent,
   setGoogleIntent,
 } from './lib/supabaseAuthService';
+import { useStoreData } from './lib/useStoreData';
+import { readOutbox, type OpAuth } from './lib/storeSync';
 import {
   approveWithPin,
   clearWorkerSession,
@@ -601,6 +603,11 @@ interface PosWorkspaceShellProps {
   onChangePassword?: () => void;
   managerAvatarKey?: string | null;
   onChangeAvatar?: () => void;
+  /** Live site: records the sale in the database. */
+  onCloudSell?: (
+    storeId: string,
+    sale: SaleRecord
+  ) => Promise<{ offline: true } | { offline: false; receiptNumber: string; soldAt: string }>;
 }
 
 function PosWorkspaceShell({
@@ -648,6 +655,7 @@ function PosWorkspaceShell({
   onChangePassword,
   managerAvatarKey,
   onChangeAvatar,
+  onCloudSell,
 }: PosWorkspaceShellProps) {
   const activeStore = stores.find((s) => s.id === activeStoreId) ?? stores[0];
   const activeBranch =
@@ -769,7 +777,7 @@ function PosWorkspaceShell({
     changeDue: number;
     customer?: { id: string; name: string } | null;
     shiftId?: string;
-  }): SaleRecord => {
+  }): SaleRecord | Promise<SaleRecord> => {
     if (!activeStore || !activeBranch) {
       throw new Error('No active store selected.');
     }
@@ -816,12 +824,36 @@ function PosWorkspaceShell({
       offlineQueued: isOffline,
     };
 
+    if (onCloudSell) {
+      // The database confirms the sale and gives the receipt its number.
+      const offlineNumber = `OFF-${Date.now().toString(36).toUpperCase()}`;
+      const { sale: draft } = applySaleToStoreWorkspace(activeStore, {
+        ...saleInput,
+        offlineQueued: false,
+        receiptNumber: offlineNumber,
+      });
+      return onCloudSell(activeStore.id, draft).then((confirmed) => {
+        const finalInput = {
+          ...saleInput,
+          id: draft.id,
+          offlineQueued: confirmed.offline,
+          receiptNumber: confirmed.offline ? offlineNumber : confirmed.receiptNumber,
+          createdAt: confirmed.offline ? draft.createdAt : confirmed.soldAt,
+        };
+        updateActiveStore((store) =>
+          store.sales.some((s) => s.id === draft.id) ? store : applySaleToStoreWorkspace(store, finalInput).updatedStore
+        );
+        return { ...draft, ...finalInput, offlineQueued: confirmed.offline, items: draft.items } as SaleRecord;
+      });
+    }
+
     const { sale } = applySaleToStoreWorkspace(activeStore, saleInput);
 
     updateActiveStore(
       (store) =>
         applySaleToStoreWorkspace(store, {
           ...saleInput,
+          id: sale.id,
           createdAt: sale.createdAt,
         }).updatedStore
     );
@@ -1066,7 +1098,7 @@ function PosWorkspaceShell({
 
         const clonedProduct: Product = {
           ...templateProduct,
-          id: `prod-${Date.now()}-${store.id}`,
+          id: createUniqueId('prod'),
           stockByBranch: {
             [branchId]: quantityToAdd,
           },
@@ -1886,7 +1918,7 @@ function PosWorkspaceShell({
       throw new Error('No active store selected.');
     }
     const cleanAmt = Math.max(0, Math.round(params.amount));
-    const receiptNo = `PAY-${Math.floor(100 + Math.random() * 900)}`;
+    const receiptNo = isCloudAuthoritative ? 'Saving…' : `PAY-${Math.floor(100 + Math.random() * 900)}`;
     const rep: CreditRepayment = {
       id: createUniqueId('repay'),
       customerId: params.customerId,
@@ -2885,7 +2917,7 @@ function WorkerTerminal({
   const branchId = session.branch?.id ?? '';
   const workerId = session.worker?.id ?? '';
   const overlayKey = `terminal_${storeId}`;
-  const [overlay, setOverlay] = useState<CloudOpsOverlay>(() => loadCloudOpsOverlay(overlayKey));
+  const { notifyError } = useLoading();
 
   const dto = useMemo<ManagerWorkspaceDto>(
     () => ({
@@ -2937,20 +2969,21 @@ function WorkerTerminal({
     [session, storeId, branchId, workerId]
   );
 
-  const stores = useMemo(() => mapWorkspaceDtoToStoreWorkspaces(dto, overlay).stores, [dto, overlay]);
-
-  const updateStores = useCallback(
-    (updater: (prev: StoreWorkspace[]) => StoreWorkspace[]) => {
-      setOverlay((prev) => {
-        const next = updater(mapWorkspaceDtoToStoreWorkspaces(dto, prev).stores);
-        const nextOverlay: CloudOpsOverlay = { stores: { ...prev.stores } };
-        for (const st of next) nextOverlay.stores[st.id] = extractStoreOpsOverlay(st);
-        saveCloudOpsOverlay(overlayKey, nextOverlay);
-        return nextOverlay;
-      });
-    },
-    [dto, overlayKey]
+  const syncStores = useMemo(
+    () => [{ id: storeId, branches: [{ id: branchId, name: session.branch?.name ?? '' }] }],
+    [storeId, branchId, session.branch?.name]
   );
+  const { overlay, updateStores, sell } = useStoreData({
+    storageKey: overlayKey,
+    stores: syncStores,
+    activeStoreId: storeId,
+    toStores: (o) => mapWorkspaceDtoToStoreWorkspaces(dto, o).stores,
+    auth: { kind: 'worker', workerId },
+    managerId: null,
+    readAs: 'worker',
+    notifyError,
+  });
+  const stores = useMemo(() => mapWorkspaceDtoToStoreWorkspaces(dto, overlay).stores, [dto, overlay]);
 
   const isAssistant = session.worker?.role === 'assistant_manager';
   const [screen, setScreenRaw] = useState<AppScreen>(isAssistant ? 'assistant' : 'worker');
@@ -3008,6 +3041,7 @@ function WorkerTerminal({
       onSignOut={onLock}
       isCloudAuthoritative={true}
       onApproveWithStaffPin={onApproveWithStaffPin}
+      onCloudSell={sell}
     />
   );
 }
@@ -3039,7 +3073,9 @@ function CloudPosApp({
   } | null>(null);
 
   // Scoped browser-local operational overlay keyed by verified user.id + store UUID (never pos_multi_store_state_v3)
-  const [opsOverlay, setOpsOverlay] = useState<CloudOpsOverlay>({ stores: {} });
+  const [workerSession, setWorkerSession] = useState<StoredWorkerSession | null>(() =>
+    loadWorkerSession()
+  );
 
   // Onboarding & store-creation recovery + idempotency state
   const [onboardingError, setOnboardingError] = useState<string | null>(null);
@@ -3069,9 +3105,45 @@ function CloudPosApp({
   const activeUserId = auth.user?.id ?? null;
   const activeEmailVerified = auth.emailVerified;
 
+  // Products, sales, shifts... read from and written to the database.
+  const syncStores = useMemo(
+    () =>
+      (workspace?.stores ?? []).map((s) => ({
+        id: s.id,
+        branches: (workspace?.branches ?? []).filter((b) => b.storeId === s.id).map((b) => ({ id: b.id, name: b.name })),
+      })),
+    [workspace?.stores, workspace?.branches]
+  );
+  const onWorkerScreen = screen === 'worker' || screen === 'assistant';
+  const sessionWorkerId = workerSession?.session.worker?.id;
+  const storeAuth = useMemo<OpAuth | null>(
+    () =>
+      onWorkerScreen && sessionWorkerId
+        ? { kind: 'worker', workerId: sessionWorkerId }
+        : activeUserId
+          ? { kind: 'manager', userId: activeUserId }
+          : null,
+    [onWorkerScreen, sessionWorkerId, activeUserId]
+  );
+  const {
+    overlay: opsOverlay,
+    setOverlay: setOpsOverlay,
+    updateStores: updateCloudStores,
+    sell: sellInCloud,
+    sync: storeSync,
+  } = useStoreData({
+    storageKey: activeUserId,
+    stores: syncStores,
+    activeStoreId,
+    toStores: (o) => (workspace ? mapWorkspaceDtoToStoreWorkspaces(workspace, o).stores : []),
+    auth: storeAuth,
+    managerId: activeUserId,
+    readAs: 'manager',
+    notifyError,
+  });
+
   useEffect(() => {
     if (!activeUserId) {
-      setOpsOverlay({ stores: {} });
       setOnboardingError(null);
       setOnboardingRecovery(null);
       setRegisterStoreError(null);
@@ -3084,7 +3156,6 @@ function CloudPosApp({
       setScreen('manager');
       return;
     }
-    setOpsOverlay(loadCloudOpsOverlay(activeUserId));
     setOnboardingError(null);
     setOnboardingRecovery(null);
     setRegisterStoreError(null);
@@ -3172,31 +3243,6 @@ function CloudPosApp({
     if (!workspace) return null;
     return mapWorkspaceDtoToStoreWorkspaces(workspace, opsOverlay);
   }, [workspace, opsOverlay]);
-
-  const updateCloudStores = useCallback(
-    (updater: (prev: StoreWorkspace[]) => StoreWorkspace[]) => {
-      if (!activeUserId || !workspace) return;
-      setOpsOverlay((prevOverlay) => {
-        const { stores: prevStores } = mapWorkspaceDtoToStoreWorkspaces(
-          workspace,
-          prevOverlay
-        );
-        const nextStores = updater(prevStores);
-        const nextStoreOverlays: Record<string, CloudOpsStoreOverlay> = {
-          ...prevOverlay.stores,
-        };
-        for (const st of nextStores) {
-          nextStoreOverlays[st.id] = extractStoreOpsOverlay(st);
-        }
-        const nextOverlay: CloudOpsOverlay = {
-          stores: nextStoreOverlays,
-        };
-        saveCloudOpsOverlay(activeUserId, nextOverlay);
-        return nextOverlay;
-      });
-    },
-    [activeUserId, workspace]
-  );
 
   // Hand the device to staff: keep the manager's cloud session, show the worker sign-in screen.
   const handleLockDeviceForStaff = useCallback(() => {
@@ -3593,9 +3639,6 @@ function CloudPosApp({
   // ---------------------------------------------------------------------------
   // Slice 2: worker sessions, manager reopen/idle PIN lock, device approval
   // ---------------------------------------------------------------------------
-  const [workerSession, setWorkerSession] = useState<StoredWorkerSession | null>(() =>
-    loadWorkerSession()
-  );
   // Reopening the app always asks the remembered worker for their PIN.
   const [workerLocked, setWorkerLocked] = useState<boolean>(() => Boolean(loadWorkerSession()));
   const [managerLocked, setManagerLocked] = useState(false);
@@ -3731,8 +3774,17 @@ function CloudPosApp({
     setWorkerLocked(false);
   }, []);
 
-  const handleWorkerSwitch = useCallback(async () => {
+  const handleWorkerSwitch = useCallback(async (sessionEnded = false) => {
     const stored = loadWorkerSession();
+    const workerId = stored?.session.worker?.id;
+    const unsent = () => readOutbox().filter((o) => o.auth.kind === 'worker' && o.auth.workerId === workerId).length;
+    if (!sessionEnded && unsent() > 0) {
+      await storeSync.flush();
+      if (unsent() > 0) {
+        notifyError(`${unsent()} change(s) by ${stored?.session.worker?.fullName ?? 'this worker'} are not sent yet. Connect to the internet, then switch.`);
+        return;
+      }
+    }
     clearWorkerSession();
     setWorkerSession(null);
     setWorkerLocked(false);
@@ -3742,7 +3794,7 @@ function CloudPosApp({
     setLoginRoleTab('worker');
     setScreen('lock');
     if (stored) await signOutWorker(stored.token);
-  }, []);
+  }, [storeSync, notifyError]);
 
   const validateWorkerUnlock = useCallback(
     async (pin: string): Promise<{ ok: boolean; error?: string }> => {
@@ -3757,7 +3809,7 @@ function CloudPosApp({
         return { ok: true };
       } catch (err) {
         const status = (err as { status?: number }).status;
-        if (status === 401) void handleWorkerSwitch();
+        if (status === 401) void handleWorkerSwitch(true);
         return { ok: false, error: err instanceof Error ? err.message : 'Could not check the PIN.' };
       }
     },
@@ -4378,6 +4430,7 @@ function CloudPosApp({
       isCloudAuthoritative={true}
       onVerifyManagerPinCloud={handleCloudVerifyManagerPin}
       onUpdateManagerSecurityCloud={handleCloudUpdateManagerSecurity}
+      onCloudSell={sellInCloud}
     />
     {workerLockOverlay}
     {workerAvatarPicker}

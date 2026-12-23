@@ -126,6 +126,8 @@ export interface SaleItem {
   quantity: number;
   subtotal: number;
   isUnlisted: boolean;
+  /** Cost at the moment of sale, so past profit never changes. */
+  unitCost?: number;
 }
 
 export interface SalePaymentSplit {
@@ -148,6 +150,10 @@ export interface SaleRefundRecord {
   receiptNumber: string;
   items: RefundLineItem[];
   totalRefunded: number;
+  /** Part that cancelled the customer's debt instead of being paid out. */
+  creditApplied?: number;
+  /** Drawer the money came out of (null = none was open). Unset on old records. */
+  shiftId?: string | null;
   method: PaymentMethod;
   reason: string;
   note?: string;
@@ -358,6 +364,9 @@ export type ActivityLogType =
   | 'shift'
   | 'stock'
   | 'credit'
+  | 'expense'
+  | 'staff'
+  | 'settings'
   | 'security';
 
 export interface ActivityLogEntry {
@@ -391,6 +400,7 @@ export interface ExpenseRecord {
   category: ExpenseCategory;
   amount: number;
   paidFrom: ExpenseSource;
+  shiftId?: string | null;
   recordedBy: string;
   createdAt: string;
 }
